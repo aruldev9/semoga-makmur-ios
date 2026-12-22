@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.0.1"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -41,6 +41,12 @@ targets:
         NSLocalNetworkUsageDescription: "Semoga Makmur perlu mengakses server toko di jaringan WiFi lokal."
         # Izin kamera untuk kemungkinan scan barcode dari webapp.
         NSCameraUsageDescription: "Semoga Makmur memakai kamera untuk memindai barcode."
+        # getUserMedia sering meminta audio+video sekaligus; tanpa kunci ini
+        # permintaan mikrofon gagal/prompt berulang.
+        NSMicrophoneUsageDescription: "Semoga Makmur memakai mikrofon untuk fitur kamera dan suara di webapp."
+        # Izin lokasi untuk fitur webapp yang membutuhkan posisi (mis. absensi).
+        # Tanpa kunci ini prompt lokasi gagal/berulang terus.
+        NSLocationWhenInUseUsageDescription: "Semoga Makmur memakai lokasi untuk fitur webapp yang membutuhkan posisi Anda."
         NSPhotoLibraryUsageDescription: "Semoga Makmur perlu memilih foto dari galeri untuk diunggah."
         # File unduhan terlihat di aplikasi Files.
         UIFileSharingEnabled: true
