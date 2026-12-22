@@ -309,13 +309,14 @@ struct WebView: UIViewRepresentable {
       };
       window.InfiNativeDropshipCamera = Object.freeze({
         isAvailable: function () { return true; },
-        takePhoto: function () {
+        takePhoto: function (opts) {
           if (pending && pending.promise) { return pending.promise; }
+          var facing = (opts && opts.facing === 'user') ? 'user' : 'environment';
           var promise = new Promise(function (resolve, reject) {
             pending = { resolve: resolve, reject: reject, promise: null };
             try {
               window.webkit.messageHandlers.photoCamera.postMessage(
-                { action: 'open', facing: 'environment', dropship: true });
+                { action: 'open', facing: facing, dropship: true });
             } catch (e) {
               pending = null;
               reject(e);
