@@ -519,7 +519,7 @@ struct WebView: UIViewRepresentable {
         'html.semoga-native-header .semoga-hidden-brand { display: none !important; }',
         'html.semoga-native-header .content-wrapper { padding-top: 0 !important; margin-top: 0 !important; }',
         'html.semoga-native-header body { padding-top: 0 !important; }'
-      ].join('\n');
+      ].join('\\n');
 
       function installStyle() {
         if (document.getElementById('semoga-header-style')) { return; }
@@ -539,7 +539,7 @@ struct WebView: UIViewRepresentable {
       }, 1500);
 
       function textOf(el) {
-        return ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
+        return ((el && el.textContent) || '').replace(/\\s+/g, ' ').trim();
       }
       function findBell(root) {
         if (!root || !root.querySelectorAll) { return null; }
@@ -592,7 +592,7 @@ struct WebView: UIViewRepresentable {
       }
       function parseColor(text) {
         if (!text) { return null; }
-        var m = String(text).match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)/);
+        var m = String(text).match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([0-9.]+)\\s*)?\\)/);
         if (!m) { return null; }
         var alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
         if (alpha < 0.5) { return null; }
