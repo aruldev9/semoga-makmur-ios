@@ -273,7 +273,15 @@ struct WebView: UIViewRepresentable {
     /// canvas.captureStream didukung (handler jepret webapp berjalan
     /// apa adanya), atau injeksi langsung data URL ke input
     /// tersembunyi/preview webapp bila tidak (WKWebView umumnya tidak
-    /// mendukung captureStream). Modal/preview kamera web disembunyikan
+    /// mendukung captureStream; di WKWebView hasil foto dimasukkan
+    /// lewat handler jepret webapp sendiri dengan substitusi
+    /// drawImage(video) -> foto native, supaya watermark/preview
+    /// webapp tetap jalan). Pengecualian total (v1.1.7): modul CCTV
+    /// Video Packing di /scanout (video kontinu + scanner resi
+    /// bawaan + rekaman otomatis) tidak dialihkan ke scanner/foto
+    /// native dan modalnya tidak disembunyikan; getUserMedia
+    /// diteruskan ke implementasi asli webview.
+    /// Modal/preview kamera web disembunyikan
     /// selama sesi foto, jadi pengguna hanya melihat kamera native.
     ///
     /// Urutan saat barcode terbaca (penting): hasil disuntikkan ke textbox
@@ -310,6 +318,9 @@ struct WebView: UIViewRepresentable {
       // Resi/Scanner/Buka Scanner diketuk, sebelum modal scanner
       // sempat muncul di DOM.
       var lastScanTapAt = 0;
+      // Ketukan tombol CCTV Video Packing terakhir (v1.1.7): konteks
+      // pengecualian total, lihat isCctvContext di bawah.
+      var lastCctvTapAt = 0;
       // Keadaan visual sesi (v1.1.3): selama scanner native aktif, modal
       // scanner web disembunyikan berlapis dan agresif. Di perangkat,
       // modal web ternyata masih terlihat menutupi scanner native:
@@ -372,7 +383,12 @@ struct WebView: UIViewRepresentable {
           'html.semoga-native-photo [role="dialog"], ' +
           'body.semoga-native-photo .modal, ' +
           'body.semoga-native-photo .modal-backdrop, ' +
-          'body.semoga-native-photo [role="dialog"] ' + hide;
+          'body.semoga-native-photo [role="dialog"] ' + hide +
+          // Pengecualian CCTV Video Packing (v1.1.7): modalnya tidak
+          // pernah disembunyikan blanket sesi mana pun.
+          '.semoga-cctv-exempt, .semoga-cctv-exempt * ' +
+          '{ visibility: visible !important; opacity: 1 !important; ' +
+          'pointer-events: auto !important; }';
         (document.head || document.documentElement).appendChild(style);
       }
       // Pasang sedini mungkin supaya CSS siap sebelum modal dibuat.
@@ -400,6 +416,72 @@ struct WebView: UIViewRepresentable {
           }
         }
         return null;
+      }
+      // --- Pengecualian CCTV Video Packing (v1.1.7) ---
+      // Tombol "CCTV Video Packing (Kamera Full & Scanner)" di header
+      // /scanout membuka modal fullscreen "Video Packing": kamera
+      // video kontinu gaya CCTV, scanner resi bawaan di kamera yang
+      // sama, rekaman mulai otomatis saat resi terdeteksi, unggah ke
+      // Telegram. Karena halamannya /scanout, bridge lama
+      // memperlakukannya sebagai konteks scanner dan
+      // menyembunyikan/membelokkan kameranya -> blank hitam. Konteks
+      // ini dikecualikan total dari scanner native, kamera foto
+      // native, dan penyembunyian modal.
+      var CCTV_TEXTS = ['Video Packing',
+        'Scanner otomatis merekam',
+        'Ketik no. resi manual'];
+      function hasCctvText(el) {
+        var text = (el && el.textContent) || '';
+        for (var i = 0; i < CCTV_TEXTS.length; i++) {
+          if (text.indexOf(CCTV_TEXTS[i]) !== -1) { return true; }
+        }
+        // Overlay CCTV: STANDBY + PACKER bersamaan di satu overlay.
+        return text.indexOf('STANDBY') !== -1 &&
+               text.indexOf('PACKER') !== -1;
+      }
+      function isCctvElement(el) {
+        if (!el) { return false; }
+        if (el.classList && el.classList.contains('semoga-cctv-exempt')) {
+          return true;
+        }
+        var node = el;
+        while (node && node !== document.body &&
+               node !== document.documentElement) {
+          if (node.classList &&
+              node.classList.contains('semoga-cctv-exempt')) {
+            return true;
+          }
+          if ((node.classList && (node.classList.contains('modal') ||
+               node.getAttribute('role') === 'dialog')) &&
+              hasCctvText(node)) {
+            return true;
+          }
+          node = node.parentElement;
+        }
+        return hasCctvText(el) &&
+          !!(el.querySelector && el.querySelector('video'));
+      }
+      function cctvModalPresent() {
+        var candidates = document.querySelectorAll(
+          '.modal, [role="dialog"], .semoga-cctv-exempt');
+        for (var i = 0; i < candidates.length; i++) {
+          if (hasCctvText(candidates[i]) &&
+              modalStillOpen(candidates[i])) {
+            if (candidates[i].classList &&
+                !candidates[i].classList.contains('semoga-cctv-exempt')) {
+              candidates[i].classList.add('semoga-cctv-exempt');
+            }
+            return true;
+          }
+        }
+        return false;
+      }
+      function isCctvContext() {
+        if (cctvModalPresent()) { return true; }
+        // Tombol CCTV baru diketuk: modal mungkin belum dibuat saat
+        // getUserMedia dipanggil. Ketukan Scan Resi membersihkan
+        // penanda ini, jadi scanner biasa sesudahnya tetap native.
+        return !!(lastCctvTapAt && Date.now() - lastCctvTapAt < 10000);
       }
       function isChromeElement(el) {
         // Navigasi bawah, header, drawer/sidebar tidak boleh ditandai
@@ -459,6 +541,15 @@ struct WebView: UIViewRepresentable {
         for (i = 0; i < candidates.length; i++) {
           el = candidates[i];
           if (isChromeElement(el)) { continue; }
+          if (isCctvElement(el)) {
+            var cctvOverlay = overlayOf(el) || el;
+            if (cctvOverlay.classList &&
+                !cctvOverlay.classList.contains('semoga-cctv-exempt')) {
+              cctvOverlay.classList.add('semoga-cctv-exempt');
+            }
+            cctvOverlay.classList.remove('semoga-scanner-hidden');
+            continue;
+          }
           if (el.tagName === 'VIDEO' || hasScannerText(el) || manualInputIn(el)) {
             tagHidden(overlayOf(el) || el);
           }
@@ -470,6 +561,7 @@ struct WebView: UIViewRepresentable {
           for (i = 0; i < children.length; i++) {
             el = children[i];
             if (isChromeElement(el)) { continue; }
+            if (isCctvElement(el)) { continue; }
             var style = window.getComputedStyle ? getComputedStyle(el) : null;
             if (style && style.position === 'fixed' &&
                 (hasScannerText(el) || manualInputIn(el) ||
@@ -493,7 +585,8 @@ struct WebView: UIViewRepresentable {
         var videos = document.querySelectorAll('video');
         for (var i = 0; i < videos.length; i++) {
           var byVideo = overlayOf(videos[i]);
-          if (byVideo && hasScannerText(byVideo)) { return byVideo; }
+          if (byVideo && !isCctvElement(byVideo) &&
+              hasScannerText(byVideo)) { return byVideo; }
         }
         return null;
       }
@@ -777,6 +870,7 @@ struct WebView: UIViewRepresentable {
           '[id*="scanner" i], [class*="scan-modal" i], ' +
           '[id*="scan-modal" i]');
         for (var i = 0; i < candidates.length; i++) {
+          if (isCctvElement(candidates[i])) { continue; }
           var text = candidates[i].textContent || '';
           for (var j = 0; j < STRICT_SCANNER_TEXTS.length; j++) {
             if (text.indexOf(STRICT_SCANNER_TEXTS[j]) !== -1) {
@@ -787,6 +881,7 @@ struct WebView: UIViewRepresentable {
         return false;
       }
       function isScannerContext() {
+        if (isCctvContext()) { return false; }
         if (isScannerPage()) { return true; }
         // Tombol scan baru saja diketuk (modal mungkin belum muncul).
         if (lastScanTapAt && Date.now() - lastScanTapAt < 10000) {
@@ -924,6 +1019,13 @@ struct WebView: UIViewRepresentable {
           return false;
         }
       }
+      function findPhotoVideo() {
+        var videos = document.querySelectorAll('video');
+        for (var i = 0; i < videos.length; i++) {
+          if (!isCctvElement(videos[i])) { return videos[i]; }
+        }
+        return null;
+      }
       function findShutterButton() {
         var buttons = document.querySelectorAll(
           'button, a, [role="button"]');
@@ -942,6 +1044,42 @@ struct WebView: UIViewRepresentable {
               hay.indexOf('ambil-foto') !== -1) {
             return b;
           }
+        }
+        // Tombol jepret lingkaran ikon-saja (kunjungan/dropship tidak
+        // berlabel teks): cari tombol ikon di wadah yang sama dengan
+        // elemen video, sesudah video dalam urutan DOM, bukan tombol
+        // tutup/ganti kamera/senter.
+        var video = findPhotoVideo();
+        if (!video) { return null; }
+        var root = video;
+        for (var depth = 0; depth < 5 && root.parentElement; depth++) {
+          root = root.parentElement;
+          var near = root.querySelectorAll('button, a, [role="button"]');
+          var fallback = null;
+          for (var j = 0; j < near.length; j++) {
+            var btn = near[j];
+            var label = (btn.textContent || '').trim();
+            var info = (label + ' ' +
+              (btn.className && String(btn.className)) + ' ' +
+              (btn.id || '') + ' ' +
+              (btn.getAttribute('aria-label') || '') + ' ' +
+              (btn.getAttribute('title') || '')).toLowerCase();
+            if (label === '×' || label === '✕' || label === 'X' ||
+                info.indexOf('tutup') !== -1 ||
+                info.indexOf('close') !== -1 ||
+                info.indexOf('ganti') !== -1 ||
+                info.indexOf('switch') !== -1 ||
+                info.indexOf('senter') !== -1 ||
+                info.indexOf('flash') !== -1 ||
+                info.indexOf('scan') !== -1 ||
+                info.indexOf('simpan') !== -1 ||
+                info.indexOf('kamera') !== -1) { continue; }
+            var afterVideo = !!(video.compareDocumentPosition(btn) &
+              Node.DOCUMENT_POSITION_FOLLOWING);
+            if (afterVideo && label === '') { return btn; }
+            if (!fallback && label === '') { fallback = btn; }
+          }
+          if (fallback && depth >= 2) { return fallback; }
         }
         return null;
       }
@@ -1033,76 +1171,232 @@ struct WebView: UIViewRepresentable {
       function resolvePhotoPending(list, stream) {
         list.forEach(function (p) { p.resolve(stream); });
       }
-      function deliverPhoto(dataURL, list) {
+      // Substitusi drawImage (v1.1.7): handler jepret webapp
+      // menggambar elemen video ke canvas lalu menggambar watermark
+      // di canvas yang sama sebelum toDataURL. WKWebView umumnya
+      // tidak mendukung canvas.captureStream, dan blob video pendek
+      // dari foto tidak bisa dibuat tanpa captureStream/MediaRecorder
+      // canvas, jadi jalur handler yang andal adalah: foto native
+      // disubstitusikan saat handler menggambar video ke canvas.
+      // Watermark, preview, dan input tersembunyi webapp berjalan
+      // persis seperti jepretan kameranya sendiri.
+      var pendingNativePhotoImg = null;
+      var drawImageHookInstalled = false;
+      function installDrawImageHook() {
+        if (drawImageHookInstalled) { return; }
+        drawImageHookInstalled = true;
+        if (!window.CanvasRenderingContext2D) { return; }
+        var proto = window.CanvasRenderingContext2D.prototype;
+        var originalDrawImage = proto.drawImage;
+        proto.drawImage = function () {
+          var args = Array.prototype.slice.call(arguments);
+          var source = args[0];
+          if (pendingNativePhotoImg && source &&
+              source.tagName === 'VIDEO') {
+            var img = pendingNativePhotoImg;
+            if (args.length === 9) {
+              // Bentuk sumber persegi: skala ke ukuran foto native.
+              var vw = source.videoWidth || img.naturalWidth;
+              var vh = source.videoHeight || img.naturalHeight;
+              if (vw && vh) {
+                args[1] = args[1] * img.naturalWidth / vw;
+                args[2] = args[2] * img.naturalHeight / vh;
+                args[3] = args[3] * img.naturalWidth / vw;
+                args[4] = args[4] * img.naturalHeight / vh;
+              }
+            }
+            args[0] = img;
+          }
+          return originalDrawImage.apply(this, args);
+        };
+      }
+      function photoStateSnapshot() {
+        var values = [];
+        var fields = document.querySelectorAll(
+          'input[type="hidden"], textarea, input[type="file"]');
+        for (var i = 0; i < fields.length; i++) {
+          values.push(fields[i].value || '');
+        }
+        var images = document.querySelectorAll('img');
+        for (var j = 0; j < images.length; j++) {
+          values.push(images[j].getAttribute('src') || '');
+        }
+        return values.join('|');
+      }
+      function showNativePhotoPreview(dataURL) {
+        // Jalur terakhir: preview foto native di dalam form/modal
+        // form (dropship/kunjungan) supaya pengguna melihat fotonya
+        // terpasang. Data foto sendiri dimasukkan injectPhotoDirect
+        // ke input yang terdeteksi; nama input tidak ditebak untuk
+        // dibuat sendiri karena server belum tentu menerimanya.
+        var host = null;
+        var modals = document.querySelectorAll('.modal, [role="dialog"]');
+        for (var i = 0; i < modals.length; i++) {
+          var text = modals[i].textContent || '';
+          if (text.indexOf('Jumlah Koly') !== -1 ||
+              text.indexOf('Data Dropship') !== -1) {
+            host = modals[i];
+            break;
+          }
+        }
+        if (!host) {
+          host = document.querySelector('form') || document.body;
+        }
+        if (!host) { return; }
+        var img = document.getElementById('semoga-native-photo-preview');
+        if (!img) {
+          img = document.createElement('img');
+          img.id = 'semoga-native-photo-preview';
+          img.alt = 'Foto';
+          img.style.cssText = 'display:block;max-width:100%;' +
+            'border-radius:12px;margin:12px auto;';
+          host.appendChild(img);
+        }
+        img.src = dataURL;
+        img.style.display = 'block';
+      }
+      function clickWebShutter() {
+        var shutter = findShutterButton();
+        if (!shutter) { return false; }
+        programmaticShutterClick = true;
+        try { shutter.click(); } catch (e) {}
+        programmaticShutterClick = false;
+        return true;
+      }
+      function deliverPhoto(dataURL, list, onDone) {
         var img = new Image();
         var settled = false;
-        // Pengaman: bila gambar data URL tidak kunjung termuat,
-        // injeksi langsung supaya promise tidak menggantung.
-        var guard = setTimeout(function () {
-          if (settled) { return; }
-          settled = true;
+        function finish() {
+          pendingNativePhotoImg = null;
+          if (onDone) { onDone(); }
+        }
+        function fallbackInject() {
           injectPhotoDirect(dataURL);
+          showNativePhotoPreview(dataURL);
           try {
             resolvePhotoPending(list, new MediaStream());
           } catch (e) {
             rejectList(list, 'AbortError',
               'Foto native terpasang, stream web tidak dipakai.');
           }
+          finish();
+        }
+        var guard = setTimeout(function () {
+          if (settled) { return; }
+          settled = true;
+          fallbackInject();
         }, 1500);
         img.onload = function () {
           if (settled) { return; }
           settled = true;
           clearTimeout(guard);
+          installDrawImageHook();
+          pendingNativePhotoImg = img;
+          var before = photoStateSnapshot();
           var canvas = document.createElement('canvas');
           canvas.width = img.naturalWidth || img.width;
           canvas.height = img.naturalHeight || img.height;
           var ctx = canvas.getContext && canvas.getContext('2d');
           if (ctx && canvas.captureStream) {
-            // Jalur (a): stream canvas berisi foto native; handler
-            // jepret webapp berjalan apa adanya setelah tombol
-            // jepretnya diklik programatik.
+            // Jalur stream: foto native jadi stream, dipasang webapp
+            // ke elemen videonya, handler jepret diklik setelah frame
+            // pertama benar-benar tampil (loadeddata + rAF), bukan
+            // jeda tetap. Watermark webapp jalan apa adanya.
             ctx.drawImage(img, 0, 0);
-            var stream = canvas.captureStream(0);
+            var stream = canvas.captureStream(30);
             resolvePhotoPending(list, stream);
-            setTimeout(function () {
-              var shutter = findShutterButton();
-              if (shutter) {
-                programmaticShutterClick = true;
-                shutter.click();
-                programmaticShutterClick = false;
-              } else {
-                injectPhotoDirect(dataURL);
+            var attempts = 0;
+            var waitFrame = function () {
+              attempts++;
+              var video = findPhotoVideo();
+              var ready = video && video.srcObject === stream &&
+                video.readyState >= 2;
+              if (ready || attempts >= 20) {
+                var raf = window.requestAnimationFrame ||
+                  function (cb) { setTimeout(cb, 16); };
+                raf(function () { raf(function () {
+                  if (!clickWebShutter()) {
+                    injectPhotoDirect(dataURL);
+                    showNativePhotoPreview(dataURL);
+                  }
+                  setTimeout(function () {
+                    try {
+                      stream.getTracks().forEach(function (t) {
+                        t.stop();
+                      });
+                    } catch (e) {}
+                    finish();
+                  }, 700);
+                }); });
+                return;
               }
-              setTimeout(function () {
-                try {
-                  stream.getTracks().forEach(function (t) { t.stop(); });
-                } catch (e) {}
-              }, 3000);
-            }, 400);
-          } else {
-            // Jalur (b): injeksi langsung, lalu promise diselesaikan
-            // dengan stream kosong supaya handler error kamera web
-            // tidak muncul; foto sudah terpasang di form.
-            injectPhotoDirect(dataURL);
-            try {
-              resolvePhotoPending(list, new MediaStream());
-            } catch (e) {
-              rejectList(list, 'AbortError',
-                'Foto native terpasang, stream web tidak dipakai.');
-            }
+              setTimeout(waitFrame, 100);
+            };
+            setTimeout(waitFrame, 100);
+            return;
           }
-        };
-        img.onerror = function () {
-          if (settled) { return; }
-          settled = true;
-          clearTimeout(guard);
-          injectPhotoDirect(dataURL);
+          // Jalur substitusi drawImage: promise diselesaikan stream
+          // kosong supaya handler error kamera web tidak muncul,
+          // dimensi video dipalsukan ke ukuran foto, lalu tombol
+          // jepret webapp diklik. Handler menggambar "video" ->
+          // yang tergambar foto native -> watermark webapp di atasnya.
           try {
             resolvePhotoPending(list, new MediaStream());
           } catch (e) {
             rejectList(list, 'AbortError',
               'Foto native terpasang, stream web tidak dipakai.');
           }
+          setTimeout(function () {
+            var video = findPhotoVideo();
+            if (video) {
+              try {
+                Object.defineProperty(video, 'videoWidth',
+                  { configurable: true, get: function () {
+                    return img.naturalWidth; } });
+                Object.defineProperty(video, 'videoHeight',
+                  { configurable: true, get: function () {
+                    return img.naturalHeight; } });
+              } catch (e) {}
+              // Gambar foto menutupi area video persis selama handler
+              // berjalan, supaya tidak ada preview hitam berkedip.
+              try {
+                var parent = video.parentElement;
+                if (parent) {
+                  if (window.getComputedStyle &&
+                      getComputedStyle(parent).position === 'static') {
+                    parent.style.position = 'relative';
+                  }
+                  var overlay = document.createElement('img');
+                  overlay.id = 'semoga-native-photo-overlay';
+                  overlay.src = dataURL;
+                  overlay.style.cssText = 'position:absolute;inset:0;' +
+                    'width:100%;height:100%;object-fit:cover;';
+                  parent.appendChild(overlay);
+                  setTimeout(function () {
+                    if (overlay.parentElement) {
+                      overlay.parentElement.removeChild(overlay);
+                    }
+                  }, 1500);
+                }
+              } catch (e) {}
+            }
+            var clicked = clickWebShutter();
+            setTimeout(function () {
+              if (!clicked || photoStateSnapshot() === before) {
+                // Handler tidak menghasilkan apa-apa yang teramati:
+                // injeksi langsung + preview di form.
+                injectPhotoDirect(dataURL);
+                showNativePhotoPreview(dataURL);
+              }
+              finish();
+            }, 700);
+          }, 300);
+        };
+        img.onerror = function () {
+          if (settled) { return; }
+          settled = true;
+          clearTimeout(guard);
+          fallbackInject();
         };
         img.src = dataURL;
       }
@@ -1113,9 +1407,10 @@ struct WebView: UIViewRepresentable {
         // jepret ulang hanya lewat ketukan pengguna.
         photoRequireTapAfter = Date.now();
         var list = photoPending; photoPending = [];
-        deliverPhoto(dataURL, list);
-        setTimeout(closePhotoModalThenEnd, 800);
-        setTimeout(sweepPhotoErrorsBriefly, 900);
+        deliverPhoto(dataURL, list, function () {
+          closePhotoModalThenEnd();
+          setTimeout(sweepPhotoErrorsBriefly, 200);
+        });
       };
       window.__semogaPhotoCancel = function () {
         photoSessionActive = false;
@@ -1188,6 +1483,20 @@ struct WebView: UIViewRepresentable {
         }
         if (!el) { return; }
         var label = (el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        var titleAttr = ((el.getAttribute('title') || '') + ' ' +
+          (el.getAttribute('aria-label') || '')).toLowerCase();
+        if (label.indexOf('cctv') !== -1 ||
+            label.indexOf('video packing') !== -1 ||
+            titleAttr.indexOf('cctv') !== -1 ||
+            titleAttr.indexOf('video packing') !== -1) {
+          // CCTV Video Packing: pengecualian total (v1.1.7). Jangan
+          // mulai sesi visual penyembunyi modal; bersihkan sisa sesi
+          // scanner bila ada supaya modal CCTV tampil apa adanya.
+          lastCctvTapAt = Date.now();
+          lastScanTapAt = 0;
+          if (visualSession) { endVisualSession(); }
+          return;
+        }
         var clsId = ((el.className && String(el.className)) + ' ' +
                      (el.id || '')).toLowerCase();
         if (label.indexOf('scan resi') !== -1 ||
@@ -1195,6 +1504,7 @@ struct WebView: UIViewRepresentable {
             label.indexOf('mulai scanner') !== -1 ||
             (label.indexOf('scan') !== -1 && clsId.indexOf('scan') !== -1)) {
           lastScanTapAt = Date.now();
+          lastCctvTapAt = 0;
           beginVisualSession();
         }
       }, true);
@@ -1204,6 +1514,15 @@ struct WebView: UIViewRepresentable {
         if (!wantsVideo) {
           if (original) { return original(constraints); }
           return Promise.reject(makeError('NotSupportedError', 'getUserMedia tidak tersedia.'));
+        }
+        if (isCctvContext()) {
+          // CCTV Video Packing: video kontinu + scanner resi bawaan
+          // + rekaman otomatis webapp berjalan apa adanya lewat
+          // kamera asli webview. Tidak dialihkan ke scanner/foto
+          // native, modalnya tidak disembunyikan.
+          if (original) { return original(constraints); }
+          return Promise.reject(makeError('NotSupportedError',
+            'getUserMedia tidak tersedia.'));
         }
         if (sessionActive) {
           return new Promise(function (resolve, reject) {
