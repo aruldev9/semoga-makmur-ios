@@ -89,6 +89,13 @@ struct WebView: UIViewRepresentable {
             source: Self.scannerBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
+        // Bridge kamera dropship native: kontrak resmi webapp
+        // InfiNativeDropshipCamera (v1.1.8, lihat
+        // dropshipCameraBridgeScript).
+        userContentController.addUserScript(WKUserScript(
+            source: Self.dropshipCameraBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
         // Bridge mode tema: hanya terang/gelap; warna dari palette tetap native (v1.1.4).
         userContentController.addUserScript(WKUserScript(
             source: Self.themeBridgeScript,
@@ -255,6 +262,77 @@ struct WebView: UIViewRepresentable {
       } else {
         fix();
       }
+    })();
+    """
+
+    /// Bridge kamera dropship native (v1.1.8). Webapp sudah punya
+    /// kontrak kamera native untuk APK Android-nya di
+    /// theme/js/mobile-sidebar-dropship.js: bila
+    /// window.InfiNativeDropshipCamera.isAvailable() benar,
+    /// goToCameraStep() tidak membuka kamera web sama sekali,
+    /// melainkan memanggil takePhoto() dan hasil { webPath }
+    /// diteruskan ke handleGlobalTakePhoto(nativeImage) yang
+    /// menggambar watermark, menampilkan preview, dan tombol
+    /// Simpan/Batal webapp sendiri. Jalur getUserMedia v1.1.7
+    /// (substitusi drawImage + klik tombol jepret web) ternyata
+    /// tidak kena di perangkat: habis jepret modal kamera web
+    /// tampil hitam tanpa preview/Simpan-Batal. Kontrak resmi
+    /// webapp ini jalur yang benar: modal kamera web tidak pernah
+    /// dibuka, watermark/preview/simpan berjalan apa adanya.
+    /// Batal kamera menolak promise dengan pesan "User cancelled"
+    /// supaya webapp diam saja kembali ke form (regex batalnya).
+    /// "Ambil Ulang" (gdRetakePhoto) di webapp membuka kamera web
+    /// langsung tanpa cek bridge, jadi dibelokkan ke
+    /// gdTakeNativePhoto() yang sama.
+    private static let dropshipCameraBridgeScript = """
+    (function () {
+      if (window.InfiNativeDropshipCamera) { return; }
+      var pending = null;
+      window.__semogaDropshipPhotoResult = function (dataURL) {
+        if (!pending) { return; }
+        var p = pending; pending = null;
+        p.resolve({ webPath: dataURL });
+      };
+      window.__semogaDropshipPhotoCancel = function () {
+        if (!pending) { return; }
+        var p = pending; pending = null;
+        p.reject(new Error('User cancelled'));
+      };
+      window.InfiNativeDropshipCamera = Object.freeze({
+        isAvailable: function () { return true; },
+        takePhoto: function () {
+          if (pending && pending.promise) { return pending.promise; }
+          var promise = new Promise(function (resolve, reject) {
+            pending = { resolve: resolve, reject: reject, promise: null };
+            try {
+              window.webkit.messageHandlers.photoCamera.postMessage(
+                { action: 'open', facing: 'environment', dropship: true });
+            } catch (e) {
+              pending = null;
+              reject(e);
+            }
+          });
+          if (pending) { pending.promise = promise; }
+          return promise;
+        }
+      });
+      // gdRetakePhoto didefinisikan script sidebar webapp setelah
+      // bridge ini dan bisa terdefinisi ulang saat navigasi
+      // fragment, jadi periksa berkala dan bungkus ulang bila perlu.
+      setInterval(function () {
+        var fn = window.gdRetakePhoto;
+        if (typeof fn === 'function' && !fn.__semogaWrapped) {
+          var wrapped = function () {
+            if (typeof window.gdTakeNativePhoto === 'function') {
+              window.gdTakeNativePhoto();
+            } else {
+              fn();
+            }
+          };
+          wrapped.__semogaWrapped = true;
+          window.gdRetakePhoto = wrapped;
+        }
+      }, 700);
     })();
     """
 
@@ -2608,12 +2686,26 @@ struct WebView: UIViewRepresentable {
         }
 
         private func handlePhotoCameraMessage(_ body: [String: Any]) {
+            // Jalur kontrak dropship (v1.1.8): hasil/batal diteruskan
+            // ke promise takePhoto() webapp, bukan ke bridge
+            // getUserMedia. Promise itu harus selalu selesai, jadi
+            // keadaan terhalang pun dijawab batal, tidak digantung.
+            let isDropship = (body["dropship"] as? NSNumber)?.boolValue ?? false
+            let cancelJS = isDropship
+                ? "window.__semogaDropshipPhotoCancel && window.__semogaDropshipPhotoCancel();"
+                : "window.__semogaPhotoCancel && window.__semogaPhotoCancel();"
             // Kamera foto sudah tampil (atau scanner sedang tampil):
             // panggilan berikutnya bergabung ke sesi yang sama di
-            // bridge JS, jadi di sini cukup abaikan.
-            guard !photoCameraPresented, !scannerPresented else { return }
+            // bridge JS, jadi di sini cukup abaikan. Khusus dropship,
+            // promise-nya dijawab batal supaya webapp tidak menunggu
+            // selamanya (bridge JS-nya sendiri sudah mendedupe
+            // panggilan selama satu promise berjalan).
+            guard !photoCameraPresented, !scannerPresented else {
+                if isDropship { evaluateScannerJS(cancelJS) }
+                return
+            }
             guard let top = topViewController() else {
-                evaluateScannerJS("window.__semogaPhotoCancel && window.__semogaPhotoCancel();")
+                evaluateScannerJS(cancelJS)
                 return
             }
             photoCameraPresented = true
@@ -2625,14 +2717,21 @@ struct WebView: UIViewRepresentable {
                 guard let self = self else { return }
                 self.photoCameraPresented = false
                 guard let data = try? JSONSerialization.data(withJSONObject: [dataURL]),
-                      let jsonArray = String(data: data, encoding: .utf8) else { return }
+                      let jsonArray = String(data: data, encoding: .utf8) else {
+                    if isDropship { self.evaluateScannerJS(cancelJS) }
+                    return
+                }
                 let literal = String(jsonArray.dropFirst().dropLast())
-                self.evaluateScannerJS("window.__semogaPhotoResult && window.__semogaPhotoResult(\(literal));")
+                if isDropship {
+                    self.evaluateScannerJS("window.__semogaDropshipPhotoResult && window.__semogaDropshipPhotoResult(\(literal));")
+                } else {
+                    self.evaluateScannerJS("window.__semogaPhotoResult && window.__semogaPhotoResult(\(literal));")
+                }
             }
             camera.onCancel = { [weak self] in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
-                self.evaluateScannerJS("window.__semogaPhotoCancel && window.__semogaPhotoCancel();")
+                self.evaluateScannerJS(cancelJS)
             }
             // Tanpa animasi, sama seperti scanner (v1.1.3).
             top.present(camera, animated: false)
