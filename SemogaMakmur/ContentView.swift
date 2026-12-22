@@ -9,6 +9,12 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
+            // Latar netral full-screen, termasuk area status bar/notch di atas
+            // webview, supaya tidak ada garis/kontras aneh dan ikon status bar
+            // tetap terbaca di mode terang maupun gelap.
+            Color(.systemBackground)
+                .ignoresSafeArea()
+
             if let url = settings.serverURL {
                 WebView(url: url,
                         onLoadFailure: { error in
@@ -18,10 +24,14 @@ struct ContentView: View {
                             loadError = nil
                         })
                     .id(reloadToken)
-                    // Full-screen semua sisi: webapp menangani
-                    // env(safe-area-inset-*) sendiri seperti di Safari.
-                    // Safe area ganda dari native membuat navbar loncat/kedip.
-                    .ignoresSafeArea()
+                    // Webview menghormati safe area ATAS saja: header webapp
+                    // mulai di bawah notch/status bar (webapp ternyata tidak
+                    // memakai env(safe-area-inset-top), jadi full-screen
+                    // membuat header nabrak notch). Sisi lain tetap
+                    // full-screen, dan contentInsetAdjustmentBehavior tetap
+                    // .never di WebView.swift, jadi tidak ada inset ganda
+                    // yang membuat navbar loncat/kedip.
+                    .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
             }
 
             if let loadError = loadError {
