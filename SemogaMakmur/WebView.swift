@@ -1053,9 +1053,14 @@ struct WebView: UIViewRepresentable {
           }, 250);
         }
         // Modal bisa dibuat sesaat setelah klik: sapu beberapa kali.
+        // Dijaga generasi sesi (v1.1.16): sapuan tertunda sesi lama
+        // tidak menyentuh sesi berikutnya di modul scanner mana pun.
+        var sweepGeneration = visualGeneration;
         [0, 50, 150, 300, 600].forEach(function (delay) {
           setTimeout(function () {
-            if (visualSession) { sweepScannerOverlays(); }
+            if (visualSession && sweepGeneration === visualGeneration) {
+              sweepScannerOverlays();
+            }
           }, delay);
         });
       }
@@ -1129,11 +1134,24 @@ struct WebView: UIViewRepresentable {
           sweepScannerErrorToasts();
         }, 150);
       }
-      // Setelah hasil/batal: tutup modal web, tunggu benar-benar
+      // Setelah hasil: tutup modal web, tunggu benar-benar
       // tertutup, BARU bersihkan class sesi — supaya modal error tidak
       // berkedip muncul di antara penutupan scanner native dan modal
       // web tertutup (gejala di screenshot fatchur).
-      function closeModalThenEndSession() {
+      // Penjaga generasi (v1.1.16, semua modul scanner): cleanup
+      // tertunda sesudah hasil (700/1100 ms) dulu menangkap generasi
+      // saat timer-nya JALAN, bukan saat dijadwalkan — jadi bila
+      // pengguna membuka scanner lagi dengan cepat (scanout,
+      // picking, Daftar Barang, Wave Picking, Tugas Packing, rak,
+      // POS, modul Scanner Barcode lain), cleanup lama mengklik
+      // tombol X modal sesi BARU dan menutup modal webnya di tengah
+      // sesi. Sekarang generasi ditangkap pemanggil saat
+      // menjadwalkan; bila sesi sudah berganti/aktif lagi, cleanup
+      // lama berhenti total tanpa menyentuh apa pun.
+      function closeModalThenEndSession(expectedGeneration) {
+        if (sessionActive) { return; }
+        if (expectedGeneration !== undefined &&
+            expectedGeneration !== visualGeneration) { return; }
         var generation = visualGeneration;
         var modal = findScannerModal();
         if (modal && modalStillOpen(modal)) {
@@ -1887,8 +1905,13 @@ struct WebView: UIViewRepresentable {
           rejectList(sessionPending, 'AbortError', 'Scanner native selesai, stream web tidak dipakai.');
         }, done ? 450 : 800);
         // Beri handler OK waktu menutup modalnya sendiri, lalu pastikan
-        // tertutup sebelum class sesi dibersihkan.
-        setTimeout(closeModalThenEndSession, done ? 700 : 1100);
+        // tertutup sebelum class sesi dibersihkan. Generasi sesi ini
+        // diteruskan (v1.1.16): bila pengguna membuka scanner lagi
+        // sebelum timer jalan, cleanup lama tidak menyentuh sesi baru
+        // di modul scanner mana pun.
+        setTimeout(function () {
+          closeModalThenEndSession(generation);
+        }, done ? 700 : 1100);
       };
       window.__semogaScanCancel = function () {
         sessionActive = false;
@@ -2087,7 +2110,10 @@ struct WebView: UIViewRepresentable {
           // tidak dapat dibuka." Selesaikan dengan stream kosong,
           // sapu toast error, dan biarkan cleanup menutup modal web.
           sweepScannerErrorsBriefly();
-          setTimeout(closeModalThenEndSession, 300);
+          var suppressGeneration = visualGeneration;
+          setTimeout(function () {
+            closeModalThenEndSession(suppressGeneration);
+          }, 300);
           try {
             return Promise.resolve(new MediaStream());
           } catch (e) {
