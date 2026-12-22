@@ -50,7 +50,12 @@ final class NativeScannerViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .black
         buildInterface()
+        observeSessionNotifications()
         checkCameraPermissionAndStart()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     override func viewDidLayoutSubviews() {
@@ -238,6 +243,19 @@ final class NativeScannerViewController: UIViewController,
             }
             self.captureDevice = device
             self.session.addInput(input)
+            if device.isFocusModeSupported(.continuousAutoFocus) ||
+               device.isAutoFocusRangeRestrictionSupported {
+                do {
+                    try device.lockForConfiguration()
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                    if device.isAutoFocusRangeRestrictionSupported {
+                        device.autoFocusRangeRestriction = .near
+                    }
+                    device.unlockForConfiguration()
+                } catch {}
+            }
 
             let output = AVCaptureMetadataOutput()
             guard self.session.canAddOutput(output) else {
@@ -260,13 +278,9 @@ final class NativeScannerViewController: UIViewController,
             }
             self.session.commitConfiguration()
 
-            DispatchQueue.main.async {
+            DispatchQueue.main.sync {
                 guard !self.finished else { return }
                 let preview = AVCaptureVideoPreviewLayer(session: self.session)
-                // Preview memenuhi seluruh layar (termasuk di bawah
-                // notch/home indicator): frame = bounds penuh view,
-                // resizeAspectFill, dan frame diperbarui tiap layout
-                // di viewDidLayoutSubviews.
                 preview.videoGravity = .resizeAspectFill
                 preview.frame = self.view.bounds
                 if let connection = preview.connection,
@@ -277,9 +291,33 @@ final class NativeScannerViewController: UIViewController,
                 self.previewLayer = preview
                 self.view.setNeedsLayout()
             }
-            if !self.finished {
+            if !self.finished && !self.session.isRunning {
                 self.session.startRunning()
             }
+        }
+    }
+
+    private func observeSessionNotifications() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handleSessionInterruptionEnded),
+                       name: .AVCaptureSessionInterruptionEnded, object: session)
+        nc.addObserver(self, selector: #selector(handleSessionRuntimeError),
+                       name: .AVCaptureSessionRuntimeError, object: session)
+    }
+
+    @objc private func handleSessionInterruptionEnded() {
+        guard !finished else { return }
+        sessionQueue.async { [weak self] in
+            guard let self = self, !self.finished, !self.session.isRunning else { return }
+            self.session.startRunning()
+        }
+    }
+
+    @objc private func handleSessionRuntimeError(_ notification: Notification) {
+        guard !finished else { return }
+        sessionQueue.async { [weak self] in
+            guard let self = self, !self.finished, !self.session.isRunning else { return }
+            self.session.startRunning()
         }
     }
 
@@ -290,14 +328,24 @@ final class NativeScannerViewController: UIViewController,
         }
     }
 
-    /// Hentikan sesi dan TUNGGU sampai benar-benar berhenti sebelum
-    /// dismiss/callback. Tanpa ini sesi lama masih memegang kamera
-    /// saat scanner dibuka lagi dengan cepat, dan sesi berikutnya
-    /// bisa gagal/black — buka-ulang sesudah scan berhasil error.
-    private func stopSessionAndWait() {
-        sessionQueue.sync {
-            if session.isRunning {
-                session.stopRunning()
+    /// Hentikan sesi di sessionQueue tanpa memblokir main thread, lalu
+    /// jalankan completion di main thread setelah kamera benar-benar
+    /// berhenti (mencegah UI macet saat buka-tutup cepat maupun bentrok
+    /// sesi kamera berikutnya).
+    private func stopSessionThen(_ completion: @escaping () -> Void) {
+        sessionQueue.async { [weak self] in
+            if let self = self {
+                if let device = self.captureDevice, device.hasTorch, device.torchMode != .off {
+                    try? device.lockForConfiguration()
+                    device.torchMode = .off
+                    device.unlockForConfiguration()
+                }
+                if self.session.isRunning {
+                    self.session.stopRunning()
+                }
+            }
+            DispatchQueue.main.async {
+                completion()
             }
         }
     }
@@ -316,13 +364,13 @@ final class NativeScannerViewController: UIViewController,
         // Umpan balik: getaran + bunyi bip singkat, seperti scanner kasir.
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         AudioServicesPlaySystemSound(1057)
-        setTorch(on: false)
-        stopSessionAndWait()
         let callback = onResult
         // Tanpa animasi (v1.1.3): animasi dismiss memperlihatkan
         // webview/modal web di sekeliling scanner selama transisi.
-        dismiss(animated: false) {
-            callback?(value)
+        stopSessionThen { [weak self] in
+            self?.dismiss(animated: false) {
+                callback?(value)
+            }
         }
     }
 
@@ -331,11 +379,11 @@ final class NativeScannerViewController: UIViewController,
     @objc private func closeTapped() {
         guard !finished else { return }
         finished = true
-        setTorch(on: false)
-        stopSessionAndWait()
         let callback = onCancel
-        dismiss(animated: false) {
-            callback?()
+        stopSessionThen { [weak self] in
+            self?.dismiss(animated: false) {
+                callback?()
+            }
         }
     }
 
