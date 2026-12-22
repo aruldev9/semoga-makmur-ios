@@ -2455,7 +2455,6 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
-        private var lastKnownUserName = ""
 
         // MARK: Geolocation native
         private lazy var locationManager: CLLocationManager = {
@@ -2830,7 +2829,6 @@ struct WebView: UIViewRepresentable {
             photoCameraPresented = true
             let camera = NativePhotoCameraViewController()
             camera.initialFacing = body["facing"] as? String ?? "environment"
-            camera.watermarkUserName = lastKnownUserName
             // Full-screen sungguhan, diset sebelum present (v1.1.2).
             camera.modalPresentationStyle = .fullScreen
             camera.onPhoto = { [weak self] dataURL in
@@ -2877,7 +2875,6 @@ struct WebView: UIViewRepresentable {
             }
             if let name = body["userName"] as? String, !name.isEmpty {
                 state.userName = name
-                self.lastKnownUserName = name
             }
             state.bellHasIndicator = (body["bellDot"] as? NSNumber)?.boolValue ?? false
             DispatchQueue.main.async { [weak self] in

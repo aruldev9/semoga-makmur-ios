@@ -1,7 +1,5 @@
 import UIKit
 import AVFoundation
-import CoreLocation
-import MapKit
 import ImageIO
 import CoreMedia
 
@@ -43,35 +41,17 @@ final class NativePhotoCameraViewController: UIViewController,
     private let deniedView = UIView()
     private let focusView = UIView()
 
-    // Layar hasil foto native (v1.1.9): preview ber-watermark gaya
-    // webapp + Ambil Ulang/Simpan/close native. Watermark HANYA
-    // tampilan preview; foto yang diserahkan ke webapp tetap mentah
-    // karena webapp menggambar watermark-nya sendiri (tidak dobel).
+    // Layar hasil foto native: foto full-screen + Ambil Ulang/
+    // Simpan/close native. TANPA live watermark native (v1.1.11):
+    // tidak ada request lokasi, geocode, atau peta di preview —
+    // watermark digambar webapp seperti biasa dari foto mentah
+    // yang diserahkan, jadi hasil simpan tidak berubah.
     private let previewContainer = UIView()
     private let previewImageView = UIImageView()
-    private let watermarkTimeLabel = UILabel()
-    private let watermarkDateLabel = UILabel()
-    private let watermarkPlaceLabel = UILabel()
-    private let watermarkCoordLabel = UILabel()
-    private let mapImageView = UIImageView()
     private var capturedDataURL: String?
-    private let previewLocationManager = CLLocationManager()
-    private var previewLocation: CLLocation?
-    /// Snapshotter/geocoder HARUS disimpan kuat sampai selesai;
-    /// objek sementara yang dilepas di tengah jalan bisa membatalkan
-    /// callback atau crash (v1.1.10).
-    private var mapSnapshotter: MKMapSnapshotter?
-    private var watermarkGeocoder: CLGeocoder?
-    private var snapshotTimeout: DispatchWorkItem?
-    /// Generasi preview: callback lokasi/peta dari jepretan lama
-    /// (sesudah Ambil Ulang/close) diabaikan.
-    private var previewGeneration = 0
-    private var locationAppliedGeneration = -1
     private let photoProcessingQueue = DispatchQueue(
         label: "id.semogamakmur.photocamera.processing",
         qos: .userInitiated)
-    /// Nama pengguna untuk watermark preview (diisi bridge bila ada).
-    var watermarkUserName: String = ""
     /// Tampilkan layar hasil native sesudah jepret (dropship/kunjungan).
     var showsNativePreview = true
 
@@ -93,12 +73,6 @@ final class NativePhotoCameraViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .black
         position = initialFacing == "user" ? .front : .back
-        // Delegate lokasi dipasang SEBELUM requestLocation() apa pun.
-        // v1.1.9 memanggil requestLocation() sebelum delegate terpasang
-        // dan iOS melempar exception "Delegate must respond to
-        // locationManager:didUpdateLocations:" -> force close.
-        previewLocationManager.delegate = self
-        previewLocationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         buildInterface()
         checkCameraPermissionAndStart()
     }
@@ -110,7 +84,6 @@ final class NativePhotoCameraViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        cancelWatermarkWork()
         stopSession()
         setTorch(on: false)
     }
@@ -466,7 +439,6 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func closeTapped() {
         guard !finished else { return }
         finished = true
-        cancelWatermarkWork()
         stopSession()
         setTorch(on: false)
         let callback = onCancel
@@ -565,7 +537,7 @@ final class NativePhotoCameraViewController: UIViewController,
     }
 
 
-    // MARK: - Layar hasil foto native (v1.1.9)
+    // MARK: - Layar hasil foto native
 
     private func buildNativePreview() {
         previewContainer.backgroundColor = .black
@@ -578,39 +550,11 @@ final class NativePhotoCameraViewController: UIViewController,
         previewImageView.translatesAutoresizingMaskIntoConstraints = false
         previewContainer.addSubview(previewImageView)
 
-        // Gradasi bawah supaya watermark terbaca.
-        let gradient = CAGradientLayer()
-        gradient.colors = [UIColor.clear.cgColor,
-                           UIColor.black.withAlphaComponent(0.55).cgColor]
-        gradient.name = "watermarkGradient"
-        previewContainer.layer.addSublayer(gradient)
-
         let closeButton = makeRoundButton(systemName: "xmark",
                                           accessibilityLabel: "Tutup hasil foto")
         closeButton.addTarget(self, action: #selector(previewCloseTapped),
                               for: .touchUpInside)
         previewContainer.addSubview(closeButton)
-
-        for label in [watermarkTimeLabel, watermarkDateLabel,
-                      watermarkPlaceLabel, watermarkCoordLabel] {
-            label.textColor = .white
-            label.shadowColor = UIColor.black.withAlphaComponent(0.6)
-            label.shadowOffset = CGSize(width: 0, height: 1)
-            label.translatesAutoresizingMaskIntoConstraints = false
-            previewContainer.addSubview(label)
-        }
-        watermarkTimeLabel.font = .systemFont(ofSize: 44, weight: .heavy)
-        watermarkDateLabel.font = .systemFont(ofSize: 16, weight: .semibold)
-        watermarkDateLabel.numberOfLines = 2
-        watermarkPlaceLabel.font = .systemFont(ofSize: 15, weight: .bold)
-        watermarkCoordLabel.font = .systemFont(ofSize: 12, weight: .medium)
-
-        mapImageView.contentMode = .scaleAspectFill
-        mapImageView.clipsToBounds = true
-        mapImageView.layer.cornerRadius = 12
-        mapImageView.backgroundColor = UIColor.white.withAlphaComponent(0.25)
-        mapImageView.translatesAutoresizingMaskIntoConstraints = false
-        previewContainer.addSubview(mapImageView)
 
         let retakeButton = UIButton(type: .system)
         retakeButton.setTitle("Ambil Ulang", for: .normal)
@@ -661,181 +605,25 @@ final class NativePhotoCameraViewController: UIViewController,
             saveButton.bottomAnchor.constraint(equalTo: retakeButton.bottomAnchor),
             saveButton.heightAnchor.constraint(equalToConstant: 56),
             saveButton.leadingAnchor.constraint(equalTo: retakeButton.trailingAnchor, constant: 14),
-            retakeButton.widthAnchor.constraint(equalTo: saveButton.widthAnchor),
-
-            watermarkTimeLabel.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 20),
-            watermarkTimeLabel.bottomAnchor.constraint(equalTo: retakeButton.topAnchor, constant: -64),
-            watermarkDateLabel.leadingAnchor.constraint(equalTo: watermarkTimeLabel.trailingAnchor, constant: 12),
-            watermarkDateLabel.centerYAnchor.constraint(equalTo: watermarkTimeLabel.centerYAnchor),
-            watermarkPlaceLabel.leadingAnchor.constraint(equalTo: watermarkTimeLabel.leadingAnchor),
-            watermarkPlaceLabel.topAnchor.constraint(equalTo: watermarkTimeLabel.bottomAnchor, constant: 2),
-            watermarkCoordLabel.leadingAnchor.constraint(equalTo: watermarkTimeLabel.leadingAnchor),
-            watermarkCoordLabel.topAnchor.constraint(equalTo: watermarkPlaceLabel.bottomAnchor, constant: 2),
-
-            mapImageView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -20),
-            mapImageView.bottomAnchor.constraint(equalTo: retakeButton.topAnchor, constant: -20),
-            mapImageView.widthAnchor.constraint(equalToConstant: 96),
-            mapImageView.heightAnchor.constraint(equalToConstant: 96)
+            retakeButton.widthAnchor.constraint(equalTo: saveButton.widthAnchor)
         ])
     }
 
     private func showNativePreview(image: UIImage) {
-        cancelWatermarkWork()
-        previewGeneration += 1
-        let generation = previewGeneration
-        previewLocation = nil
         previewImageView.image = image
-        let now = Date()
-        let timeFormatter = DateFormatter()
-        timeFormatter.locale = Locale(identifier: "id_ID")
-        timeFormatter.dateFormat = "HH:mm"
-        watermarkTimeLabel.text = timeFormatter.string(from: now)
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale(identifier: "id_ID")
-        dateFormatter.dateFormat = "dd MMM yyyy\nEEEE"
-        watermarkDateLabel.text = dateFormatter.string(from: now)
-        watermarkPlaceLabel.text = "Memuat lokasi..."
-        watermarkCoordLabel.text = watermarkUserName
-        mapImageView.image = nil
         // Foto tampil seketika (tanpa kedip): container langsung di
-        // atas preview kamera, fade sangat singkat.
+        // atas preview kamera, fade sangat singkat. Tidak ada
+        // watermark/lokasi/peta native di sini (v1.1.11).
         previewContainer.alpha = 0
         previewContainer.isHidden = false
         view.bringSubviewToFront(previewContainer)
-        if let gradient = previewContainer.layer.sublayers?
-            .first(where: { $0.name == "watermarkGradient" }) {
-            gradient.frame = CGRect(x: 0, y: view.bounds.height * 0.55,
-                                    width: view.bounds.width,
-                                    height: view.bounds.height * 0.45)
-        }
         UIView.animate(withDuration: 0.18) { self.previewContainer.alpha = 1 }
-        // Lokasi/peta dimuat sesudah preview tampil stabil; semua
-        // opsional dan tidak pernah memblokir tombol.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self, self.previewGeneration == generation,
-                  !self.previewContainer.isHidden else { return }
-            self.loadWatermarkLocation(generation: generation)
-        }
-    }
-
-    /// Batalkan snapshot peta/geocode yang masih jalan (close,
-    /// Ambil Ulang, Simpan, layar hilang).
-    private func cancelWatermarkWork() {
-        snapshotTimeout?.cancel()
-        snapshotTimeout = nil
-        mapSnapshotter?.cancel()
-        mapSnapshotter = nil
-        watermarkGeocoder?.cancelGeocode()
-        watermarkGeocoder = nil
-    }
-
-    private func loadWatermarkLocation(generation: Int) {
-        // Delegate sudah dipasang di viewDidLoad, jauh sebelum
-        // requestLocation() ini (penyebab force close v1.1.9).
-        switch previewLocationManager.authorizationStatus {
-        case .authorizedWhenInUse, .authorizedAlways:
-            if let location = previewLocationManager.location {
-                applyWatermarkLocation(location, generation: generation)
-            }
-            previewLocationManager.requestLocation()
-        case .notDetermined:
-            // Minta izin dulu; requestLocation menyusul dari
-            // locationManagerDidChangeAuthorization bila diizinkan.
-            previewLocationManager.requestWhenInUseAuthorization()
-        case .denied, .restricted:
-            watermarkPlaceLabel.text = ""
-        @unknown default:
-            watermarkPlaceLabel.text = ""
-        }
-    }
-
-    fileprivate func applyWatermarkLocation(_ location: CLLocation,
-                                            generation: Int) {
-        guard generation == previewGeneration,
-              locationAppliedGeneration != generation,
-              !previewContainer.isHidden else { return }
-        let lat = location.coordinate.latitude
-        let lon = location.coordinate.longitude
-        guard lat.isFinite, lon.isFinite,
-              (-90.0...90.0).contains(lat),
-              (-180.0...180.0).contains(lon) else {
-            watermarkPlaceLabel.text = ""
-            return
-        }
-        locationAppliedGeneration = generation
-        previewLocation = location
-        let latText = String(format: "%.5f\u{00B0}%@", abs(lat), lat < 0 ? "S" : "N")
-        let lonText = String(format: "%.5f\u{00B0}%@", abs(lon), lon < 0 ? "W" : "E")
-        watermarkCoordLabel.text = watermarkUserName.isEmpty
-            ? "\(latText), \(lonText)"
-            : "\(latText), \(lonText) \u{2022} \(watermarkUserName)"
-        // Reverse geocode opsional: geocoder disimpan kuat, hasil
-        // basi (generasi berubah) diabaikan, gagal = label kosong.
-        let geocoder = CLGeocoder()
-        watermarkGeocoder = geocoder
-        geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, _ in
-            DispatchQueue.main.async {
-                guard let self = self,
-                      self.previewGeneration == generation else { return }
-                self.watermarkGeocoder = nil
-                guard let place = placemarks?.first else {
-                    self.watermarkPlaceLabel.text = ""
-                    return
-                }
-                let parts = [place.subLocality, place.locality]
-                    .compactMap { $0 }.filter { !$0.isEmpty }
-                self.watermarkPlaceLabel.text = parts.joined(separator: ", ")
-            }
-        }
-        startMapSnapshot(location: location, generation: generation)
-    }
-
-    /// Thumbnail peta native, sangat defensif: snapshotter disimpan
-    /// kuat sampai selesai, callback ke main queue, timeout 8 detik
-    /// membatalkan, gagal = placeholder abu tetap rapi.
-    private func startMapSnapshot(location: CLLocation, generation: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self = self, self.previewGeneration == generation,
-                  !self.previewContainer.isHidden else { return }
-            let options = MKMapSnapshotter.Options()
-            options.region = MKCoordinateRegion(
-                center: location.coordinate,
-                latitudinalMeters: 600, longitudinalMeters: 600)
-            options.size = CGSize(width: 192, height: 192)
-            options.scale = 2
-            let snapshotter = MKMapSnapshotter(options: options)
-            self.mapSnapshotter = snapshotter
-            let timeout = DispatchWorkItem { [weak self] in
-                guard let self = self,
-                      self.previewGeneration == generation else { return }
-                self.mapSnapshotter?.cancel()
-                self.mapSnapshotter = nil
-            }
-            self.snapshotTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8,
-                                          execute: timeout)
-            snapshotter.start { [weak self] snapshot, _ in
-                DispatchQueue.main.async {
-                    guard let self = self,
-                          self.previewGeneration == generation else { return }
-                    self.snapshotTimeout?.cancel()
-                    self.snapshotTimeout = nil
-                    self.mapSnapshotter = nil
-                    if let image = snapshot?.image {
-                        self.mapImageView.image = image
-                    }
-                }
-            }
-        }
     }
 
     @objc private func previewRetakeTapped() {
         guard !finished else { return }
-        cancelWatermarkWork()
-        previewGeneration += 1
         capturedDataURL = nil
         previewImageView.image = nil
-        mapImageView.image = nil
         UIView.animate(withDuration: 0.15, animations: {
             self.previewContainer.alpha = 0
         }, completion: { _ in
@@ -852,10 +640,9 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func previewSaveTapped() {
         guard !finished, let dataURL = capturedDataURL else { return }
         finished = true
-        cancelWatermarkWork()
         let callback = onPhoto
-        // Crossfade keluar ke preview webapp; foto MENTAH yang
-        // diserahkan (watermark digambar webapp, tidak dobel).
+        // Crossfade keluar ke preview webapp; foto diserahkan
+        // MENTAH (watermark digambar webapp).
         UIView.animate(withDuration: 0.18, animations: {
             self.view.alpha = 0
         }, completion: { _ in
@@ -866,7 +653,6 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func previewCloseTapped() {
         guard !finished else { return }
         finished = true
-        cancelWatermarkWork()
         stopSession()
         setTorch(on: false)
         let callback = onCancel
@@ -880,53 +666,5 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func openSettingsTapped() {
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         UIApplication.shared.open(url)
-    }
-}
-
-
-extension NativePhotoCameraViewController: CLLocationManagerDelegate {
-    func locationManager(_ manager: CLLocationManager,
-                         didUpdateLocations locations: [CLLocation]) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, let location = locations.last else {
-                return
-            }
-            self.applyWatermarkLocation(location,
-                                        generation: self.previewGeneration)
-        }
-    }
-
-    func locationManager(_ manager: CLLocationManager,
-                         didFailWithError error: Error) {
-        // Lokasi gagal/kosong: watermark jam/tanggal tetap tampil,
-        // tombol tidak terpengaruh, tidak crash.
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.previewLocation == nil else {
-                return
-            }
-            self.watermarkPlaceLabel.text = ""
-        }
-    }
-
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, !self.previewContainer.isHidden else {
-                return
-            }
-            switch manager.authorizationStatus {
-            case .authorizedWhenInUse, .authorizedAlways:
-                if let location = manager.location {
-                    self.applyWatermarkLocation(
-                        location, generation: self.previewGeneration)
-                }
-                manager.requestLocation()
-            case .denied, .restricted:
-                self.watermarkPlaceLabel.text = ""
-            case .notDetermined:
-                break
-            @unknown default:
-                break
-            }
-        }
     }
 }
