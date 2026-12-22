@@ -77,7 +77,7 @@ project.yml                     Spesifikasi XcodeGen (target, Info.plist, izin)
 SemogaMakmur/
   SemogaMakmurApp.swift         Titik masuk aplikasi
   ContentView.swift             Layar utama, header native, layar error
-  WebView.swift                 WKWebView per tab menu + bridge lokasi/scanner/tema/header/tab, transisi halaman
+  WebView.swift                 WKWebView + bridge lokasi/scanner/tema/header/menu bawah, transisi halaman
   NativeHeaderView.swift        Header native (logo, lonceng, avatar)
   NativeScannerView.swift       Scanner barcode/QR native (AVFoundation)
   AppSettings.swift             Alamat server (UserDefaults)
@@ -125,46 +125,18 @@ SemogaMakmur/
   hanya selama sesi scan), dan halaman menu bawah di-prefetch ringan
   saat idle.
 
-## Pindah halaman instan (v1.2.0)
+## Perapian v1.1.4 (dari basis v1.1.3)
 
-- Menu bawah (Home, Absen, Scan, Dropship, Resi) kini berperilaku
-  seperti tab aplikasi native: satu webview dipertahankan hidup per
-  tab, mengetuk menu lain menukar tampilan seketika tanpa memuat
-  ulang dari jaringan. Halaman, posisi scroll, dan keadaan tiap tab
-  utuh saat kembali.
-- Tab yang belum pernah dibuka dipanaskan satu per satu di latar
-  belakang setelah aplikasi idle (jeda antar tab), supaya ketukan
-  pertama pun instan. Pemanasan hanya membuka halaman tab, tidak
-  memicu aksi apa pun.
-- Data tidak basi berkepanjangan: kembali ke tab yang halamannya
-  sudah lebih tua dari 60 detik (Scanout 30 detik) menyegarkan
-  halaman di latar belakang, kecuali halaman sedang dipakai (modal
-  terbuka, form terisi, scanner aktif) — yang sedang diisi tidak
-  pernah di-reload paksa.
-- Mengunduh semua halaman HTML memang tidak bisa (data live, sesi
-  login, dan keamanan per pengguna), jadi rasa "full native"-nya
-  diwujudkan dengan webview keep-alive + pemanasan + cache persisten
-  bawaan WKWebView. Bug webapp tetap cukup difix sekali di server.
-
-## Transisi anti-kedip (v1.2.1)
-
-- Pindah halaman tidak lagi memakai crossfade snapshot. Snapshot
-  halaman lama diam persis di tempat dan opak sampai halaman baru
-  benar-benar ter-paint (sinyal dari bridge JS setelah
-  DOMContentLoaded + dua frame render + font siap), lalu ditukar
-  seketika tanpa fade. Crossfade lama dilepas sebelum paint pertama
-  dan mencampur dua halaman berbeda — itulah kedip-kedipnya.
-- Header native, strip status bar, dan warna latar tidak berubah di
-  tengah navigasi: perubahan keadaan header/tema ditahan selama
-  transisi dan diteruskan bersamaan halaman baru tampil. Warna tema
-  juga tidak reset ke warna cadangan saat pindah tab.
-- Pindah tab menu bawah tetap tukar seketika tanpa animasi; tab yang
-  baru pertama dibuka ditutup snapshot tab sebelumnya sampai siap,
-  bukan layar kosong. Navigasi back/forward tidak diberi transisi
-  buatan (gesture back native WKWebView yang bekerja).
-- Modal webapp mengikuti mode gelap: kartu modal (termasuk modal
-  custom seperti Antrean Upload Video) jadi navy gelap dengan teks
-  terang dan backdrop gelap tanpa blur pudar; mode terang tidak
-  berubah. Strip status bar mengikuti warna latar halaman
-  sebenarnya, bukan meta theme-color statis putih, jadi tidak putih
-  lagi di halaman gelap seperti Scanout.
+- Basisnya kembali ke v1.1.3 yang kameranya sudah oke; keep-alive
+  tab dan transisi snapshot baru v1.2.x tidak dipakai.
+- Warna header native, strip status bar/notch, dan latar webview
+  memakai palette tetap: putih #FFFFFF di mode terang, slate
+  #1E293B di mode gelap layout utama, navy #0F1D3A di mode gelap
+  halaman mobile. Aplikasi hanya mendeteksi mode terang/gelap dan
+  jenis layout, tidak lagi mengejar warna persis tiap halaman,
+  jadi warnanya stabil dan tidak berubah di tengah navigasi.
+- Indikator menu bawah mengikuti halaman aktif: tanda aktif
+  dikoreksi berdasarkan URL halaman terhadap href menu bawah
+  (Home/Absen/Scan/Dropship/Resi), termasuk turunan /scanout.
+- Transisi halaman dan cache persisten sama seperti v1.1.3,
+  tanpa pemanasan tab dan tanpa overlay transisi baru.
