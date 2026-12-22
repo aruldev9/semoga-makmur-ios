@@ -72,6 +72,7 @@ struct WebView: UIViewRepresentable {
         let userContentController = WKUserContentController()
         userContentController.add(context.coordinator, name: "geolocation")
         userContentController.add(context.coordinator, name: "scanner")
+        userContentController.add(context.coordinator, name: "photoCamera")
         userContentController.add(context.coordinator, name: "theme")
         userContentController.add(context.coordinator, name: "header")
         userContentController.addUserScript(WKUserScript(
@@ -258,9 +259,22 @@ struct WebView: UIViewRepresentable {
     """
 
     /// Bridge scanner native. Membungkus navigator.mediaDevices.getUserMedia:
-    /// permintaan video TIDAK membuka kamera web, melainkan menampilkan
-    /// scanner native AVFoundation (pesan "scanner" ke native). Promise
-    /// getUserMedia ditahan selama scanner native tampil.
+    /// permintaan video HANYA dalam konteks scanner terverifikasi (halaman
+    /// /scanout, /picking/mobile_scan, /picking/scan, modal scanner yang
+    /// terdeteksi cirinya, atau tombol Scan Resi/Scanner yang baru
+    /// diketuk) yang dialihkan ke scanner native AVFoundation (pesan
+    /// "scanner" ke native); promise getUserMedia ditahan selama scanner
+    /// native tampil. Di luar konteks itu adalah konteks FOTO (modul
+    /// kunjungan, bukti dropship, dan sejenisnya): permintaan video
+    /// dialihkan ke kamera foto native full-screen (pesan "photoCamera"
+    /// ke native, AVCapturePhotoOutput kualitas penuh), BUKAN scanner
+    /// barcode dan bukan kamera web. Hasil jepretan dikembalikan ke
+    /// webapp lewat stream canvas berisi foto native bila
+    /// canvas.captureStream didukung (handler jepret webapp berjalan
+    /// apa adanya), atau injeksi langsung data URL ke input
+    /// tersembunyi/preview webapp bila tidak (WKWebView umumnya tidak
+    /// mendukung captureStream). Modal/preview kamera web disembunyikan
+    /// selama sesi foto, jadi pengguna hanya melihat kamera native.
     ///
     /// Urutan saat barcode terbaca (penting): hasil disuntikkan ke textbox
     /// manual modal scanner + tombol OK diklik TERLEBIH DAHULU, baru promise
@@ -291,6 +305,11 @@ struct WebView: UIViewRepresentable {
       // bisa setelah jendela abaikan lewat.
       var sessionActive = false;
       var suppressUntil = 0;
+      // Ketukan tombol scan terakhir (v1.1.6): sinyal konteks scanner
+      // untuk getUserMedia yang dipanggil sesaat setelah tombol Scan
+      // Resi/Scanner/Buka Scanner diketuk, sebelum modal scanner
+      // sempat muncul di DOM.
+      var lastScanTapAt = 0;
       // Keadaan visual sesi (v1.1.3): selama scanner native aktif, modal
       // scanner web disembunyikan berlapis dan agresif. Di perangkat,
       // modal web ternyata masih terlihat menutupi scanner native:
@@ -345,7 +364,15 @@ struct WebView: UIViewRepresentable {
           'body.semoga-native-scanning .modal-backdrop, ' +
           'body.semoga-native-scanning [role="dialog"], ' +
           'body.semoga-native-scanning [class*="scanner" i], ' +
-          'body.semoga-native-scanning [id*="scanner" i] ' + hide;
+          'body.semoga-native-scanning [id*="scanner" i] ' + hide +
+          // Selama kamera foto native aktif, modal kamera web (mis.
+          // modal kamera dropship) juga tidak boleh terlihat.
+          'html.semoga-native-photo .modal, ' +
+          'html.semoga-native-photo .modal-backdrop, ' +
+          'html.semoga-native-photo [role="dialog"], ' +
+          'body.semoga-native-photo .modal, ' +
+          'body.semoga-native-photo .modal-backdrop, ' +
+          'body.semoga-native-photo [role="dialog"] ' + hide;
         (document.head || document.documentElement).appendChild(style);
       }
       // Pasang sedini mungkin supaya CSS siap sebelum modal dibuat.
@@ -723,11 +750,394 @@ struct WebView: UIViewRepresentable {
         return false;
       }
 
+      // --- Konteks scanner (v1.1.6) ---
+      // Scanner barcode native hanya untuk modul khusus scanner.
+      // Modul kamera foto (kunjungan, bukti dropship, dll) juga
+      // memanggil getUserMedia video; dulu semuanya ikut memunculkan
+      // scanner barcode. Sekarang getUserMedia video hanya dialihkan
+      // bila konteksnya terverifikasi scanner; selebihnya diteruskan
+      // ke kamera asli webview. Bila ragu, kamera asli yang menang.
+      var STRICT_SCANNER_TEXTS = ['Scanner Scan Out', 'Scanner Barcode',
+        'Izinkan & Mulai Scanner'];
+      function isScannerPage() {
+        var path = (window.location && window.location.pathname) || '';
+        return path === '/scanout' || path.indexOf('/scanout/') === 0 ||
+               path === '/picking/mobile_scan' ||
+               path.indexOf('/picking/mobile_scan/') === 0 ||
+               path === '/picking/scan' ||
+               path.indexOf('/picking/scan/') === 0;
+      }
+      function scannerModalPresent() {
+        // Deteksi murni tanpa efek samping (tidak menandai sembunyi):
+        // ciri ketat saja, teks generik kamera ("Aktifkan Kamera")
+        // tidak dihitung karena modul foto bisa memuatnya juga.
+        if (manualInputIn(document)) { return true; }
+        var candidates = document.querySelectorAll(
+          '.modal, [role="dialog"], [class*="scanner" i], ' +
+          '[id*="scanner" i], [class*="scan-modal" i], ' +
+          '[id*="scan-modal" i]');
+        for (var i = 0; i < candidates.length; i++) {
+          var text = candidates[i].textContent || '';
+          for (var j = 0; j < STRICT_SCANNER_TEXTS.length; j++) {
+            if (text.indexOf(STRICT_SCANNER_TEXTS[j]) !== -1) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+      function isScannerContext() {
+        if (isScannerPage()) { return true; }
+        // Tombol scan baru saja diketuk (modal mungkin belum muncul).
+        if (lastScanTapAt && Date.now() - lastScanTapAt < 10000) {
+          return true;
+        }
+        return scannerModalPresent();
+      }
+
+
+      // --- Kamera foto native (v1.1.6) ---
+      // Konteks foto = getUserMedia video di luar konteks scanner.
+      // Modul kunjungan/dropship/salesman bukan scanner, tapi
+      // kameranya tetap native: layar kamera foto full-screen
+      // AVFoundation, hasil jernih kualitas penuh.
+      var photoPending = [];
+      var photoSessionActive = false;
+      // Setelah batal/hasil, getUserMedia berikutnya TIDAK langsung
+      // menampilkan kamera lagi (halaman kunjungan menyalakan kamera
+      // otomatis; tanpa penjaga ini batal akan berputar membuka
+      // kamera terus). Kamera tampil lagi hanya setelah ketukan
+      // pengguna berikutnya (tombol Kamera/jepret/preview).
+      var photoRequireTapAfter = 0;
+      var lastUserTapAt = 0;
+      var photoDelivered = false;
+      // Klik jepret programatik (jalur stream canvas) tidak boleh
+      // dicegat handler jepret-ulang di bawah.
+      var programmaticShutterClick = false;
+
+      function facingFromConstraints(constraints) {
+        var video = constraints && constraints.video;
+        if (video && typeof video === 'object' && video.facingMode) {
+          var facing = video.facingMode;
+          if (typeof facing === 'object') {
+            facing = facing.exact || facing.ideal || '';
+          }
+          if (facing === 'user') { return 'user'; }
+        }
+        return 'environment';
+      }
+      function beginPhotoVisual() {
+        installScannerHideStyle();
+        if (!document.documentElement.classList.contains('semoga-native-photo')) {
+          document.documentElement.classList.add('semoga-native-photo');
+        }
+        if (document.body && !document.body.classList.contains('semoga-native-photo')) {
+          document.body.classList.add('semoga-native-photo');
+        }
+      }
+      function endPhotoVisual() {
+        hideStrayBackdrops();
+        restoreBodyScroll();
+        document.documentElement.classList.remove('semoga-native-photo');
+        if (document.body) {
+          document.body.classList.remove('semoga-native-photo');
+        }
+      }
+      // Modal kamera foto web (dropship): memuat video atau judul
+      // kamera, dan BUKAN modal form (Data Dropship memuat kolom
+      // Toko/Jumlah Koly dan harus tetap ada setelah foto terpasang).
+      function isPhotoCameraModal(modal) {
+        if (!modal) { return false; }
+        if (hasScannerText(modal) || manualInputIn(modal)) { return false; }
+        var text = modal.textContent || '';
+        if (text.indexOf('Jumlah Koly') !== -1 ||
+            text.indexOf('SIMPAN KUNJUNGAN') !== -1) { return false; }
+        if (modal.querySelector('video')) { return true; }
+        return text.indexOf('Kamera') !== -1;
+      }
+      function findPhotoCameraModal() {
+        var modals = document.querySelectorAll('.modal, [role="dialog"]');
+        for (var i = 0; i < modals.length; i++) {
+          if (isPhotoCameraModal(modals[i]) && modalStillOpen(modals[i])) {
+            return modals[i];
+          }
+        }
+        return null;
+      }
+      // Dialog error kamera web ("Kamera Gagal" dsb) yang muncul
+      // akibat promise ditolak: tutup/sembunyikan supaya pengguna
+      // tidak melihat error kamera web setelah memakai kamera native.
+      var PHOTO_ERROR_TEXTS = ['Kamera Gagal', 'Kamera tidak dapat dibuka',
+        'Aktifkan Kamera', 'Kamera Nonaktif'];
+      function sweepPhotoErrorDialogs() {
+        var candidates = document.querySelectorAll(
+          '.modal, [role="dialog"]');
+        for (var i = 0; i < candidates.length; i++) {
+          var m = candidates[i];
+          var text = m.textContent || '';
+          var isError = false;
+          for (var j = 0; j < PHOTO_ERROR_TEXTS.length; j++) {
+            if (text.indexOf(PHOTO_ERROR_TEXTS[j]) !== -1) { isError = true; }
+          }
+          // Dialog error kamera disapu walau teksnya memuat "Kamera"
+          // (yang membuatnya mirip modal kamera foto).
+          if (isError && modalStillOpen(m)) {
+            if (!clickCloseButton(m)) { forceHideModal(m); }
+          }
+        }
+        hideStrayBackdrops();
+      }
+      function sweepPhotoErrorsBriefly() {
+        var count = 0;
+        var timer = setInterval(function () {
+          count++;
+          sweepPhotoErrorDialogs();
+          if (count >= 8) { clearInterval(timer); }
+        }, 250);
+      }
+      function closePhotoModalThenEnd() {
+        var modal = findPhotoCameraModal();
+        if (modal) {
+          if (!clickCloseButton(modal)) { forceHideModal(modal); }
+          // Handler tutup webapp bisa gagal; pastikan tidak ada
+          // lapisan modal/backdrop tersisa (pelajaran blank hitam).
+          setTimeout(function () {
+            var current = findPhotoCameraModal();
+            if (current) { forceHideModal(current); }
+            endPhotoVisual();
+          }, 350);
+        } else {
+          endPhotoVisual();
+        }
+      }
+      function openPhotoSession(facing) {
+        if (photoSessionActive) { return true; }
+        photoSessionActive = true;
+        beginPhotoVisual();
+        try {
+          window.webkit.messageHandlers.photoCamera.postMessage(
+            { action: 'open', facing: facing || 'environment' });
+          return true;
+        } catch (e) {
+          photoSessionActive = false;
+          endPhotoVisual();
+          return false;
+        }
+      }
+      function findShutterButton() {
+        var buttons = document.querySelectorAll(
+          'button, a, [role="button"]');
+        for (var i = 0; i < buttons.length; i++) {
+          var b = buttons[i];
+          var hay = ((b.textContent || '') + ' ' +
+                     (b.className && String(b.className)) + ' ' +
+                     (b.id || '') + ' ' +
+                     (b.getAttribute('aria-label') || '') +
+                     (b.getAttribute('title') || '')).toLowerCase();
+          if (hay.indexOf('scan') !== -1) { continue; }
+          if (hay.indexOf('capture') !== -1 ||
+              hay.indexOf('jepret') !== -1 ||
+              hay.indexOf('shutter') !== -1 ||
+              hay.indexOf('ambil foto') !== -1 ||
+              hay.indexOf('ambil-foto') !== -1) {
+            return b;
+          }
+        }
+        return null;
+      }
+      function isShutterElement(el) {
+        if (!el) { return false; }
+        var hay = ((el.textContent || '') + ' ' +
+                   (el.className && String(el.className)) + ' ' +
+                   (el.id || '') + ' ' +
+                   (el.getAttribute && (el.getAttribute('aria-label') || '')) +
+                   ' ' +
+                   (el.getAttribute && (el.getAttribute('title') || ''))
+                  ).toLowerCase();
+        if (hay.indexOf('scan') !== -1) { return false; }
+        return hay.indexOf('capture') !== -1 ||
+               hay.indexOf('jepret') !== -1 ||
+               hay.indexOf('shutter') !== -1 ||
+               hay.indexOf('ambil foto') !== -1 ||
+               hay.indexOf('ambil-foto') !== -1;
+      }
+      // Injeksi langsung (jalur utama di WKWebView, yang umumnya
+      // tidak mendukung canvas.captureStream): data URL foto native
+      // dimasukkan ke input tersembunyi foto webapp + preview-nya,
+      // persis hasil handler jepret webapp sendiri.
+      var PHOTO_FIELD_HINTS = ['foto', 'photo', 'image', 'gambar',
+        'bukti', 'evidence', 'kunjungan', 'dropship'];
+      function fieldHintScore(el) {
+        var hay = ((el.id || '') + ' ' + (el.name || '') + ' ' +
+                   (el.className && String(el.className))).toLowerCase();
+        var score = 0;
+        for (var i = 0; i < PHOTO_FIELD_HINTS.length; i++) {
+          if (hay.indexOf(PHOTO_FIELD_HINTS[i]) !== -1) { score++; }
+        }
+        return score;
+      }
+      function injectPhotoDirect(dataURL) {
+        var delivered = false;
+        // Input file tersembunyi (bila ada): isi File JPEG asli.
+        var fileInputs = document.querySelectorAll('input[type="file"]');
+        for (var f = 0; f < fileInputs.length; f++) {
+          try {
+            var parts = dataURL.split(',');
+            var mime = (parts[0].match(/:(.*?);/) || [])[1] || 'image/jpeg';
+            var binary = atob(parts[1]);
+            var bytes = new Uint8Array(binary.length);
+            for (var k = 0; k < binary.length; k++) {
+              bytes[k] = binary.charCodeAt(k);
+            }
+            var file = new File([bytes], 'foto-' + Date.now() + '.jpg',
+                                { type: mime });
+            var transfer = new DataTransfer();
+            transfer.items.add(file);
+            fileInputs[f].files = transfer.files;
+            fileInputs[f].dispatchEvent(new Event('input', { bubbles: true }));
+            fileInputs[f].dispatchEvent(new Event('change', { bubbles: true }));
+            delivered = true;
+          } catch (e) {}
+        }
+        // Input/textarea tersembunyi foto: yang paling cocok namanya.
+        var fields = document.querySelectorAll(
+          'input[type="hidden"], textarea');
+        var best = null;
+        var bestScore = 0;
+        for (var i = 0; i < fields.length; i++) {
+          var score = fieldHintScore(fields[i]);
+          if (score > bestScore) { bestScore = score; best = fields[i]; }
+        }
+        if (best) {
+          setValue(best, dataURL);
+          delivered = true;
+        }
+        // Preview foto: img berciri preview/foto, atau img kosong di
+        // dalam form/modal.
+        var images = document.querySelectorAll('img');
+        for (var m = 0; m < images.length; m++) {
+          var img = images[m];
+          var src = img.getAttribute('src') || '';
+          if (fieldHintScore(img) > 0 || src === '' ||
+              src.indexOf('placeholder') !== -1) {
+            img.src = dataURL;
+            img.classList.remove('hidden', 'd-none');
+            if (img.style && img.style.display === 'none') {
+              img.style.display = '';
+            }
+            delivered = true;
+          }
+        }
+        return delivered;
+      }
+      function resolvePhotoPending(list, stream) {
+        list.forEach(function (p) { p.resolve(stream); });
+      }
+      function deliverPhoto(dataURL, list) {
+        var img = new Image();
+        var settled = false;
+        // Pengaman: bila gambar data URL tidak kunjung termuat,
+        // injeksi langsung supaya promise tidak menggantung.
+        var guard = setTimeout(function () {
+          if (settled) { return; }
+          settled = true;
+          injectPhotoDirect(dataURL);
+          try {
+            resolvePhotoPending(list, new MediaStream());
+          } catch (e) {
+            rejectList(list, 'AbortError',
+              'Foto native terpasang, stream web tidak dipakai.');
+          }
+        }, 1500);
+        img.onload = function () {
+          if (settled) { return; }
+          settled = true;
+          clearTimeout(guard);
+          var canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth || img.width;
+          canvas.height = img.naturalHeight || img.height;
+          var ctx = canvas.getContext && canvas.getContext('2d');
+          if (ctx && canvas.captureStream) {
+            // Jalur (a): stream canvas berisi foto native; handler
+            // jepret webapp berjalan apa adanya setelah tombol
+            // jepretnya diklik programatik.
+            ctx.drawImage(img, 0, 0);
+            var stream = canvas.captureStream(0);
+            resolvePhotoPending(list, stream);
+            setTimeout(function () {
+              var shutter = findShutterButton();
+              if (shutter) {
+                programmaticShutterClick = true;
+                shutter.click();
+                programmaticShutterClick = false;
+              } else {
+                injectPhotoDirect(dataURL);
+              }
+              setTimeout(function () {
+                try {
+                  stream.getTracks().forEach(function (t) { t.stop(); });
+                } catch (e) {}
+              }, 3000);
+            }, 400);
+          } else {
+            // Jalur (b): injeksi langsung, lalu promise diselesaikan
+            // dengan stream kosong supaya handler error kamera web
+            // tidak muncul; foto sudah terpasang di form.
+            injectPhotoDirect(dataURL);
+            try {
+              resolvePhotoPending(list, new MediaStream());
+            } catch (e) {
+              rejectList(list, 'AbortError',
+                'Foto native terpasang, stream web tidak dipakai.');
+            }
+          }
+        };
+        img.onerror = function () {
+          if (settled) { return; }
+          settled = true;
+          clearTimeout(guard);
+          injectPhotoDirect(dataURL);
+          try {
+            resolvePhotoPending(list, new MediaStream());
+          } catch (e) {
+            rejectList(list, 'AbortError',
+              'Foto native terpasang, stream web tidak dipakai.');
+          }
+        };
+        img.src = dataURL;
+      }
+      window.__semogaPhotoResult = function (dataURL) {
+        photoSessionActive = false;
+        photoDelivered = true;
+        // Kamera tidak tampil lagi sendiri setelah foto terpasang;
+        // jepret ulang hanya lewat ketukan pengguna.
+        photoRequireTapAfter = Date.now();
+        var list = photoPending; photoPending = [];
+        deliverPhoto(dataURL, list);
+        setTimeout(closePhotoModalThenEnd, 800);
+        setTimeout(sweepPhotoErrorsBriefly, 900);
+      };
+      window.__semogaPhotoCancel = function () {
+        photoSessionActive = false;
+        photoRequireTapAfter = Date.now();
+        var list = photoPending; photoPending = [];
+        // Tutup modal kamera web dulu, baru tolak promise, lalu sapu
+        // dialog error kamera yang mungkin muncul akibat penolakan:
+        // pengguna kembali bersih ke form, tanpa blank hitam.
+        closePhotoModalThenEnd();
+        setTimeout(function () {
+          rejectList(list, 'NotAllowedError',
+            'Kamera foto native ditutup pengguna.');
+          sweepPhotoErrorsBriefly();
+        }, 400);
+      };
+
       window.__semogaScanResult = function (value) {
         // Tutup sesi + mulai jendela abaikan SEBELUM injeksi: handler OK
         // webapp bisa langsung mencoba membuka kamera lagi secara
         // sinkron, dan percobaan itu harus tertahan jendela ini.
         sessionActive = false;
+        lastScanTapAt = 0;
         suppressUntil = Date.now() + 2000;
         var sessionPending = pending; pending = [];
         var done = injectResult(value);
@@ -747,6 +1157,7 @@ struct WebView: UIViewRepresentable {
       };
       window.__semogaScanCancel = function () {
         sessionActive = false;
+        lastScanTapAt = 0;
         suppressUntil = Date.now() + 1500;
         rejectAll('NotAllowedError', 'Scanner native ditutup pengguna.');
         // Batal: modal web ditutup sekalian dan class sesi dibersihkan
@@ -758,8 +1169,23 @@ struct WebView: UIViewRepresentable {
       // (capture, sebelum modal dibuat). Label dicocokkan longgar
       // karena tombol bisa memuat ikon + teks.
       document.addEventListener('click', function (event) {
+        lastUserTapAt = Date.now();
         var el = event.target && event.target.closest
           ? event.target.closest('button, a, [role="button"]') : null;
+        // Jepret ulang / coba lagi setelah foto terpasang atau kamera
+        // dibatalkan: ketukan tombol jepret atau area preview video
+        // membuka kamera foto native lagi, bukan handler jepret web
+        // (stream web-nya kosong/tidak ada).
+        if (!programmaticShutterClick && !photoSessionActive &&
+            !isScannerPage() &&
+            (photoDelivered || photoRequireTapAfter) &&
+            (isShutterElement(el) ||
+             (event.target && event.target.tagName === 'VIDEO'))) {
+          event.preventDefault();
+          event.stopPropagation();
+          openPhotoSession('environment');
+          return;
+        }
         if (!el) { return; }
         var label = (el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
         var clsId = ((el.className && String(el.className)) + ' ' +
@@ -768,6 +1194,7 @@ struct WebView: UIViewRepresentable {
             label === 'scanner' || label === 'buka scanner' ||
             label.indexOf('mulai scanner') !== -1 ||
             (label.indexOf('scan') !== -1 && clsId.indexOf('scan') !== -1)) {
+          lastScanTapAt = Date.now();
           beginVisualSession();
         }
       }, true);
@@ -778,15 +1205,40 @@ struct WebView: UIViewRepresentable {
           if (original) { return original(constraints); }
           return Promise.reject(makeError('NotSupportedError', 'getUserMedia tidak tersedia.'));
         }
-        // Modal scanner web tidak boleh terlihat sama sekali:
-        // sembunyikan berlapis sekarang juga, sebelum scanner native
-        // tampil (presentasi native tanpa animasi, latar hitam opak).
-        beginVisualSession();
         if (sessionActive) {
           return new Promise(function (resolve, reject) {
             pending.push({ resolve: resolve, reject: reject });
           });
         }
+        if (!isScannerContext()) {
+          // Konteks foto (kunjungan/dropship/salesman/dll): kamera
+          // foto native full-screen, bukan scanner dan bukan kamera
+          // web. Setelah batal/hasil, kamera tidak tampil lagi
+          // sendiri tanpa ketukan pengguna (anti-loop halaman
+          // kunjungan yang menyalakan kamera otomatis).
+          if (photoSessionActive) {
+            return new Promise(function (resolve, reject) {
+              photoPending.push({ resolve: resolve, reject: reject });
+            });
+          }
+          if (photoRequireTapAfter &&
+              lastUserTapAt <= photoRequireTapAfter) {
+            return Promise.reject(makeError('NotAllowedError',
+              'Kamera foto native ditutup pengguna.'));
+          }
+          return new Promise(function (resolve, reject) {
+            photoPending.push({ resolve: resolve, reject: reject });
+            if (!openPhotoSession(facingFromConstraints(constraints))) {
+              var list = photoPending; photoPending = [];
+              rejectList(list, 'AbortError',
+                'Bridge kamera foto native tidak tersedia.');
+            }
+          });
+        }
+        // Modal scanner web tidak boleh terlihat sama sekali:
+        // sembunyikan berlapis sekarang juga, sebelum scanner native
+        // tampil (presentasi native tanpa animasi, latar hitam opak).
+        beginVisualSession();
         if (Date.now() < suppressUntil) {
           return Promise.reject(makeError('AbortError',
             'Scanner native baru selesai, pemicu ulang diabaikan.'));
@@ -1486,6 +1938,9 @@ struct WebView: UIViewRepresentable {
         // MARK: Scanner native
         private var scannerPresented = false
 
+        // MARK: Kamera foto native
+        private var photoCameraPresented = false
+
         // MARK: Geolocation native
         private lazy var locationManager: CLLocationManager = {
             let manager = CLLocationManager()
@@ -1833,6 +2288,37 @@ struct WebView: UIViewRepresentable {
             top.present(scanner, animated: false)
         }
 
+        private func handlePhotoCameraMessage(_ body: [String: Any]) {
+            // Kamera foto sudah tampil (atau scanner sedang tampil):
+            // panggilan berikutnya bergabung ke sesi yang sama di
+            // bridge JS, jadi di sini cukup abaikan.
+            guard !photoCameraPresented, !scannerPresented else { return }
+            guard let top = topViewController() else {
+                evaluateScannerJS("window.__semogaPhotoCancel && window.__semogaPhotoCancel();")
+                return
+            }
+            photoCameraPresented = true
+            let camera = NativePhotoCameraViewController()
+            camera.initialFacing = body["facing"] as? String ?? "environment"
+            // Full-screen sungguhan, diset sebelum present (v1.1.2).
+            camera.modalPresentationStyle = .fullScreen
+            camera.onPhoto = { [weak self] dataURL in
+                guard let self = self else { return }
+                self.photoCameraPresented = false
+                guard let data = try? JSONSerialization.data(withJSONObject: [dataURL]),
+                      let jsonArray = String(data: data, encoding: .utf8) else { return }
+                let literal = String(jsonArray.dropFirst().dropLast())
+                self.evaluateScannerJS("window.__semogaPhotoResult && window.__semogaPhotoResult(\(literal));")
+            }
+            camera.onCancel = { [weak self] in
+                guard let self = self else { return }
+                self.photoCameraPresented = false
+                self.evaluateScannerJS("window.__semogaPhotoCancel && window.__semogaPhotoCancel();")
+            }
+            // Tanpa animasi, sama seperti scanner (v1.1.3).
+            top.present(camera, animated: false)
+        }
+
         private func evaluateScannerJS(_ script: String) {
             DispatchQueue.main.async { [weak self] in
                 self?.webView?.evaluateJavaScript(script, completionHandler: nil)
@@ -1916,6 +2402,10 @@ struct WebView: UIViewRepresentable {
                                    didReceive message: WKScriptMessage) {
             if message.name == "scanner" {
                 handleScannerMessage()
+                return
+            }
+            if message.name == "photoCamera" {
+                handlePhotoCameraMessage(message.body as? [String: Any] ?? [:])
                 return
             }
             if message.name == "header" {
