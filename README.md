@@ -336,3 +336,24 @@ SemogaMakmur/
   deprecated tidak dipakai lagi. Preview polos tanpa live
   watermark, foto mentah ke webapp, dan
   Ambil Ulang/Simpan/close tidak berubah.
+
+## Perbaikan v1.1.13
+
+- **Presisi GPS diperbaiki.** Penyebab lokasi tidak presisi di versi
+  lama: bridge geolocation memakai `kCLLocationAccuracyHundredMeters`
+  sebagai akurasi default (hanya naik ke Best bila webapp mengirim
+  `enableHighAccuracy`), cache lokasi sampai 10 detik langsung
+  dikembalikan tanpa memeriksa akurasinya, dan fix pertama dari
+  sistem — yang sering masih kasar — langsung menjawab permintaan.
+  Sekarang `desiredAccuracy` selalu `kCLLocationAccuracyBest` dengan
+  `distanceFilter` none, cache hanya menjawab seketika bila umurnya
+  di dalam `maximumAge` webapp (tanpa itu maks 5 detik) DAN
+  akurasinya <= 25 m (high accuracy) / <= 50 m, fix basi dari cache
+  sistem dibuang, dan permintaan sekali-jalan menunggu fix yang
+  cukup akurat (maks 5 detik perbaikan sejak fix pertama, lalu
+  menjawab fix terbaik). Timeout menjawab fix terbaik yang ada,
+  error standar hanya bila tidak ada lokasi sama sekali atau izin
+  ditolak. `coords.accuracy`, altitude, heading, speed, dan
+  timestamp dilaporkan jujur dari fix sebenarnya; watchPosition
+  menerima setiap fix segar dan berhenti bersih saat clearWatch.
+  Kamera/scanner/CCTV/preview polos tidak berubah.
