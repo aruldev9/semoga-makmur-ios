@@ -603,6 +603,12 @@ struct WebView: UIViewRepresentable {
       var sweepTimer = null;
       var modalObserver = null;
       var cleanupTimer = null;
+      // Generasi penjaga cleanup batal (v1.1.18): penjaga 150 ms
+      // sesudah X tidak boleh memaksa sembunyi modal sesi berikutnya
+      // bila pengguna membuka scanner lagi dengan cepat sebelum
+      // webapp sempat memanggil getUserMedia (sessionActive masih
+      // false saat itu). Ketukan scan baru menaikkan generasi ini.
+      var cancelGuardGeneration = 0;
       // Generasi sesi visual: cleanup sesi lama (timer tutup modal
       // sesudah hasil/batal) tidak boleh menyentuh sesi scanner baru
       // yang dibuka cepat sesudahnya (buka-ulang beruntun).
@@ -1036,6 +1042,7 @@ struct WebView: UIViewRepresentable {
 
       // --- Siklus visual sesi ---
       function beginVisualSession() {
+        cancelGuardGeneration++;
         installScannerHideStyle();
         if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
         // Sesi baru: cleanup timer sesi sebelumnya tidak berlaku lagi.
@@ -1143,9 +1150,11 @@ struct WebView: UIViewRepresentable {
         if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
         endVisualSession();
         var guardCount = 0;
+        var guardGeneration = ++cancelGuardGeneration;
         var guard = setInterval(function () {
           guardCount++;
-          if (sessionActive || guardCount > 6) {
+          if (sessionActive || guardCount > 6 ||
+              guardGeneration !== cancelGuardGeneration) {
             clearInterval(guard);
             return;
           }
@@ -2040,6 +2049,12 @@ struct WebView: UIViewRepresentable {
           label.indexOf('scan resi') !== -1 ||
           label.indexOf('scanner') !== -1 ||
           label.indexOf('scan barcode') !== -1 ||
+          // Tombol POS berlabel "Scan Barang" (v1.1.18): tidak cocok
+          // pola di atas, jadi ketukannya tidak tercatat sebagai
+          // ketukan scan — tidak ada denyutan dan suppress tidak
+          // dibersihkan. Label mengandung kata scan apa pun dihitung
+          // tombol scan (CCTV/selfie/WhatsApp sudah ditangani di atas).
+          label.indexOf('scan') !== -1 ||
           titleAttr.indexOf('scan') !== -1 ||
           titleAttr.indexOf('barcode') !== -1 ||
           clsId.indexOf('scan') !== -1 ||
@@ -2073,7 +2088,38 @@ struct WebView: UIViewRepresentable {
           // webapp menampilkan toast "Kamera barcode tidak dapat
           // dibuka."
           suppressUntil = 0;
+          // Denyutan saat tombol scan diketuk, sama di semua modul
+          // termasuk POS (v1.1.18). Dulu hanya Daftar Barang yang
+          // terasa berdenyut; POS tidak, karena ketukannya tidak
+          // terdeteksi dan tidak ada haptic ketukan sama sekali.
+          try {
+            window.webkit.messageHandlers.scanner.postMessage(
+              { action: 'haptic' });
+          } catch (e) {}
           beginVisualSession();
+          // Buka native langsung bila webapp tidak memanggil
+          // getUserMedia dalam 300 ms (v1.1.18). Di modul bermodal
+          // web (Daftar Barang dll), sesudah X komponen scanner
+          // webapp bisa masih menunggu track kameranya berhenti
+          // sebelum membuka lagi, jadi ketukan pertama terasa
+          // lambat/macet — beda dengan POS yang tanpa modal web
+          // langsung jalan. Ketukan pengguna adalah sinyal cukup:
+          // native dibuka sendiri, dan bila webapp belakangan
+          // memanggil getUserMedia, panggilannya bergabung ke sesi
+          // yang sama (sessionActive). Hasil tetap diinjeksi ke
+          // textbox manual modal / kotak pencarian.
+          var tapToken = lastScanTapAt;
+          setTimeout(function () {
+            if (sessionActive || tapToken !== lastScanTapAt) { return; }
+            sessionActive = true;
+            suppressUntil = 0;
+            try {
+              window.webkit.messageHandlers.scanner.postMessage(
+                { action: 'open' });
+            } catch (e) {
+              sessionActive = false;
+            }
+          }, 300);
         }
       }, true);
 
@@ -2860,6 +2906,11 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Scanner native
         private var scannerPresented = false
+        /// Generator denyutan ketukan tombol scan. Ditahan sebagai
+        /// properti dan disiapkan (prepare) supaya denyutannya
+        /// benar-benar terasa; generator sesaat yang langsung
+        /// dilepas sering tidak sempat berdenyut.
+        private let scanTapHaptic = UIImpactFeedbackGenerator(style: .medium)
         private weak var presentedScanner: NativeScannerViewController?
 
         // MARK: Kamera foto native
@@ -3189,6 +3240,13 @@ struct WebView: UIViewRepresentable {
 
         // MARK: - Scanner native & warna tema: pesan dari JS
 
+        /// Denyutan singkat saat tombol scan diketuk (v1.1.18),
+        /// sama di semua modul scanner termasuk POS.
+        private func playScanTapHaptic() {
+            scanTapHaptic.prepare()
+            scanTapHaptic.impactOccurred()
+        }
+
         private func handleScannerMessage() {
             // Scanner sudah tampil: panggilan berikutnya bergabung ke
             // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
@@ -3418,7 +3476,12 @@ struct WebView: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
             if message.name == "scanner" {
-                handleScannerMessage()
+                let action = (message.body as? [String: Any])?["action"] as? String
+                if action == "haptic" {
+                    playScanTapHaptic()
+                } else {
+                    handleScannerMessage()
+                }
                 return
             }
             if message.name == "photoCamera" {

@@ -25,6 +25,12 @@ final class NativeScannerViewController: UIViewController,
     /// Menjaga callback hanya terpanggil sekali.
     private var finished = false
     private var torchOn = false
+    /// Generator denyutan hasil scan, ditahan + disiapkan sejak
+    /// layar tampil. Dulu dibuat sesaat di metadataOutput lalu
+    /// langsung dilepas: di jalur cepat (POS) denyutannya sering
+    /// tidak sempat terasa, sedangkan di Daftar Barang terasa —
+    /// tidak konsisten antar modul.
+    private let successHaptic = UINotificationFeedbackGenerator()
 
     private let aimFrameView = UIView()
     private let hintLabel = UILabel()
@@ -49,6 +55,7 @@ final class NativeScannerViewController: UIViewController,
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        successHaptic.prepare()
         buildInterface()
         checkCameraPermissionAndStart()
     }
@@ -315,7 +322,7 @@ final class NativeScannerViewController: UIViewController,
         }
         finished = true
         // Umpan balik: getaran + bunyi bip singkat, seperti scanner kasir.
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        successHaptic.notificationOccurred(.success)
         AudioServicesPlaySystemSound(1057)
         setTorch(on: false)
         stopSessionAndWait()
