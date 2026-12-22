@@ -418,3 +418,37 @@ SemogaMakmur/
   Packing, Susun & Pindah Rak); absensi selfie, Trip Kurir selfie,
   kunjungan, dan dropship tetap kamera foto native; CCTV Video
   Packing dan WhatsApp Scan QR tetap kamera web asli.
+
+## Perbaikan v1.1.15
+
+- **Scanner Daftar Barang tidak macet lagi sesudah ditutup (X).**
+  Laporan: buka scanner, klik X, klik ikon scanner lagi lama
+  merespons seperti macet, terutama di Daftar Barang; di POS aman.
+  Penyebabnya bertumpuk di jalur batal: (1) cleanup batal menunggu
+  250 ms + cek tiap 200 ms sampai 5x (~1,05 detik) sebelum class
+  sesi dilepas, dan modal Daftar Barang yang handler tutupnya
+  tidak bekerja dianggap "masih terbuka" terus, jadi selama itu
+  CSS blanket + observer/interval sapuan masih aktif; (2) jendela
+  suppress 1,5 detik sesudah batal menelan buka-ulang bila tombol
+  ikon-saja di samping pencarian tidak terdeteksi sebagai tombol
+  scan; (3) sapuan MutationObserver subtree tanpa batas di halaman
+  ber-DOM besar membuat ketukan terasa berat; (4) dismiss native
+  menunggu `stopRunning` sinkron di main thread.
+  Sekarang batal membersihkan modal web + backdrop + scroll +
+  class sesi + observer/interval SEKETIKA (penjaga ringan 150 ms
+  menyapu modal/toast error dari handler reject, berhenti saat
+  sesi baru mulai), suppress batal dipersingkat ke 600 ms dan
+  ketukan pengguna sesudah sesi selesai selalu dianggap
+  buka-ulang eksplisit yang tidak ditelan suppress, deteksi
+  tombol ikon-saja di samping pencarian diperluas, sapuan
+  observer dibatasi maks tiap 100 ms, dan sesi kamera berhenti
+  async tanpa memblokir dismiss/callback. POS, scanout, dan
+  picking tetap memakai jalur yang sama dan aman.
+  Perbandingan mobile: POS (/pos) tidak punya modal scanner web
+  (hanya textbox barcode, hasil native langsung ditulis ke sana),
+  sedangkan Daftar Barang (/customer_item_check/mobile) membuka
+  modal web "Scanner Barcode" — path itu sekarang eksplisit
+  konteks scanner, modal web tidak pernah menguasai kamera
+  (native mengambil alih sejak ketukan "Scan Barcode"), dan klik
+  programatik bridge (tutup modal/OK) tidak lagi tercatat sebagai
+  ketukan pengguna yang bisa meloloskan pemicu ulang otomatis.
