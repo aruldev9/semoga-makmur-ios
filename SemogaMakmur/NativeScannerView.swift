@@ -221,7 +221,9 @@ final class NativeScannerViewController: UIViewController,
 
     private func configureAndStartSession() {
         sessionQueue.async { [weak self] in
-            guard let self = self else { return }
+            // Sudah ditutup sebelum konfigurasi berjalan (buka-tutup
+            // cepat): jangan nyalakan kamera di belakang layar.
+            guard let self = self, !self.finished else { return }
             self.session.beginConfiguration()
             self.session.sessionPreset = .high
 
@@ -259,6 +261,7 @@ final class NativeScannerViewController: UIViewController,
             self.session.commitConfiguration()
 
             DispatchQueue.main.async {
+                guard !self.finished else { return }
                 let preview = AVCaptureVideoPreviewLayer(session: self.session)
                 // Preview memenuhi seluruh layar (termasuk di bawah
                 // notch/home indicator): frame = bounds penuh view,
@@ -274,7 +277,9 @@ final class NativeScannerViewController: UIViewController,
                 self.previewLayer = preview
                 self.view.setNeedsLayout()
             }
-            self.session.startRunning()
+            if !self.finished {
+                self.session.startRunning()
+            }
         }
     }
 
@@ -282,6 +287,18 @@ final class NativeScannerViewController: UIViewController,
         sessionQueue.async { [weak self] in
             guard let self = self, self.session.isRunning else { return }
             self.session.stopRunning()
+        }
+    }
+
+    /// Hentikan sesi dan TUNGGU sampai benar-benar berhenti sebelum
+    /// dismiss/callback. Tanpa ini sesi lama masih memegang kamera
+    /// saat scanner dibuka lagi dengan cepat, dan sesi berikutnya
+    /// bisa gagal/black — buka-ulang sesudah scan berhasil error.
+    private func stopSessionAndWait() {
+        sessionQueue.sync {
+            if session.isRunning {
+                session.stopRunning()
+            }
         }
     }
 
@@ -299,8 +316,8 @@ final class NativeScannerViewController: UIViewController,
         // Umpan balik: getaran + bunyi bip singkat, seperti scanner kasir.
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         AudioServicesPlaySystemSound(1057)
-        stopSession()
         setTorch(on: false)
+        stopSessionAndWait()
         let callback = onResult
         // Tanpa animasi (v1.1.3): animasi dismiss memperlihatkan
         // webview/modal web di sekeliling scanner selama transisi.
@@ -314,8 +331,8 @@ final class NativeScannerViewController: UIViewController,
     @objc private func closeTapped() {
         guard !finished else { return }
         finished = true
-        stopSession()
         setTorch(on: false)
+        stopSessionAndWait()
         let callback = onCancel
         dismiss(animated: false) {
             callback?()

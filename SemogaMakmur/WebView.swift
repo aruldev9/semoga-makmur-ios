@@ -384,7 +384,7 @@ struct WebView: UIViewRepresentable {
         candidates.forEach(function (node) {
           var text = node.textContent || '';
           if (/Hasil Foto|Data Dropship|Ambil Ulang/.test(text) &&
-              node.offsetParent !== null) {
+              getComputedStyle(node).display !== 'none') {
             node.style.display = 'none';
             node.classList.remove('show', 'open', 'active');
             closed = true;
@@ -406,34 +406,82 @@ struct WebView: UIViewRepresentable {
           if ((b.textContent || '').trim() === 'Ambil Ulang') { retake = b; }
         });
         if (!retake) { return; }
+        // Root popup = leluhur bersama tombol Ambil Ulang dan judul
+        // "Hasil Foto". dropshipPopupRoot berhenti di container
+        // modal pertama (footer tombol), yang tidak memuat judul,
+        // jadi naik terus sampai judul ikut di dalamnya.
+        var titleEl = null;
+        document.querySelectorAll('h1, h2, h3, h4, h5, div, span, p')
+          .forEach(function (el) {
+            if (!titleEl && el.children.length === 0 &&
+                (el.textContent || '').trim() === 'Hasil Foto') {
+              titleEl = el;
+            }
+          });
         var root = dropshipPopupRoot(retake);
-        if (!root || root.querySelector('[data-semoga-preview-close]')) { return; }
+        if (titleEl) {
+          var node = retake;
+          for (var i = 0; i < 10 && node && node !== document.body; i += 1) {
+            if (node.contains && node.contains(titleEl)) { root = node; break; }
+            node = node.parentElement;
+          }
+        }
+        if (!root) { return; }
         // Webapp sudah punya close sendiri: jangan dobel.
         var hasClose = false;
         root.querySelectorAll('button, a').forEach(function (b) {
+          if (b.getAttribute('data-semoga-preview-close')) { return; }
           var label = (b.getAttribute('aria-label') || b.textContent || '').trim();
           if (/^(x|\\u00D7|tutup|close)$/i.test(label)) { hasClose = true; }
         });
         if (hasClose) { return; }
+        // v1.1.14: anchor X ke baris judul "Hasil Foto", BUKAN ke
+        // root hasil dropshipPopupRoot. Root itu container modal
+        // pertama yang cocok class-nya saat naik dari tombol Ambil
+        // Ulang, dan di perangkat ternyata yang kena container
+        // footer tombolnya sendiri, jadi top:10px jatuh menimpa
+        // tombol Ambil Ulang di bawah popup. Baris judul selalu di
+        // atas popup; X dipasang absolut di pojok kanan baris itu.
+        var title = (titleEl && root.contains(titleEl)) ? titleEl : null;
+        var anchor = title ? (title.parentElement || title) : null;
+        if (!anchor || anchor === root || anchor.contains(retake)) {
+          // Tanpa judul yang bisa dipercaya: pakai popup utuh hanya
+          // bila tingginya jauh melebihi baris tombol; footer pendek
+          // tidak pernah jadi anchor.
+          anchor = (root.getBoundingClientRect().height > 240) ? root : null;
+        }
+        if (!anchor) { return; }
+        var existing = document.querySelector('[data-semoga-preview-close]');
+        if (existing) {
+          if (existing.parentElement === anchor) { return; }
+          existing.remove();
+        }
         var closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.textContent = '\\u00D7';
         closeBtn.setAttribute('data-semoga-preview-close', '1');
         closeBtn.setAttribute('aria-label', 'Tutup hasil foto');
-        closeBtn.style.cssText = 'position:absolute;top:10px;right:10px;' +
+        closeBtn.style.cssText = 'position:absolute;right:10px;' +
+          (anchor === root
+            ? 'top:10px;'
+            : 'top:50%;transform:translateY(-50%);') +
           'width:40px;height:40px;border-radius:20px;border:none;' +
-          'background:rgba(0,0,0,0.55);color:#fff;font-size:24px;' +
+          'background:rgba(0,0,0,0.08);color:inherit;font-size:24px;' +
           'line-height:40px;text-align:center;z-index:2147483647;' +
           'cursor:pointer;padding:0;';
-        if (getComputedStyle(root).position === 'static') {
-          root.style.position = 'relative';
+        if (getComputedStyle(anchor).position === 'static') {
+          anchor.style.position = 'relative';
+        }
+        if (title && anchor !== root) {
+          anchor.style.paddingRight = '56px';
+          anchor.style.minHeight = '48px';
         }
         closeBtn.addEventListener('click', function (event) {
           event.preventDefault();
           event.stopPropagation();
           closeDropshipPopups();
         });
-        root.appendChild(closeBtn);
+        anchor.appendChild(closeBtn);
       }
       setInterval(injectPreviewClose, 500);
       document.addEventListener('click', function (event) {
@@ -517,6 +565,11 @@ struct WebView: UIViewRepresentable {
       // Ketukan tombol CCTV Video Packing terakhir (v1.1.7): konteks
       // pengecualian total, lihat isCctvContext di bawah.
       var lastCctvTapAt = 0;
+      // Ketukan tombol selfie/absensi terakhir (v1.1.14): modul
+      // Selfie Keberangkatan/Kepulangan sempat menampilkan modal
+      // kamera web hitam, jadi konteksnya ditegaskan eksplisit
+      // sebagai foto native kamera depan.
+      var lastSelfieTapAt = 0;
       // Keadaan visual sesi (v1.1.3): selama scanner native aktif, modal
       // scanner web disembunyikan berlapis dan agresif. Di perangkat,
       // modal web ternyata masih terlihat menutupi scanner native:
@@ -532,6 +585,10 @@ struct WebView: UIViewRepresentable {
       var sweepTimer = null;
       var modalObserver = null;
       var cleanupTimer = null;
+      // Generasi sesi visual: cleanup sesi lama (timer tutup modal
+      // sesudah hasil/batal) tidak boleh menyentuh sesi scanner baru
+      // yang dibuka cepat sesudahnya (buka-ulang beruntun).
+      var visualGeneration = 0;
 
       function makeError(name, message) {
         try { return new DOMException(message, name); }
@@ -592,6 +649,7 @@ struct WebView: UIViewRepresentable {
 
       var SCANNER_TEXTS = ['Scanner Scan Out', 'Scanner Barcode',
         'Aktifkan Kamera', 'Izinkan & Mulai Scanner',
+        'Kamera barcode tidak dapat dibuka',
         'Kamera tidak dapat dibuka', 'Kamera Nonaktif'];
       var MANUAL_PLACEHOLDERS = ['Ketik nomor resi', 'Ketik barcode'];
 
@@ -880,12 +938,58 @@ struct WebView: UIViewRepresentable {
         hideStrayBackdrops();
         restoreBodyScroll();
       }
+      // Toast error kamera web ("Kamera barcode tidak dapat
+      // dibuka.") yang muncul akibat promise getUserMedia di-reject
+      // sesudah scan berhasil/batal, atau akibat pemicu ulang yang
+      // tertahan jendela suppress: pada jalur native ini toast itu
+      // menyesatkan (scan sebenarnya berhasil), jadi disapu.
+      var SCANNER_ERROR_TEXTS = ['Kamera barcode tidak dapat dibuka',
+        'Kamera tidak dapat dibuka', 'Kamera Gagal'];
+      function sweepScannerErrorToasts() {
+        var candidates = document.querySelectorAll(
+          '.toast, .swal2-container, .alert, [role="alert"], ' +
+          '[class*="toast" i], [class*="iziToast" i], ' +
+          '[class*="notyf" i], [class*="snackbar" i]');
+        for (var i = 0; i < candidates.length; i++) {
+          var el = candidates[i];
+          var text = el.textContent || '';
+          for (var j = 0; j < SCANNER_ERROR_TEXTS.length; j++) {
+            if (text.indexOf(SCANNER_ERROR_TEXTS[j]) !== -1) {
+              el.style.setProperty('display', 'none', 'important');
+              el.style.setProperty('pointer-events', 'none', 'important');
+              break;
+            }
+          }
+        }
+      }
+      function sweepScannerErrorsBriefly() {
+        sweepScannerErrorToasts();
+        var count = 0;
+        var timer = setInterval(function () {
+          count++;
+          sweepScannerErrorToasts();
+          if (count >= 12) { clearInterval(timer); }
+        }, 250);
+      }
 
       // --- Siklus visual sesi ---
       function beginVisualSession() {
         installScannerHideStyle();
         if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
+        // Sesi baru: cleanup timer sesi sebelumnya tidak berlaku lagi.
+        visualGeneration++;
         visualSession = true;
+        // Modal scanner yang sesi sebelumnya dipaksa display:none
+        // inline (forceHideModal) bisa dipakai ulang webapp saat
+        // scanner dibuka lagi: bersihkan paksa-sembunyi inline-nya
+        // supaya modal berfungsi lagi sebagai jalur injeksi hasil.
+        // Selama sesi ini modal tetap tersembunyi oleh class sesi.
+        var forced = document.querySelectorAll('.semoga-scanner-hidden');
+        for (var f = 0; f < forced.length; f++) {
+          forced[f].style.removeProperty('display');
+          forced[f].style.removeProperty('pointer-events');
+        }
+        sweepScannerErrorToasts();
         if (!document.documentElement.classList.contains('semoga-native-scanning')) {
           document.documentElement.classList.add('semoga-native-scanning');
         }
@@ -918,6 +1022,7 @@ struct WebView: UIViewRepresentable {
       }
       function endVisualSession() {
         visualSession = false;
+        visualGeneration++;
         // Sebelum class sesi dilepas: backdrop sisa dan modal yang
         // masih terbuka dipaksa display:none inline, supaya tidak ada
         // lapisan hitam tersisa setelah batal/hasil (v1.1.5).
@@ -951,12 +1056,16 @@ struct WebView: UIViewRepresentable {
       // berkedip muncul di antara penutupan scanner native dan modal
       // web tertutup (gejala di screenshot fatchur).
       function closeModalThenEndSession() {
+        var generation = visualGeneration;
         var modal = findScannerModal();
         if (modal && modalStillOpen(modal)) {
           clickCloseButton(modal);
         }
         var attempts = 0;
         function check() {
+          // Scanner dibuka lagi di tengah cleanup: sesi baru yang
+          // berkuasa, cleanup lama berhenti tanpa menyentuh apa pun.
+          if (generation !== visualGeneration || sessionActive) { return; }
           attempts++;
           hideStrayBackdrops();
           var current = findScannerModal();
@@ -1020,13 +1129,17 @@ struct WebView: UIViewRepresentable {
           if (ok) { ok.click(); } else { pressEnter(manual); }
           return true;
         }
-        // Fallback: textbox readonly "Arahkan pemindai..." (picking) atau
-        // input pencarian barcode.
+        // Fallback: textbox readonly "Arahkan pemindai..." (picking),
+        // input pencarian barcode, atau kotak cari Daftar Barang.
         var inputs = document.querySelectorAll('input');
         for (var i = 0; i < inputs.length; i++) {
           var ph = inputs[i].getAttribute('placeholder') || '';
+          var phLower = ph.toLowerCase();
           if (ph.indexOf('Arahkan pemindai') !== -1 ||
-              ph.toLowerCase().indexOf('barcode') !== -1) {
+              phLower.indexOf('barcode') !== -1 ||
+              phLower.indexOf('kode barang') !== -1 ||
+              phLower.indexOf('cari barang') !== -1 ||
+              phLower.indexOf('scan') !== -1) {
             var wasReadonly = inputs[i].readOnly;
             inputs[i].readOnly = false;
             try { inputs[i].focus(); } catch (e) {}
@@ -1048,13 +1161,35 @@ struct WebView: UIViewRepresentable {
       // ke kamera asli webview. Bila ragu, kamera asli yang menang.
       var STRICT_SCANNER_TEXTS = ['Scanner Scan Out', 'Scanner Barcode',
         'Izinkan & Mulai Scanner'];
+      function isWhatsAppScanPage() {
+        // WhatsApp Scan QR (pairing): kamera web asli saja, jangan
+        // dialihkan ke scanner native yang menginjeksi textbox dan
+        // jangan disembunyikan modalnya — sesi WA tidak diganggu.
+        var path = ((window.location && window.location.pathname) || '')
+          .toLowerCase();
+        return path.indexOf('whatsapp') !== -1 &&
+               path.indexOf('scan') !== -1;
+      }
       function isScannerPage() {
-        var path = (window.location && window.location.pathname) || '';
-        return path === '/scanout' || path.indexOf('/scanout/') === 0 ||
-               path === '/picking/mobile_scan' ||
-               path.indexOf('/picking/mobile_scan/') === 0 ||
-               path === '/picking/scan' ||
-               path.indexOf('/picking/scan/') === 0;
+        var path = ((window.location && window.location.pathname) || '')
+          .toLowerCase();
+        if (path === '/scanout' || path.indexOf('/scanout/') === 0 ||
+            path === '/picking/mobile_scan' ||
+            path.indexOf('/picking/mobile_scan/') === 0 ||
+            path === '/picking/scan' ||
+            path.indexOf('/picking/scan/') === 0) {
+          return true;
+        }
+        // Daftar Barang + modul drawer yang memakai komponen
+        // Scanner Barcode yang sama (Wave Picking, Tugas Packing,
+        // Susun & Pindah Rak): di halaman-halaman ini getUserMedia
+        // video hanya datang dari tombol scan di samping pencarian,
+        // jadi konteksnya scanner. Dropship/kunjungan/selfie tidak
+        // cocok pola ini dan tetap kamera foto native.
+        if (/dropship|sales_visits|attendance|absen|presensi|courier_trips/.test(path)) {
+          return false;
+        }
+        return /(^|\\/)(items?|products?|daftar[-_]barang|wave[-_]?picking|tugas[-_]?packing|packing[-_]?task|susun|pindah[-_]?rak|rak)(\\/|$)/.test(path);
       }
       function scannerModalPresent() {
         // Deteksi murni tanpa efek samping (tidak menandai sembunyi):
@@ -1076,8 +1211,26 @@ struct WebView: UIViewRepresentable {
         }
         return false;
       }
+      function isSelfieContext() {
+        var path = (window.location && window.location.pathname) || '';
+        if (/attendance|absen|presensi/i.test(path)) { return true; }
+        if (lastSelfieTapAt && Date.now() - lastSelfieTapAt < 15000) {
+          return true;
+        }
+        var candidates = document.querySelectorAll(
+          '.modal, [role="dialog"]');
+        for (var i = 0; i < candidates.length; i++) {
+          var text = candidates[i].textContent || '';
+          if (/selfie|keberangkatan|kepulangan/i.test(text)) {
+            return true;
+          }
+        }
+        return false;
+      }
       function isScannerContext() {
+        if (isWhatsAppScanPage()) { return false; }
         if (isCctvContext()) { return false; }
+        if (isSelfieContext()) { return false; }
         if (isScannerPage()) { return true; }
         // Tombol scan baru saja diketuk (modal mungkin belum muncul).
         if (lastScanTapAt && Date.now() - lastScanTapAt < 10000) {
@@ -1144,6 +1297,7 @@ struct WebView: UIViewRepresentable {
         if (text.indexOf('Jumlah Koly') !== -1 ||
             text.indexOf('SIMPAN KUNJUNGAN') !== -1) { return false; }
         if (modal.querySelector('video')) { return true; }
+        if (/selfie|keberangkatan|kepulangan/i.test(text)) { return true; }
         return text.indexOf('Kamera') !== -1;
       }
       function findPhotoCameraModal() {
@@ -1631,10 +1785,19 @@ struct WebView: UIViewRepresentable {
         lastScanTapAt = 0;
         suppressUntil = Date.now() + 2000;
         var sessionPending = pending; pending = [];
+        var generation = visualGeneration;
         var done = injectResult(value);
         if (!done) {
-          setTimeout(function () { injectResult(value); }, 300);
+          setTimeout(function () {
+            // Jangan injeksi ulang ke modal sesi scanner berikutnya.
+            if (!sessionActive && generation === visualGeneration) {
+              injectResult(value);
+            }
+          }, 300);
         }
+        // Reject di bawah bisa memicu toast "Kamera barcode tidak
+        // dapat dibuka." padahal scan berhasil: sapu toast-nya.
+        sweepScannerErrorsBriefly();
         // Reject SETELAH injeksi + klik OK berjalan, hanya promise sesi
         // ini. Class sesi visual tetap aktif selama penolakan ini,
         // supaya modal yang berubah jadi keadaan error akibat reject
@@ -1651,6 +1814,7 @@ struct WebView: UIViewRepresentable {
         lastScanTapAt = 0;
         suppressUntil = Date.now() + 1500;
         rejectAll('NotAllowedError', 'Scanner native ditutup pengguna.');
+        sweepScannerErrorsBriefly();
         // Batal: modal web ditutup sekalian dan class sesi dibersihkan
         // hanya setelah modal benar-benar tertutup/terpaksa disembunyikan.
         closeModalThenEndSession();
@@ -1661,6 +1825,8 @@ struct WebView: UIViewRepresentable {
       // karena tombol bisa memuat ikon + teks.
       document.addEventListener('click', function (event) {
         lastUserTapAt = Date.now();
+        // WhatsApp Scan QR: tidak disentuh sama sekali.
+        if (isWhatsAppScanPage()) { return; }
         var el = event.target && event.target.closest
           ? event.target.closest('button, a, [role="button"]') : null;
         // Jepret ulang / coba lagi setelah foto terpasang atau kamera
@@ -1674,13 +1840,24 @@ struct WebView: UIViewRepresentable {
              (event.target && event.target.tagName === 'VIDEO'))) {
           event.preventDefault();
           event.stopPropagation();
-          openPhotoSession('environment');
+          openPhotoSession(isSelfieContext() ? 'user' : 'environment');
           return;
         }
         if (!el) { return; }
         var label = (el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
         var titleAttr = ((el.getAttribute('title') || '') + ' ' +
           (el.getAttribute('aria-label') || '')).toLowerCase();
+        if (/selfie|keberangkatan|kepulangan/.test(label) ||
+            /selfie|keberangkatan|kepulangan/.test(titleAttr)) {
+          // Selfie absensi: tandai konteks foto native kamera
+          // depan dan sembunyikan modal kamera web sedini mungkin.
+          // Klik TIDAK dicegah: webapp tetap membuka modalnya
+          // untuk handler hasil foto, tapi tidak terlihat.
+          lastSelfieTapAt = Date.now();
+          lastScanTapAt = 0;
+          beginPhotoVisual();
+          return;
+        }
         if (label.indexOf('cctv') !== -1 ||
             label.indexOf('video packing') !== -1 ||
             titleAttr.indexOf('cctv') !== -1 ||
@@ -1695,12 +1872,33 @@ struct WebView: UIViewRepresentable {
         }
         var clsId = ((el.className && String(el.className)) + ' ' +
                      (el.id || '')).toLowerCase();
-        if (label.indexOf('scan resi') !== -1 ||
-            label === 'scanner' || label === 'buka scanner' ||
-            label.indexOf('mulai scanner') !== -1 ||
-            (label.indexOf('scan') !== -1 && clsId.indexOf('scan') !== -1)) {
+        // Tombol scan bisa ikon-saja di samping kotak pencarian
+        // (Daftar Barang): label kosong, cirinya di title/aria-label,
+        // class/id, atau ikon barcode/QR di dalamnya.
+        var inner = '';
+        try { inner = (el.innerHTML || '').toLowerCase(); } catch (e) {}
+        var isScanButton =
+          label === 'scan' ||
+          label.indexOf('scan resi') !== -1 ||
+          label.indexOf('scanner') !== -1 ||
+          label.indexOf('scan barcode') !== -1 ||
+          titleAttr.indexOf('scan') !== -1 ||
+          titleAttr.indexOf('barcode') !== -1 ||
+          clsId.indexOf('scan') !== -1 ||
+          clsId.indexOf('barcode') !== -1 ||
+          inner.indexOf('fa-barcode') !== -1 ||
+          inner.indexOf('fa-qrcode') !== -1 ||
+          (isScannerPage() && inner.indexOf('barcode') !== -1);
+        if (isScanButton) {
           lastScanTapAt = Date.now();
           lastCctvTapAt = 0;
+          // Ketukan eksplisit pengguna selalu boleh membuka scanner
+          // lagi, walau baru saja scan berhasil/batal: jendela
+          // suppress hanya untuk pemicu ulang otomatis webapp.
+          // Tanpa ini buka-ulang cepat ditolak AbortError dan
+          // webapp menampilkan toast "Kamera barcode tidak dapat
+          // dibuka."
+          suppressUntil = 0;
           beginVisualSession();
         }
       }, true);
@@ -1710,6 +1908,12 @@ struct WebView: UIViewRepresentable {
         if (!wantsVideo) {
           if (original) { return original(constraints); }
           return Promise.reject(makeError('NotSupportedError', 'getUserMedia tidak tersedia.'));
+        }
+        if (isWhatsAppScanPage()) {
+          // WhatsApp Scan QR pairing: kamera asli webview.
+          if (original) { return original(constraints); }
+          return Promise.reject(makeError('NotSupportedError',
+            'getUserMedia tidak tersedia.'));
         }
         if (isCctvContext()) {
           // CCTV Video Packing: video kontinu + scanner resi bawaan
@@ -1736,14 +1940,20 @@ struct WebView: UIViewRepresentable {
               photoPending.push({ resolve: resolve, reject: reject });
             });
           }
-          if (photoRequireTapAfter &&
+          if (!isSelfieContext() && photoRequireTapAfter &&
               lastUserTapAt <= photoRequireTapAfter) {
             return Promise.reject(makeError('NotAllowedError',
               'Kamera foto native ditutup pengguna.'));
           }
           return new Promise(function (resolve, reject) {
             photoPending.push({ resolve: resolve, reject: reject });
-            if (!openPhotoSession(facingFromConstraints(constraints))) {
+            var facing = facingFromConstraints(constraints);
+            if (isSelfieContext() && facing !== 'user' &&
+                !(constraints.video && typeof constraints.video === 'object' &&
+                  constraints.video.facingMode)) {
+              facing = 'user';
+            }
+            if (!openPhotoSession(facing)) {
               var list = photoPending; photoPending = [];
               rejectList(list, 'AbortError',
                 'Bridge kamera foto native tidak tersedia.');
@@ -1755,8 +1965,20 @@ struct WebView: UIViewRepresentable {
         // tampil (presentasi native tanpa animasi, latar hitam opak).
         beginVisualSession();
         if (Date.now() < suppressUntil) {
-          return Promise.reject(makeError('AbortError',
-            'Scanner native baru selesai, pemicu ulang diabaikan.'));
+          // Pemicu ulang otomatis webapp sesaat setelah hasil/batal
+          // (ketukan eksplisit pengguna sudah membersihkan
+          // suppressUntil di handler klik). Jangan di-reject:
+          // penolakan itulah yang memunculkan toast "Kamera barcode
+          // tidak dapat dibuka." Selesaikan dengan stream kosong,
+          // sapu toast error, dan biarkan cleanup menutup modal web.
+          sweepScannerErrorsBriefly();
+          setTimeout(closeModalThenEndSession, 300);
+          try {
+            return Promise.resolve(new MediaStream());
+          } catch (e) {
+            return Promise.reject(makeError('AbortError',
+              'Scanner native baru selesai, pemicu ulang diabaikan.'));
+          }
         }
         sessionActive = true;
         return new Promise(function (resolve, reject) {
@@ -2452,6 +2674,7 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Scanner native
         private var scannerPresented = false
+        private weak var presentedScanner: NativeScannerViewController?
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
@@ -2460,6 +2683,10 @@ struct WebView: UIViewRepresentable {
         /// Satu permintaan getCurrentPosition yang sedang menunggu fix.
         private struct GeoRequest {
             let highAccuracy: Bool
+            /// Batas waktu webapp (detik sejak permintaan masuk);
+            /// penantian fix akurat tidak boleh melewatinya.
+            let timeoutSeconds: TimeInterval
+            let startedAt = Date()
             /// Fix terbaik sejauh ini (akurasi horizontal terkecil, segar).
             var best: CLLocation?
         }
@@ -2782,14 +3009,20 @@ struct WebView: UIViewRepresentable {
             // Dulu keadaan ini memanggil __semogaScanCancel yang
             // me-reject semua promise dan memicu webapp retry membuka
             // kamera lagi — penyebab scanner tampil dua kali.
-            guard !scannerPresented else { return }
-            guard let top = topViewController() else {
-                // Tidak ada tempat menampilkan: batalkan penantian
-                // getUserMedia di halaman.
-                evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
-                return
+            if scannerPresented {
+                // Scanner benar-benar masih tampil: bergabung ke sesi
+                // yang sama. Tapi bila flag nyangkut (presentasi
+                // sebelumnya gagal/dismiss tanpa callback), reset
+                // supaya buka-ulang tidak diabaikan selamanya —
+                // penantian getUserMedia yang menggantung itulah yang
+                // membuat webapp menampilkan error kamera.
+                if let current = presentedScanner,
+                   current.view.window != nil || current.isBeingPresented {
+                    return
+                }
+                scannerPresented = false
+                presentedScanner = nil
             }
-            scannerPresented = true
             let scanner = NativeScannerViewController()
             // Full-screen sungguhan, diset SEBELUM present. Menyetelnya
             // di viewDidLoad terlambat (presentasi sudah ditentukan
@@ -2798,6 +3031,7 @@ struct WebView: UIViewRepresentable {
             scanner.onResult = { [weak self] value in
                 guard let self = self else { return }
                 self.scannerPresented = false
+                self.presentedScanner = nil
                 // Kirim hasil ke halaman; skrip bridge mengisi textbox
                 // manual + klik OK dulu, baru me-reject getUserMedia.
                 guard let data = try? JSONSerialization.data(withJSONObject: [value]),
@@ -2808,13 +3042,60 @@ struct WebView: UIViewRepresentable {
             scanner.onCancel = { [weak self] in
                 guard let self = self else { return }
                 self.scannerPresented = false
+                self.presentedScanner = nil
                 self.evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
             }
-            // Tanpa animasi (v1.1.3): animasi geser/fade presentasi
-            // memperlihatkan webview (termasuk modal scanner web) di
-            // sekeliling scanner selama transisi. Layar scanner berlatar
-            // hitam opak dan langsung menutup penuh.
+            scannerPresented = true
+            presentedScanner = scanner
+            presentScanner(scanner, attempt: 0)
+        }
+
+        /// Presentasi scanner tanpa animasi (v1.1.3), dengan retry
+        /// singkat bila view controller teratas sedang transisi
+        /// (mis. scanner/kamera sebelumnya baru dismiss saat
+        /// pengguna membuka scanner lagi dengan cepat). Bila
+        /// presentasi tetap tidak terjadi, flag direset dan
+        /// penantian getUserMedia dijawab batal — tidak menggantung.
+        private func presentScanner(_ scanner: NativeScannerViewController,
+                                    attempt: Int) {
+            guard presentedScanner === scanner else { return }
+            guard let top = topViewController() else {
+                if attempt < 10 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.presentScanner(scanner, attempt: attempt + 1)
+                    }
+                } else {
+                    scannerPresented = false
+                    presentedScanner = nil
+                    evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
+                }
+                return
+            }
+            if top === scanner { return }
+            if top.isBeingDismissed || top.isBeingPresented ||
+                top.transitionCoordinator != nil {
+                if attempt < 10 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.presentScanner(scanner, attempt: attempt + 1)
+                    }
+                    return
+                }
+            }
             top.present(scanner, animated: false)
+            // Verifikasi benar-benar tampil; present() yang gagal
+            // diam-diam (transisi lain berjalan) dicoba lagi.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self = self, self.presentedScanner === scanner else { return }
+                if scanner.view.window == nil && !scanner.isBeingPresented {
+                    if attempt < 10 {
+                        self.presentScanner(scanner, attempt: attempt + 1)
+                    } else {
+                        self.scannerPresented = false
+                        self.presentedScanner = nil
+                        self.evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
+                    }
+                }
+            }
         }
 
         private func handlePhotoCameraMessage(_ body: [String: Any]) {
@@ -2997,7 +3278,7 @@ struct WebView: UIViewRepresentable {
         /// enableHighAccuracy menuntut fix GPS yang rapat; tanpa itu pun
         /// tetap jauh lebih ketat dari perkiraan kasar lama.
         private func acceptableAccuracy(highAccuracy: Bool) -> CLLocationDistance {
-            highAccuracy ? 25 : 50
+            highAccuracy ? 20 : 35
         }
 
         private func isUsable(_ location: CLLocation) -> Bool {
@@ -3029,7 +3310,11 @@ struct WebView: UIViewRepresentable {
                 resolveGeolocation(id: id, location: cached)
                 return
             }
-            pendingOneShots[id] = GeoRequest(highAccuracy: highAccuracy, best: nil)
+            let timeoutSeconds = (options["timeout"] as? NSNumber)
+                .map { max($0.doubleValue / 1000.0, 0) } ?? 20
+            pendingOneShots[id] = GeoRequest(highAccuracy: highAccuracy,
+                                             timeoutSeconds: timeoutSeconds,
+                                             best: nil)
             scheduleTimeout(id: id, options: options)
             ensureLocationAuthorizationAndStart()
         }
@@ -3060,10 +3345,26 @@ struct WebView: UIViewRepresentable {
                 rejectAllGeolocation(code: 1,
                                      message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Lokasi.")
             case .authorizedWhenInUse, .authorizedAlways:
+                requestTemporaryFullAccuracyIfNeeded()
                 startLocationUpdates()
             @unknown default:
                 startLocationUpdates()
             }
+        }
+
+        /// Bila pengguna mematikan Precise Location untuk aplikasi
+        /// ini, iOS hanya memberi fix kasar (bisa meleset
+        /// berkilometer — watermark kemarin menunjukkan Kebonsari
+        /// Wetan padahal pengguna di Kedopok). Minta presisi penuh
+        /// sementara dengan purpose key dari Info.plist supaya iOS
+        /// menawarkan/mengizinkan fix GPS rapat untuk permintaan
+        /// ini. Tanpa kunci itu di Info.plist panggilan ini tidak
+        /// berpengaruh, jadi keduanya harus selalu berpasangan.
+        private func requestTemporaryFullAccuracyIfNeeded() {
+            guard locationManager.accuracyAuthorization == .reducedAccuracy
+            else { return }
+            locationManager.requestTemporaryFullAccuracyAuthorization(
+                withPurposeKey: "WatermarkLokasiPresisi")
         }
 
         private func startLocationUpdates() {
@@ -3153,6 +3454,7 @@ struct WebView: UIViewRepresentable {
             guard !pendingOneShots.isEmpty || !watchIds.isEmpty else { return }
             switch manager.authorizationStatus {
             case .authorizedWhenInUse, .authorizedAlways:
+                requestTemporaryFullAccuracyIfNeeded()
                 startLocationUpdates()
             case .denied, .restricted:
                 rejectAllGeolocation(code: 1,
@@ -3196,10 +3498,23 @@ struct WebView: UIViewRepresentable {
                     <= acceptableAccuracy(highAccuracy: request.highAccuracy) {
                     finishOneShot(id: id)
                 } else if settleTimers[id] == nil {
-                    settleTimers[id] = Timer.scheduledTimer(
-                        withTimeInterval: 5, repeats: false) { [weak self] _ in
-                        self?.settleTimers[id] = nil
-                        self?.finishOneShot(id: id)
+                    // Sabar menunggu fix GPS rapat: sampai 10 detik
+                    // sejak fix pertama (fix jaringan kasar > 100 m
+                    // tidak pernah dijawab lebih dulu selama masih
+                    // ada waktu), tetapi tidak melewati timeout
+                    // webapp. Sesudah itu jawab fix terbaik.
+                    let remaining = request.timeoutSeconds
+                        - Date().timeIntervalSince(request.startedAt)
+                    let settle = min(10, max(remaining, 0))
+                    if settle <= 0 {
+                        finishOneShot(id: id)
+                    } else {
+                        settleTimers[id] = Timer.scheduledTimer(
+                            withTimeInterval: settle,
+                            repeats: false) { [weak self] _ in
+                            self?.settleTimers[id] = nil
+                            self?.finishOneShot(id: id)
+                        }
                     }
                 }
             }
