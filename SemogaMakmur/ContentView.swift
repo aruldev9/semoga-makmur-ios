@@ -18,7 +18,10 @@ struct ContentView: View {
                             loadError = nil
                         })
                     .id(reloadToken)
-                    .ignoresSafeArea(.container, edges: .bottom)
+                    // Full-screen semua sisi: webapp menangani
+                    // env(safe-area-inset-*) sendiri seperti di Safari.
+                    // Safe area ganda dari native membuat navbar loncat/kedip.
+                    .ignoresSafeArea()
             }
 
             if let loadError = loadError {
