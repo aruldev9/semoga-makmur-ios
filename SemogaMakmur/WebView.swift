@@ -3118,10 +3118,8 @@ struct WebView: UIViewRepresentable {
             let isDirect = (body["direct"] as? NSNumber)?.boolValue ?? false
             if scannerPresented {
                 if let current = presentedScanner,
-                   current.view.window != nil || current.isBeingPresented {
-                    if isDirect {
-                        // Biarkan promise pending di JS menunggu hasil sesi aktif
-                    }
+                   !current.isBeingDismissed,
+                   (current.view.window != nil || current.isBeingPresented) {
                     return
                 }
                 scannerPresented = false

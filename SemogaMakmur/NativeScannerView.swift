@@ -79,6 +79,17 @@ final class NativeScannerViewController: UIViewController,
         setTorch(on: false)
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if !finished && (isBeingDismissed || isMovingFromParent) {
+            finished = true
+            let callback = onCancel
+            onCancel = nil
+            onResult = nil
+            callback?()
+        }
+    }
+
     // MARK: - Antarmuka
 
     private func buildInterface() {
