@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.5"
+    MARKETING_VERSION: "1.1.6"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -42,8 +42,8 @@ targets:
           NSAllowsLocalNetworking: true
         # Izin jaringan lokal untuk mengakses XAMPP di WiFi toko.
         NSLocalNetworkUsageDescription: "Semoga Makmur perlu mengakses server toko di jaringan WiFi lokal."
-        # Izin kamera untuk kemungkinan scan barcode dari webapp.
-        NSCameraUsageDescription: "Semoga Makmur memakai kamera untuk memindai barcode."
+        # Izin kamera untuk scanner barcode + kamera foto native dari webapp.
+        NSCameraUsageDescription: "Semoga Makmur memakai kamera untuk memindai barcode dan mengambil foto kunjungan/bukti dropship."
         # getUserMedia sering meminta audio+video sekaligus; tanpa kunci ini
         # permintaan mikrofon gagal/prompt berulang.
         NSMicrophoneUsageDescription: "Semoga Makmur memakai mikrofon untuk fitur kamera dan suara di webapp."

@@ -80,6 +80,7 @@ SemogaMakmur/
   WebView.swift                 WKWebView + bridge lokasi/scanner/tema/header/menu bawah, transisi halaman
   NativeHeaderView.swift        Header native (logo, lonceng, avatar)
   NativeScannerView.swift       Scanner barcode/QR native (AVFoundation)
+  NativePhotoCameraView.swift   Kamera foto native (AVCapturePhotoOutput)
   AppSettings.swift             Alamat server (UserDefaults)
   Assets.xcassets/              Ikon aplikasi & warna aksen
 .github/workflows/ios.yml       Build unsigned .ipa + prerelease otomatis
@@ -154,3 +155,32 @@ SemogaMakmur/
   snapshot dilepas 0,08 detik setelah commit (sebelumnya 0,35) dengan
   fade 0,12 detik (sebelumnya 0,25), pengaman overlay 0,9 detik, dan
   prefetch menu bawah dimulai lebih awal saat idle.
+
+## Perbaikan v1.1.6
+
+- **Scanner barcode native hanya untuk modul scanner.** Sebelumnya
+  semua permintaan kamera (`getUserMedia` video) dialihkan ke scanner
+  barcode, sehingga modul kamera foto (kunjungan, bukti dropship, dan
+  sejenisnya) ikut memunculkan scanner. Sekarang pengalihan hanya
+  terjadi dalam konteks scanner terverifikasi: halaman `/scanout`,
+  halaman picking scan (`/picking/mobile_scan`, `/picking/scan`),
+  modal scanner yang terdeteksi cirinya (judul "Scanner Scan
+  Out"/"Scanner Barcode", kolom "Ketik nomor resi"/"Ketik barcode"),
+  atau tombol Scan Resi/Scanner/Buka Scanner yang baru diketuk.
+- **Di luar konteks scanner, kamera foto native.** Modul kunjungan,
+  bukti dropship, salesman, dan kamera foto lainnya membuka layar
+  kamera foto native full-screen (AVCapturePhotoOutput, tombol
+  jepret besar, ganti kamera depan/belakang, senter, ketuk untuk
+  fokus), bukan scanner barcode dan bukan kamera web. Hasil
+  jepretan kualitas penuh (sisi terpanjang maks. 1920 px, JPEG)
+  dikembalikan ke webapp: lewat stream canvas berisi foto native
+  bila `canvas.captureStream` didukung (handler jepret webapp
+  berjalan apa adanya), atau injeksi langsung data URL ke input
+  tersembunyi/preview foto webapp bila tidak (WKWebView umumnya
+  tidak mendukung `captureStream`). Modal/preview kamera web
+  disembunyikan selama sesi, jadi pengguna hanya melihat kamera
+  native lalu kembali ke form dengan foto terpasang. Membatalkan
+  kamera menutup modal kamera web dan membersihkan backdrop
+  (tanpa dialog error kamera/blank hitam); kamera tidak tampil
+  lagi sendiri tanpa ketukan pengguna, jepret ulang lewat tombol
+  jepret/preview. Foto tidak disimpan ke galeri.
