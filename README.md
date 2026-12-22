@@ -494,3 +494,25 @@ SemogaMakmur/
   "Scanner otomatis merekam" di modalnya bukan judul scanner)
   dan WhatsApp Scan QR. Modul foto/selfie tetap kamera foto
   native.
+
+## Perbaikan v1.1.18
+
+- **Denyutan scanner sama di semua modul, termasuk POS.** Di POS
+  tombol scan berlabel "Scan Barang" tidak cocok pola deteksi
+  tombol scan lama, jadi ketukannya tidak tercatat dan tidak ada
+  denyutan, sedangkan di Daftar Barang ada. Sekarang label
+  mengandung kata "scan" apa pun dihitung tombol scan, dan setiap
+  ketukan tombol scan di modul mana pun memberi denyutan singkat
+  yang sama. Denyutan hasil scan berhasil juga dibuat konsisten:
+  generator-nya ditahan dan disiapkan sejak layar scanner tampil,
+  bukan dibuat sesaat lalu dilepas (di jalur cepat seperti POS
+  denyutannya sering tidak sempat terasa).
+- **Buka-ulang sesudah X secepat POS.** Di modul bermodal web
+  (Daftar Barang dll), sesudah scanner ditutup X komponen scanner
+  webapp bisa masih menunggu track kameranya berhenti sebelum
+  membuka lagi, jadi ketukan pertama terasa lambat. Sekarang
+  ketukan tombol scan membuka scanner native langsung bila webapp
+  tidak memanggil kamera dalam 300 ms (panggilan webapp yang
+  menyusul bergabung ke sesi yang sama), dan penjaga cleanup
+  batal berhenti begitu ada ketukan scan baru supaya tidak
+  menyembunyikan modal sesi berikutnya.
