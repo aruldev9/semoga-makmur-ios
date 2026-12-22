@@ -275,3 +275,27 @@ SemogaMakmur/
   (backdrop hilang, scroll pulih) saat menu bawah diketuk atau
   halaman berpindah. Scanner dan CCTV Video Packing tidak
   disentuh.
+
+## Perbaikan v1.1.10
+
+- **Force close saat ambil gambar diperbaiki.** Penyebabnya:
+  `requestLocation()` untuk watermark preview dipanggil sebelum
+  delegate `CLLocationManager` terpasang, sehingga iOS melempar
+  exception "Delegate must respond to
+  locationManager:didUpdateLocations:". Sekarang delegate dipasang
+  di `viewDidLoad` (jauh sebelum request apa pun) dan lengkap:
+  `didUpdateLocations`, `didFailWithError`, dan
+  `locationManagerDidChangeAuthorization`. Izin lokasi ditolak,
+  lokasi kosong, atau geocode gagal tidak pernah crash dan tidak
+  memblokir Ambil Ulang/Simpan/close — watermark jam/tanggal tetap
+  tampil, label lokasi dikosongkan.
+- **Jalur jepret -> preview anti-crash.** Foto diproses di antrean
+  latar lewat thumbnail ImageIO (data URL tetap maks 1920 px JPEG
+  0,85 seperti sebelumnya; preview native maks 1080 px) tanpa
+  mendekode resolusi sensor utuh, dimensi tangkapan dibatasi
+  2560 px, dan semua sentuhan UI di main queue. Snapshot peta
+  MapKit dan reverse geocode disimpan kuat sampai selesai,
+  callback ke main queue, timeout 8 detik, dibatalkan saat
+  close/Ambil Ulang/Simpan, dan hasil basi dari jepretan lama
+  diabaikan. Jepret berulang (Ambil Ulang -> jepret lagi), Simpan,
+  dan close tidak menyisakan sesi menggantung.
