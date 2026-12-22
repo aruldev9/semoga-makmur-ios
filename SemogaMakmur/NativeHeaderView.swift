@@ -1,0 +1,171 @@
+import SwiftUI
+import UIKit
+
+/// Keadaan header halaman webapp saat ini, dilaporkan bridge JS
+/// "header" di WebView.swift.
+///
+/// - main: halaman layout utama (dashboard dll) yang punya header atas
+///   AdminLTE (brand + lonceng + avatar). Header web disembunyikan dan
+///   diganti header native ini, jadi tidak kedip saat pindah halaman.
+/// - mobile: halaman mobile khusus (scanout, picking mobile_scan, dsb)
+///   yang punya header sendiri berisi tombol aksi halaman itu. Header
+///   native disembunyikan, header web tampil apa adanya.
+/// - login: halaman login, tidak ada header apa pun.
+/// - unknown: belum terdeteksi (halaman pertama sedang dimuat).
+struct NativeHeaderState: Equatable {
+    enum Layout: String, Equatable {
+        case unknown
+        case main
+        case mobile
+        case login
+    }
+
+    var layout: Layout = .unknown
+    var title: String = "SEMOGA MAKMUR PART"
+    var subtitle: String = "WMS • Enterprise Resource Planning"
+    var avatarURL: URL?
+    var userName: String?
+    var bellHasIndicator: Bool = false
+    /// Warna latar header web sebenarnya (mis. #1E293B di mode gelap),
+    /// supaya header native persis menyatu. Nil bila tidak terbaca.
+    var headerColor: UIColor?
+
+    var showsNativeHeader: Bool { layout == .main }
+
+    var avatarInitial: String {
+        let name = (userName ?? "").trimmingCharacters(in: .whitespaces)
+        if let first = name.first { return String(first).uppercased() }
+        return "S"
+    }
+}
+
+/// Header native pengganti header web di halaman layout utama.
+/// Diam di tempat saat navigasi (inilah inti anti-kedipnya); yang
+/// berganti hanya webview di bawahnya. Ketukan lonceng/avatar/logo
+/// diteruskan ke elemen web yang bersangkutan lewat bridge, jadi
+/// dropdown notifikasi dan menu profil webapp tetap berfungsi.
+struct NativeHeaderView: View {
+    let state: NativeHeaderState
+    /// Warna latar efektif (warna header web bila terbaca, kalau tidak
+    /// warna tema halaman).
+    let backgroundColor: UIColor
+    var onTapBrand: () -> Void
+    var onTapBell: () -> Void
+    var onTapAvatar: () -> Void
+
+    private var isDarkBackground: Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        backgroundColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (0.299 * r + 0.587 * g + 0.114 * b) < 0.5
+    }
+
+    private var primaryTextColor: Color {
+        isDarkBackground ? .white : Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255)
+    }
+
+    private var secondaryTextColor: Color {
+        isDarkBackground
+            ? Color.white.opacity(0.65)
+            : Color(red: 100 / 255, green: 116 / 255, blue: 139 / 255)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onTapBrand) {
+                HStack(spacing: 10) {
+                    Image("StoreLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 40, height: 40)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(state.title)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(primaryTextColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text(state.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundColor(secondaryTextColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(state.title)
+
+            Spacer(minLength: 8)
+
+            Button(action: onTapBell) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "bell")
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundColor(primaryTextColor)
+                        .frame(width: 40, height: 40)
+                    if state.bellHasIndicator {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 9, height: 9)
+                            .overlay(
+                                Circle().stroke(Color(backgroundColor), lineWidth: 1.5)
+                            )
+                            .offset(x: -6, y: 6)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Notifikasi")
+
+            Button(action: onTapAvatar) {
+                avatarView
+                    .frame(width: 38, height: 38)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Profil")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 58)
+        .frame(maxWidth: .infinity)
+        .background(Color(backgroundColor))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(isDarkBackground ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+                .frame(height: 0.5)
+        }
+    }
+
+    @ViewBuilder
+    private var avatarView: some View {
+        if let avatarURL = state.avatarURL {
+            AsyncImage(url: avatarURL) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .scaledToFill()
+                default:
+                    avatarFallback
+                }
+            }
+            .clipShape(Circle())
+        } else {
+            avatarFallback
+        }
+    }
+
+    private var avatarFallback: some View {
+        ZStack {
+            Circle()
+                .fill(Color(red: 37 / 255, green: 99 / 255, blue: 235 / 255))
+            Text(state.avatarInitial)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white)
+        }
+    }
+}

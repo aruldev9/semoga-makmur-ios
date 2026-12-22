@@ -16,6 +16,19 @@ import CoreLocation
 ///   webapp berperilaku sama seperti di Safari), webview benar-benar
 ///   full-screen tanpa penyesuaian safe-area ganda, dan meta viewport
 ///   dipastikan benar bila webapp belum memasangnya.
+/// Pegangan ke WKWebView yang sedang tampil, supaya header native bisa
+/// meneruskan ketukan lonceng/avatar/logo ke elemen web yang sama.
+final class WebViewController: ObservableObject {
+    weak var webView: WKWebView?
+
+    func headerTap(_ action: String) {
+        let script = "window.__semogaHeaderTap && window.__semogaHeaderTap('\\(action)');"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+}
+
 struct WebView: UIViewRepresentable {
     let url: URL
     /// Dipanggil saat halaman utama gagal dimuat (server mati, alamat salah, dsb).
@@ -27,10 +40,15 @@ struct WebView: UIViewRepresentable {
     var themeColor: UIColor
     /// Dipanggil saat warna tema halaman berubah (terang/gelap, pindah halaman).
     var onThemeColor: (UIColor) -> Void
+    /// Dipanggil saat keadaan header halaman terdeteksi/berubah
+    /// (layout utama vs mobile khusus vs login, avatar, titik lonceng).
+    var onHeaderState: (NativeHeaderState) -> Void
+    /// Diisi webview yang tampil untuk meneruskan ketukan header native.
+    var controller: WebViewController
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onLoadFailure: onLoadFailure, onLoadSuccess: onLoadSuccess,
-                    onThemeColor: onThemeColor)
+                    onThemeColor: onThemeColor, onHeaderState: onHeaderState)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -54,6 +72,7 @@ struct WebView: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "geolocation")
         userContentController.add(context.coordinator, name: "scanner")
         userContentController.add(context.coordinator, name: "theme")
+        userContentController.add(context.coordinator, name: "header")
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
@@ -71,6 +90,12 @@ struct WebView: UIViewRepresentable {
         // Bridge warna tema: strip status bar mengikuti tema webapp.
         userContentController.addUserScript(WKUserScript(
             source: Self.themeBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+        // Bridge header native: deteksi layout halaman, sembunyikan
+        // header web di layout utama, laporkan avatar/titik lonceng.
+        userContentController.addUserScript(WKUserScript(
+            source: Self.headerBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         config.userContentController = userContentController
@@ -96,6 +121,7 @@ struct WebView: UIViewRepresentable {
 
         // Pull-to-refresh sengaja TIDAK diaktifkan: mengganggu POS.
         context.coordinator.webView = webView
+        controller.webView = webView
         webView.load(URLRequest(url: url))
         return webView
     }
@@ -460,6 +486,292 @@ struct WebView: UIViewRepresentable {
     })();
     """
 
+    /// Bridge header native (v1.1.0). Mendeteksi jenis layout halaman:
+    /// layout utama (header AdminLTE berisi brand + lonceng + avatar)
+    /// header web-nya disembunyikan dan diganti header native yang diam
+    /// saat navigasi; halaman mobile khusus (scanout/picking) dan login
+    /// dibiarkan apa adanya. Ketukan header native diteruskan lewat
+    /// window.__semogaHeaderTap ke elemen web yang sama, jadi dropdown
+    /// notifikasi/profil tetap bekerja.
+    private static let headerBridgeScript = """
+    (function () {
+      if (window.__semogaHeaderInstalled) { return; }
+      window.__semogaHeaderInstalled = true;
+      var lastSent = '';
+      var decided = false;
+
+      // CSS penyembunyi header web. Hanya aktif bila JS memutuskan halaman
+      // ini layout utama (class semoga-native-header di <html>) dan hanya
+      // menyentuh elemen yang ditandai JS sebagai header utama
+      // (semoga-hidden-web-header) — bukan selector umum seperti header/nav,
+      // supaya header halaman mobile khusus, navigasi bawah, drawer, dan
+      // modal scanner tidak ikut tersembunyi.
+      //
+      // Header disembunyikan dengan collapse (height 0) + visibility hidden,
+      // BUKAN display:none, supaya dropdown notifikasi/profil yang merupakan
+      // anak header tetap bisa tampil: dropdown diberi visibility visible +
+      // pointer-events auto, dan header overflow visible. display:none pada
+      // induk akan membunuh dropdown apa pun yang dilakukan anaknya.
+      var css = [
+        'html.semoga-header-pending .main-header, html.semoga-header-pending .brand-link { visibility: hidden !important; }',
+        'html.semoga-native-header .semoga-hidden-web-header { height: 0 !important; min-height: 0 !important; max-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0 !important; border-bottom: 0 !important; overflow: visible !important; visibility: hidden !important; pointer-events: none !important; }',
+        'html.semoga-native-header .semoga-hidden-web-header .dropdown-menu { visibility: visible !important; pointer-events: auto !important; z-index: 1050 !important; }',
+        'html.semoga-native-header .semoga-hidden-brand { display: none !important; }',
+        'html.semoga-native-header .content-wrapper { padding-top: 0 !important; margin-top: 0 !important; }',
+        'html.semoga-native-header body { padding-top: 0 !important; }'
+      ].join('\n');
+
+      function installStyle() {
+        if (document.getElementById('semoga-header-style')) { return; }
+        var style = document.createElement('style');
+        style.id = 'semoga-header-style';
+        style.textContent = css;
+        (document.head || document.documentElement).appendChild(style);
+      }
+      installStyle();
+      // Selama belum diputuskan, header AdminLTE disembunyikan sesaat
+      // (visibility saja) supaya tidak berkedip di bawah header native.
+      // Keputusan diambil begitu header terdeteksi atau DOMContentLoaded;
+      // pengaman waktu di bawah memastikan class ini tidak pernah menetap.
+      document.documentElement.classList.add('semoga-header-pending');
+      setTimeout(function () {
+        document.documentElement.classList.remove('semoga-header-pending');
+      }, 1500);
+
+      function textOf(el) {
+        return ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
+      }
+      function findBell(root) {
+        if (!root || !root.querySelectorAll) { return null; }
+        var els = root.querySelectorAll('a, button, [role="button"]');
+        var i, label;
+        for (i = 0; i < els.length; i++) {
+          label = ((els[i].getAttribute('title') || '') + ' ' +
+                   (els[i].getAttribute('aria-label') || '')).toLowerCase();
+          if (label.indexOf('notifikasi') !== -1) { return els[i]; }
+        }
+        for (i = 0; i < els.length; i++) {
+          if (els[i].querySelector('.fa-bell, .fas.fa-bell, [class*="bell"]')) {
+            return els[i];
+          }
+        }
+        return null;
+      }
+      function findAvatarImg(root) {
+        if (!root || !root.querySelector) { return null; }
+        return root.querySelector(
+          'img[alt="User Image"], img.user-image, img.img-circle, ' +
+          '.user-menu img, .user-panel img, img[alt*="avatar" i]');
+      }
+      function findBrandLink() {
+        var el = document.querySelector('a.brand-link, .brand-link');
+        if (el) { return el; }
+        var links = document.querySelectorAll('a');
+        for (var i = 0; i < links.length; i++) {
+          if (/SEMOGA MAKMUR/i.test(textOf(links[i])) && textOf(links[i]).length < 60) {
+            return links[i];
+          }
+        }
+        return null;
+      }
+      function findMainHeader() {
+        var el = document.querySelector('.main-header, header.main-header, nav.main-header');
+        if (el) { return el; }
+        // Cadangan bila class AdminLTE tidak dipakai: elemen header/nav/
+        // navbar teratas yang memuat lonceng notifikasi sekaligus avatar
+        // atau brand toko. Tanpa kombinasi itu, elemen tidak dianggap
+        // header utama (lebih baik tidak menyembunyikan apa pun).
+        var candidates = document.querySelectorAll('header, nav, .navbar, .app-header, .topbar');
+        for (var i = 0; i < candidates.length; i++) {
+          var c = candidates[i];
+          if (findBell(c) && (findAvatarImg(c) || /SEMOGA MAKMUR/i.test(textOf(c)))) {
+            return c;
+          }
+        }
+        return null;
+      }
+      function parseColor(text) {
+        if (!text) { return null; }
+        var m = String(text).match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)/);
+        if (!m) { return null; }
+        var alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
+        if (alpha < 0.5) { return null; }
+        return { r: +m[1], g: +m[2], b: +m[3] };
+      }
+      function headerColorOf(el) {
+        var node = el;
+        while (node && node !== document.body) {
+          if (window.getComputedStyle) {
+            var color = parseColor(getComputedStyle(node).backgroundColor);
+            if (color) { return color; }
+          }
+          node = node.parentElement;
+        }
+        return null;
+      }
+      function bellHasIndicator(bell) {
+        if (!bell) { return false; }
+        var scope = bell.parentElement || bell;
+        var marks = scope.querySelectorAll(
+          '.badge, .dot, .indicator, [class*="badge"], [class*="dot"], [class*="indicator"]');
+        for (var i = 0; i < marks.length; i++) {
+          // Hanya display yang diperiksa: visibility elemen ini ikut hidden
+          // karena header induknya memang sedang disembunyikan oleh kita.
+          var style = window.getComputedStyle ? getComputedStyle(marks[i]) : null;
+          if (style && style.display === 'none') { continue; }
+          if (marks[i].classList && (marks[i].classList.contains('d-none') ||
+              marks[i].classList.contains('hidden'))) { continue; }
+          return true;
+        }
+        return false;
+      }
+      function userNameOf(header, avatarImg) {
+        var el = header.querySelector('.user-menu .d-none, .user-name, .username');
+        var name = textOf(el);
+        if (name) { return name; }
+        if (avatarImg) {
+          var alt = (avatarImg.getAttribute('alt') || '').trim();
+          if (alt && alt.toLowerCase() !== 'user image' && alt.toLowerCase() !== 'avatar') {
+            return alt;
+          }
+          var holder = avatarImg.closest ? avatarImg.closest('a, button') : null;
+          name = textOf(holder);
+          if (name && name.length < 40) { return name; }
+        }
+        return '';
+      }
+
+      function send(state) {
+        var key = JSON.stringify(state);
+        if (key === lastSent) { return; }
+        lastSent = key;
+        try {
+          window.webkit.messageHandlers.header.postMessage(state);
+        } catch (e) {}
+      }
+
+      function applyLayout(layout, header) {
+        var html = document.documentElement;
+        html.classList.remove('semoga-header-pending');
+        if (layout === 'main' && header) {
+          html.classList.remove('semoga-web-header');
+          html.classList.add('semoga-native-header');
+          header.classList.add('semoga-hidden-web-header');
+          // Brand link di luar sidebar (tampil di kiri atas pada layout
+          // utama) ikut disembunyikan; brand di dalam sidebar/drawer
+          // dibiarkan supaya drawer tetap utuh.
+          var brand = findBrandLink();
+          if (brand && !(brand.closest && brand.closest('.main-sidebar, aside'))) {
+            brand.classList.add('semoga-hidden-brand');
+          }
+        } else {
+          html.classList.remove('semoga-native-header');
+          html.classList.add('semoga-web-header');
+          var hidden = document.querySelectorAll('.semoga-hidden-web-header, .semoga-hidden-brand');
+          for (var i = 0; i < hidden.length; i++) {
+            hidden[i].classList.remove('semoga-hidden-web-header');
+            hidden[i].classList.remove('semoga-hidden-brand');
+          }
+        }
+      }
+
+      function detect(final) {
+        installStyle();
+        var header = findMainHeader();
+        var bell = header ? findBell(header) : null;
+        var avatarImg = header ? findAvatarImg(header) : null;
+        var brand = findBrandLink();
+        var layout = null;
+
+        if (header && (bell || avatarImg || brand)) {
+          layout = 'main';
+        } else if (!final) {
+          // DOM belum lengkap: jangan putuskan mobile/login terlalu dini,
+          // header utama bisa saja belum ter-parse.
+          return;
+        } else if (document.querySelector('input[type="password"]')) {
+          layout = 'login';
+        } else {
+          // Halaman mobile khusus (scanout/picking/dengan navigasi bawah)
+          // dan halaman tak dikenal: header web tampil apa adanya.
+          layout = 'mobile';
+        }
+
+        decided = true;
+        applyLayout(layout, header);
+
+        var title = 'SEMOGA MAKMUR PART';
+        var brandText = textOf(brand);
+        if (brandText && brandText.length < 60) { title = brandText.toUpperCase(); }
+
+        send({
+          layout: layout,
+          title: title,
+          avatarURL: avatarImg ? (avatarImg.currentSrc || avatarImg.src || '') : '',
+          userName: header ? userNameOf(header, avatarImg) : '',
+          bellDot: bellHasIndicator(bell),
+          headerColor: header ? headerColorOf(header) : null
+        });
+      }
+
+      // Ketukan dari header native diteruskan ke elemen web yang sama,
+      // jadi dropdown notifikasi/profil webapp tetap yang bekerja.
+      window.__semogaHeaderTap = function (action) {
+        var header = findMainHeader() || document;
+        var el = null;
+        if (action === 'bell') {
+          el = findBell(header) || findBell(document);
+        } else if (action === 'avatar') {
+          var img = findAvatarImg(header);
+          el = img && img.closest ? img.closest('a, button') : null;
+          if (!el && header.querySelector) {
+            el = header.querySelector('.user-menu > a, .user-menu a, a[href*="profile"]');
+          }
+        } else if (action === 'brand') {
+          el = findBrandLink();
+          if (!el) { window.location.href = '/dashboard'; return; }
+        }
+        if (el) { el.click(); }
+      };
+
+      // Deteksi dini saat DOM masih di-parse: begitu header utama muncul,
+      // langsung sembunyikan supaya tidak berkedip di bawah header native.
+      var earlyObserver = null;
+      try {
+        earlyObserver = new MutationObserver(function () {
+          if (!decided) { detect(false); }
+          if (decided && earlyObserver) { earlyObserver.disconnect(); }
+        });
+        earlyObserver.observe(document.documentElement, { childList: true, subtree: true });
+      } catch (e) {}
+
+      function start() {
+        detect(true);
+        if (earlyObserver) { earlyObserver.disconnect(); }
+        // Pantau perubahan sesudahnya (tema terang/gelap, titik lonceng,
+        // avatar) dengan debounce; pengiriman didedupe di send().
+        var timer = null;
+        function schedule() {
+          if (timer) { clearTimeout(timer); }
+          timer = setTimeout(function () { detect(true); }, 400);
+        }
+        try {
+          var observer = new MutationObserver(schedule);
+          if (document.body) {
+            observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'src'] });
+          }
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+        } catch (e) {}
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+      } else {
+        start();
+      }
+      window.addEventListener('load', function () { detect(true); });
+    })();
+    """
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                              WKDownloadDelegate, WKScriptMessageHandler,
                              CLLocationManagerDelegate {
@@ -468,6 +780,7 @@ struct WebView: UIViewRepresentable {
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
         private let onThemeColor: (UIColor) -> Void
+        private let onHeaderState: (NativeHeaderState) -> Void
 
         // MARK: Transisi halaman (snapshot crossfade)
         /// Overlay snapshot halaman sebelumnya selama halaman baru dimuat,
@@ -499,10 +812,12 @@ struct WebView: UIViewRepresentable {
 
         init(onLoadFailure: @escaping (Error) -> Void,
              onLoadSuccess: @escaping () -> Void,
-             onThemeColor: @escaping (UIColor) -> Void) {
+             onThemeColor: @escaping (UIColor) -> Void,
+             onHeaderState: @escaping (NativeHeaderState) -> Void) {
             self.onLoadFailure = onLoadFailure
             self.onLoadSuccess = onLoadSuccess
             self.onThemeColor = onThemeColor
+            self.onHeaderState = onHeaderState
         }
 
         // MARK: - Navigasi
@@ -549,6 +864,24 @@ struct WebView: UIViewRepresentable {
                     shouldSnapshotNextNavigation = true
                 default:
                     break
+                }
+            }
+
+            // Petunjuk URL untuk menyembunyikan header native lebih awal
+            // saat menuju halaman mobile khusus/login, supaya tidak
+            // sempat tampil di atas halaman yang header-nya sendiri.
+            // Deteksi DOM bridge header tetap yang memutuskan akhir;
+            // ini hanya mendahului supaya transisinya tidak berkedip.
+            if navigationAction.targetFrame?.isMainFrame == true {
+                let path = url.path.lowercased()
+                if path.contains("scanout") || path.contains("mobile_scan") {
+                    var state = NativeHeaderState()
+                    state.layout = .mobile
+                    onHeaderState(state)
+                } else if path.contains("login") || path.contains("/auth") {
+                    var state = NativeHeaderState()
+                    state.layout = .login
+                    onHeaderState(state)
                 }
             }
 
@@ -786,6 +1119,36 @@ struct WebView: UIViewRepresentable {
             }
         }
 
+        private func handleHeaderMessage(_ body: [String: Any]) {
+            var state = NativeHeaderState()
+            if let layoutRaw = body["layout"] as? String,
+               let layout = NativeHeaderState.Layout(rawValue: layoutRaw) {
+                state.layout = layout
+            }
+            if let title = body["title"] as? String, !title.isEmpty {
+                state.title = title
+            }
+            if let avatar = body["avatarURL"] as? String, !avatar.isEmpty {
+                state.avatarURL = URL(string: avatar)
+            }
+            if let name = body["userName"] as? String, !name.isEmpty {
+                state.userName = name
+            }
+            state.bellHasIndicator = (body["bellDot"] as? NSNumber)?.boolValue ?? false
+            if let color = body["headerColor"] as? [String: Any],
+               let r = (color["r"] as? NSNumber)?.doubleValue,
+               let g = (color["g"] as? NSNumber)?.doubleValue,
+               let b = (color["b"] as? NSNumber)?.doubleValue {
+                state.headerColor = UIColor(red: CGFloat(r) / 255,
+                                            green: CGFloat(g) / 255,
+                                            blue: CGFloat(b) / 255,
+                                            alpha: 1)
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.onHeaderState(state)
+            }
+        }
+
         private func handleThemeMessage(_ body: [String: Any]) {
             guard let r = (body["r"] as? NSNumber)?.doubleValue,
                   let g = (body["g"] as? NSNumber)?.doubleValue,
@@ -848,6 +1211,12 @@ struct WebView: UIViewRepresentable {
                                    didReceive message: WKScriptMessage) {
             if message.name == "scanner" {
                 handleScannerMessage()
+                return
+            }
+            if message.name == "header" {
+                if let body = message.body as? [String: Any] {
+                    handleHeaderMessage(body)
+                }
                 return
             }
             if message.name == "theme" {

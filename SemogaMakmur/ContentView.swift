@@ -11,6 +11,12 @@ struct ContentView: View {
     /// Strip status bar dan latar di belakang webview dicat warna ini
     /// supaya menyatu dengan webapp, tanpa garis pemisah hitam vs navy.
     @State private var themeColor: UIColor?
+    /// Keadaan header halaman saat ini (layout utama/mobile/login),
+    /// dilaporkan bridge header. Dipertahankan selama navigasi sampai
+    /// halaman baru terdeteksi, supaya header native tidak berkedip
+    /// muncul-hilang saat pindah halaman layout utama.
+    @State private var headerState = NativeHeaderState()
+    @StateObject private var webController = WebViewController()
     @Environment(\.colorScheme) private var systemColorScheme
 
     /// Warna latar efektif. Sebelum halaman termuat: navy gelap mengikuti
@@ -22,13 +28,23 @@ struct ContentView: View {
             : .white
     }
 
+    /// Warna strip status bar: bila header native tampil, samakan dengan
+    /// warna header web sebenarnya (mis. slate #1E293B di mode gelap)
+    /// supaya strip + header native menyatu; selain itu warna tema halaman.
+    private var stripColor: UIColor {
+        if headerState.showsNativeHeader, let headerColor = headerState.headerColor {
+            return headerColor
+        }
+        return effectiveThemeColor
+    }
+
     /// Skema warna mengikuti luminansi tema webapp: tema gelap membuat
     /// ikon status bar terang (light content), tema terang sebaliknya.
     /// Mengatur environment colorScheme di root adalah cara SwiftUI
     /// mengendalikan gaya status bar tanpa UIViewController tambahan.
     private var themeColorScheme: ColorScheme {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        effectiveThemeColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+        stripColor.getRed(&r, green: &g, blue: &b, alpha: &a)
         let luminance = 0.299 * r + 0.587 * g + 0.114 * b
         return luminance < 0.5 ? .dark : .light
     }
@@ -38,30 +54,49 @@ struct ContentView: View {
             // Latar netral full-screen, termasuk area status bar/notch di atas
             // webview, supaya tidak ada garis/kontras aneh dan ikon status bar
             // tetap terbaca di mode terang maupun gelap.
-            Color(effectiveThemeColor)
+            Color(stripColor)
                 .ignoresSafeArea()
 
             if settings.hasConfiguredServer, let url = settings.serverURL {
-                WebView(url: url,
-                        onLoadFailure: { error in
-                            loadError = error.localizedDescription
-                        },
-                        onLoadSuccess: {
-                            loadError = nil
-                        },
-                        themeColor: effectiveThemeColor,
-                        onThemeColor: { color in
-                            themeColor = color
-                        })
-                    .id(reloadToken)
-                    // Webview menghormati safe area ATAS saja: header webapp
-                    // mulai di bawah notch/status bar (webapp ternyata tidak
-                    // memakai env(safe-area-inset-top), jadi full-screen
-                    // membuat header nabrak notch). Sisi lain tetap
-                    // full-screen, dan contentInsetAdjustmentBehavior tetap
-                    // .never di WebView.swift, jadi tidak ada inset ganda
-                    // yang membuat navbar loncat/kedip.
-                    .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
+                VStack(spacing: 0) {
+                    // Header native hanya di halaman layout utama; diam
+                    // saat navigasi, yang berganti webview di bawahnya.
+                    // Halaman mobile khusus (scanout/picking) dan login
+                    // memakai header web-nya sendiri.
+                    if headerState.showsNativeHeader && loadError == nil {
+                        NativeHeaderView(
+                            state: headerState,
+                            backgroundColor: stripColor,
+                            onTapBrand: { webController.headerTap("brand") },
+                            onTapBell: { webController.headerTap("bell") },
+                            onTapAvatar: { webController.headerTap("avatar") })
+                    }
+
+                    WebView(url: url,
+                            onLoadFailure: { error in
+                                loadError = error.localizedDescription
+                            },
+                            onLoadSuccess: {
+                                loadError = nil
+                            },
+                            themeColor: effectiveThemeColor,
+                            onThemeColor: { color in
+                                themeColor = color
+                            },
+                            onHeaderState: { state in
+                                headerState = state
+                            },
+                            controller: webController)
+                        .id(reloadToken)
+                        // Webview menghormati safe area ATAS saja: header webapp
+                        // mulai di bawah notch/status bar (webapp ternyata tidak
+                        // memakai env(safe-area-inset-top), jadi full-screen
+                        // membuat header nabrak notch). Sisi lain tetap
+                        // full-screen, dan contentInsetAdjustmentBehavior tetap
+                        // .never di WebView.swift, jadi tidak ada inset ganda
+                        // yang membuat navbar loncat/kedip.
+                        .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
+                }
 
                 if let loadError = loadError {
                     errorOverlay(message: loadError)
@@ -77,9 +112,11 @@ struct ContentView: View {
             }
         }
         // Jalan keluar tersembunyi untuk ganti server tanpa build ulang:
-        // tekan lama 3 detik di pojok kiri atas (di bawah status bar).
-        // Areanya kecil (44x44) dan tidak terlihat; hanya tap biasa di
-        // pojok itu yang tertelan, selebihnya UI webapp tidak terganggu.
+        // tekan lama 3 detik di pojok kiri atas (di bawah status bar;
+        // bila header native tampil, areanya tepat di bawah header
+        // supaya tidak menelan ketukan logo). Areanya kecil (44x44)
+        // dan tidak terlihat; hanya tap biasa di pojok itu yang
+        // tertelan, selebihnya UI webapp tidak terganggu.
         .overlay(alignment: .topLeading) {
             if settings.hasConfiguredServer {
                 Color.clear
@@ -89,6 +126,7 @@ struct ContentView: View {
                         showSettings = true
                     }
                     .accessibilityHidden(true)
+                    .offset(y: headerState.showsNativeHeader && loadError == nil ? 58 : 0)
             }
         }
         .sheet(isPresented: $showSettings) {
