@@ -33,10 +33,22 @@ final class NativeScannerViewController: UIViewController,
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
+    override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
+        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+        // Full-screen harus ditentukan sebelum presentasi dimulai.
+        // Menyetelnya di viewDidLoad terlambat: iOS sudah memutuskan
+        // gaya sheet, sehingga kamera tidak memenuhi layar.
+        modalPresentationStyle = .fullScreen
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        modalPresentationStyle = .fullScreen
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        modalPresentationStyle = .fullScreen
         buildInterface()
         checkCameraPermissionAndStart()
     }
@@ -248,10 +260,19 @@ final class NativeScannerViewController: UIViewController,
 
             DispatchQueue.main.async {
                 let preview = AVCaptureVideoPreviewLayer(session: self.session)
+                // Preview memenuhi seluruh layar (termasuk di bawah
+                // notch/home indicator): frame = bounds penuh view,
+                // resizeAspectFill, dan frame diperbarui tiap layout
+                // di viewDidLayoutSubviews.
                 preview.videoGravity = .resizeAspectFill
                 preview.frame = self.view.bounds
+                if let connection = preview.connection,
+                   connection.isVideoOrientationSupported {
+                    connection.videoOrientation = .portrait
+                }
                 self.view.layer.insertSublayer(preview, at: 0)
                 self.previewLayer = preview
+                self.view.setNeedsLayout()
             }
             self.session.startRunning()
         }

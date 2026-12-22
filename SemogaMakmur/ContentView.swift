@@ -112,12 +112,15 @@ struct ContentView: View {
             }
         }
         // Jalan keluar tersembunyi untuk ganti server tanpa build ulang:
-        // tekan lama 3 detik di pojok kiri atas (di bawah status bar;
-        // bila header native tampil, areanya tepat di bawah header
-        // supaya tidak menelan ketukan logo). Areanya kecil (44x44)
-        // dan tidak terlihat; hanya tap biasa di pojok itu yang
-        // tertelan, selebihnya UI webapp tidak terganggu.
-        .overlay(alignment: .topLeading) {
+        // tekan lama 3 detik di pojok kanan bawah, di atas navigasi
+        // bawah webapp. Dulu areanya di pojok kiri atas dan ternyata
+        // menutupi tombol back halaman mobile (picking) serta tombol
+        // kiri atas konten di halaman utama, jadi tombol-tombol itu
+        // tidak merespons. Pojok kanan bawah di atas navigasi bawah
+        // adalah area yang jarang berisi tombol webapp. Areanya kecil
+        // (44x44) dan tidak terlihat; hanya tap biasa di titik itu
+        // yang tertelan, selebihnya UI webapp tidak terganggu.
+        .overlay(alignment: .bottomTrailing) {
             if settings.hasConfiguredServer {
                 Color.clear
                     .frame(width: 44, height: 44)
@@ -126,7 +129,7 @@ struct ContentView: View {
                         showSettings = true
                     }
                     .accessibilityHidden(true)
-                    .offset(y: headerState.showsNativeHeader && loadError == nil ? 58 : 0)
+                    .offset(x: -8, y: -96)
             }
         }
         .sheet(isPresented: $showSettings) {
@@ -198,7 +201,7 @@ struct SettingsView: View {
                 }
 
                 if !isFirstRun {
-                    Section(footer: Text("Layar ini tersembunyi. Untuk membukanya lagi, tekan lama 3 detik di pojok kiri atas layar.")) {
+                    Section(footer: Text("Layar ini tersembunyi. Untuk membukanya lagi, tekan lama 3 detik di pojok kanan bawah layar, di atas menu bawah.")) {
                         EmptyView()
                     }
                 }

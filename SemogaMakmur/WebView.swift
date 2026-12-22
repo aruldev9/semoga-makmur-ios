@@ -274,20 +274,136 @@ struct WebView: UIViewRepresentable {
         ? navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
         : null;
       var pending = [];
+      // Dedupe sesi scanner (v1.1.2): webapp bisa memanggil getUserMedia
+      // lebih dari sekali untuk satu kali scan (retry, ganti kamera, dua
+      // komponen), dan setelah hasil terkirim penolakan AbortError bisa
+      // memicu webapp mencoba membuka kamera lagi. Tanpa dedupe, scanner
+      // native tampil dua kali untuk scan yang sama.
+      // - sessionActive: satu sesi scanner pada satu waktu; panggilan
+      //   berikutnya selama sesi berjalan bergabung ke sesi yang sama
+      //   (promise berbagi hasil yang sama, tidak mem-post 'open' lagi).
+      // - suppressUntil: setelah hasil terkirim (atau pengguna membatalkan),
+      //   pemicu baru dalam jendela singkat ditolak langsung tanpa membuka
+      //   scanner. Scan beruntun yang sah tetap bisa: pengguna menekan
+      //   tombol Scan lagi setelah jendela lewat (2 detik) dan scanner
+      //   tampil lagi seperti biasa.
+      var sessionActive = false;
+      var suppressUntil = 0;
 
       function makeError(name, message) {
         try { return new DOMException(message, name); }
         catch (e) { var err = new Error(message); err.name = name; return err; }
       }
+      function rejectList(list, name, message) {
+        list.forEach(function (p) { p.reject(makeError(name, message)); });
+      }
       function rejectAll(name, message) {
         var list = pending; pending = [];
-        list.forEach(function (p) { p.reject(makeError(name, message)); });
+        rejectList(list, name, message);
       }
       function isVisible(el) {
         if (!el) { return false; }
         var style = window.getComputedStyle ? getComputedStyle(el) : null;
-        if (style && (style.display === 'none' || style.visibility === 'hidden')) { return false; }
+        if (style && style.display === 'none') { return false; }
+        // Elemen di dalam modal scanner yang sengaja kita sembunyikan
+        // tetap dianggap "ada" untuk jalur injeksi hasil: modalnya memang
+        // tidak boleh terlihat pengguna, tapi textbox + tombol OK-nya
+        // tetap dipakai sebagai jalur handler webapp.
+        var inHiddenScanner = el.closest && el.closest('.semoga-scanner-hidden');
+        if (style && style.visibility === 'hidden' && !inHiddenScanner) { return false; }
         return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+      }
+      // --- Menyembunyikan modal scanner web (v1.1.2) ---
+      // Permintaan fatchur: sudah pakai kamera native, kamera/modal
+      // scanner bawaan web jangan terlihat sama sekali. Modal scanner
+      // dideteksi dari cirinya (textbox manual resi/barcode, judul
+      // "Scanner Scan Out"/"Scanner Barcode", elemen video di modal)
+      // lalu disembunyikan visual; modal lain tidak disentuh.
+      function installScannerHideStyle() {
+        if (document.getElementById('semoga-scanner-hide-style')) { return; }
+        var style = document.createElement('style');
+        style.id = 'semoga-scanner-hide-style';
+        style.textContent =
+          '.semoga-scanner-hidden { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }' +
+          'html.semoga-native-scanning .modal-backdrop { opacity: 0 !important; pointer-events: none !important; }';
+        (document.head || document.documentElement).appendChild(style);
+      }
+      function modalOf(el) {
+        if (!el || !el.closest) { return null; }
+        return el.closest('.modal, [role="dialog"]');
+      }
+      function findScannerModal() {
+        var inputs = document.querySelectorAll('input');
+        var i, ph;
+        for (i = 0; i < inputs.length; i++) {
+          ph = inputs[i].getAttribute('placeholder') || '';
+          if (ph.indexOf('Ketik nomor resi') !== -1 || ph.indexOf('Ketik barcode') !== -1) {
+            var modal = modalOf(inputs[i]);
+            if (modal) { return modal; }
+          }
+        }
+        var headings = document.querySelectorAll('h1, h2, h3, h4, h5, .modal-title');
+        for (i = 0; i < headings.length; i++) {
+          var text = (headings[i].textContent || '').trim();
+          if (text === 'Scanner Scan Out' || text === 'Scanner Barcode') {
+            var byTitle = modalOf(headings[i]);
+            if (byTitle) { return byTitle; }
+          }
+        }
+        var videos = document.querySelectorAll('.modal video, [role="dialog"] video');
+        for (i = 0; i < videos.length; i++) {
+          var byVideo = modalOf(videos[i]);
+          if (byVideo) { return byVideo; }
+        }
+        return null;
+      }
+      function hideScannerModal() {
+        installScannerHideStyle();
+        // Guard contains: observer di bawah memantau perubahan class,
+        // menambah class yang sudah ada tidak boleh memicu putaran
+        // mutasi tanpa henti.
+        if (!document.documentElement.classList.contains('semoga-native-scanning')) {
+          document.documentElement.classList.add('semoga-native-scanning');
+        }
+        var modal = findScannerModal();
+        if (modal && !modal.classList.contains('semoga-scanner-hidden')) {
+          modal.classList.add('semoga-scanner-hidden');
+        }
+        return modal;
+      }
+      function unhideScannerModal() {
+        if (document.documentElement.classList.contains('semoga-native-scanning')) {
+          document.documentElement.classList.remove('semoga-native-scanning');
+        }
+        var modal = findScannerModal();
+        if (modal && modal.classList.contains('semoga-scanner-hidden')) {
+          modal.classList.remove('semoga-scanner-hidden');
+        }
+      }
+      function modalStillOpen(modal) {
+        if (!modal) { return false; }
+        if (modal.classList.contains('show') || modal.classList.contains('in')) { return true; }
+        var style = window.getComputedStyle ? getComputedStyle(modal) : null;
+        return !!(style && style.display !== 'none' &&
+                  (modal.offsetWidth || modal.offsetHeight));
+      }
+      function closeScannerModal() {
+        var modal = findScannerModal();
+        if (!modal) { unhideScannerModal(); return; }
+        var buttons = modal.querySelectorAll('button, a, [data-dismiss="modal"], [data-bs-dismiss="modal"]');
+        for (var i = 0; i < buttons.length; i++) {
+          var label = (buttons[i].textContent || '').trim();
+          if (label === 'Tutup' ||
+              buttons[i].getAttribute('data-dismiss') === 'modal' ||
+              buttons[i].getAttribute('data-bs-dismiss') === 'modal') {
+            buttons[i].click();
+            break;
+          }
+        }
+        // Bersihkan keadaan sembunyi setelah modal tertutup supaya
+        // pemakaian berikutnya mulai dari keadaan normal (dan akan
+        // disembunyikan lagi oleh observer/getUserMedia).
+        setTimeout(unhideScannerModal, 400);
       }
       function setValue(el, value) {
         var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
@@ -361,19 +477,71 @@ struct WebView: UIViewRepresentable {
       }
 
       window.__semogaScanResult = function (value) {
+        // Tutup sesi + mulai jendela abaikan SEBELUM injeksi: handler OK
+        // webapp bisa langsung mencoba membuka kamera lagi secara sinkron,
+        // dan percobaan itu harus tertahan jendela ini, bukan membuka
+        // scanner kedua.
+        sessionActive = false;
+        suppressUntil = Date.now() + 2000;
+        var sessionPending = pending; pending = [];
         var done = injectResult(value);
         if (!done) {
           // Modal mungkin belum selesai dirender; coba sekali lagi sebentar.
           setTimeout(function () { injectResult(value); }, 300);
         }
         // Reject SETELAH injeksi + klik OK berjalan (lihat catatan di atas).
+        // Hanya promise sesi ini yang di-reject, bukan panggilan baru.
         setTimeout(function () {
-          rejectAll('AbortError', 'Scanner native selesai, stream web tidak dipakai.');
+          rejectList(sessionPending, 'AbortError', 'Scanner native selesai, stream web tidak dipakai.');
         }, done ? 450 : 800);
+        // Modal web yang tersembunyi harus berakhir tertutup tanpa sempat
+        // terlihat: handler OK biasanya menutupnya sendiri; bila sesaat
+        // kemudian modal masih terbuka (mis. mode scan beruntun), tutup
+        // secara programatik supaya pengguna kembali bersih ke halaman
+        // dan tidak ada modal tak terlihat yang mengganjal.
+        setTimeout(function () {
+          var modal = findScannerModal();
+          if (modalStillOpen(modal)) {
+            closeScannerModal();
+          } else {
+            unhideScannerModal();
+          }
+        }, 1200);
       };
       window.__semogaScanCancel = function () {
+        sessionActive = false;
+        // Jendela abaikan yang lebih pendek setelah batal: webapp yang
+        // otomatis retry tidak langsung membuka scanner lagi, tapi
+        // pengguna yang memang menekan tombol scan lagi hanya menunggu
+        // sesaat.
+        suppressUntil = Date.now() + 1500;
         rejectAll('NotAllowedError', 'Scanner native ditutup pengguna.');
+        // Batal dari scanner native: tutup modal web sekalian, jangan
+        // sampai modal kamera web/error kamera tiba-tiba muncul.
+        closeScannerModal();
       };
+
+      // Sembunyikan modal scanner sedini mungkin: saat tombol scan
+      // diketuk (sebelum modal tampil) dan saat modal muncul di DOM.
+      // Modal non-scanner tidak disentuh sama sekali.
+      document.addEventListener('click', function (event) {
+        var el = event.target && event.target.closest
+          ? event.target.closest('button, a, [role="button"]') : null;
+        if (!el) { return; }
+        var label = (el.textContent || '').trim();
+        if (label === 'Scan Resi' || label === 'Scanner' || label === 'Buka Scanner') {
+          hideScannerModal();
+        }
+      }, true);
+      try {
+        var modalObserver = new MutationObserver(function () {
+          if (sessionActive || document.documentElement.classList.contains('semoga-native-scanning')) {
+            hideScannerModal();
+          }
+        });
+        modalObserver.observe(document.documentElement,
+          { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+      } catch (e) {}
 
       navigator.mediaDevices.getUserMedia = function (constraints) {
         var wantsVideo = !!(constraints && constraints.video);
@@ -381,11 +549,29 @@ struct WebView: UIViewRepresentable {
           if (original) { return original(constraints); }
           return Promise.reject(makeError('NotSupportedError', 'getUserMedia tidak tersedia.'));
         }
+        // Modal scanner web tidak boleh terlihat sama sekali: sembunyikan
+        // sekarang juga, sebelum scanner native tampil.
+        hideScannerModal();
+        if (sessionActive) {
+          // Panggilan berikutnya dalam sesi yang sama bergabung: promise
+          // berbagi hasil yang sama, scanner native tidak dibuka lagi.
+          return new Promise(function (resolve, reject) {
+            pending.push({ resolve: resolve, reject: reject });
+          });
+        }
+        if (Date.now() < suppressUntil) {
+          // Pemicu ulang sesaat setelah hasil/batal (retry otomatis
+          // webapp): tolak langsung tanpa membuka scanner lagi.
+          return Promise.reject(makeError('AbortError',
+            'Scanner native baru selesai, pemicu ulang diabaikan.'));
+        }
+        sessionActive = true;
         return new Promise(function (resolve, reject) {
           pending.push({ resolve: resolve, reject: reject });
           try {
             window.webkit.messageHandlers.scanner.postMessage({ action: 'open' });
           } catch (e) {
+            sessionActive = false;
             rejectAll('AbortError', 'Bridge scanner native tidak tersedia.');
           }
         });
@@ -512,10 +698,14 @@ struct WebView: UIViewRepresentable {
       // anak header tetap bisa tampil: dropdown diberi visibility visible +
       // pointer-events auto, dan header overflow visible. display:none pada
       // induk akan membunuh dropdown apa pun yang dilakukan anaknya.
+      // Dropdown juga digeser turun 58px (setinggi header native): tanpa
+      // itu dropdown terbuka dari y=0 dan tertutup header native di atasnya,
+      // sehingga lonceng/avatar terasa tidak merespons padahal dropdown-nya
+      // terbuka di belakang header native.
       var css = [
         'html.semoga-header-pending .main-header, html.semoga-header-pending .brand-link { visibility: hidden !important; }',
         'html.semoga-native-header .semoga-hidden-web-header { height: 0 !important; min-height: 0 !important; max-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0 !important; border-bottom: 0 !important; overflow: visible !important; visibility: hidden !important; pointer-events: none !important; }',
-        'html.semoga-native-header .semoga-hidden-web-header .dropdown-menu { visibility: visible !important; pointer-events: auto !important; z-index: 1050 !important; }',
+        'html.semoga-native-header .semoga-hidden-web-header .dropdown-menu { visibility: visible !important; pointer-events: auto !important; z-index: 1050 !important; top: 58px !important; max-height: calc(100vh - 70px) !important; overflow-y: auto !important; }',
         'html.semoga-native-header .semoga-hidden-brand { display: none !important; }',
         'html.semoga-native-header .content-wrapper { padding-top: 0 !important; margin-top: 0 !important; }',
         'html.semoga-native-header body { padding-top: 0 !important; }'
@@ -1087,14 +1277,24 @@ struct WebView: UIViewRepresentable {
         // MARK: - Scanner native & warna tema: pesan dari JS
 
         private func handleScannerMessage() {
-            guard !scannerPresented, let top = topViewController() else {
-                // Scanner sudah tampil atau tidak ada tempat menampilkan:
-                // batalkan penantian getUserMedia di halaman.
+            // Scanner sudah tampil: panggilan berikutnya bergabung ke
+            // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
+            // Dulu keadaan ini memanggil __semogaScanCancel yang
+            // me-reject semua promise dan memicu webapp retry membuka
+            // kamera lagi — penyebab scanner tampil dua kali.
+            guard !scannerPresented else { return }
+            guard let top = topViewController() else {
+                // Tidak ada tempat menampilkan: batalkan penantian
+                // getUserMedia di halaman.
                 evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
                 return
             }
             scannerPresented = true
             let scanner = NativeScannerViewController()
+            // Full-screen sungguhan, diset SEBELUM present. Menyetelnya
+            // di viewDidLoad terlambat (presentasi sudah ditentukan
+            // sebagai sheet) sehingga UI kamera tidak memenuhi layar.
+            scanner.modalPresentationStyle = .fullScreen
             scanner.onResult = { [weak self] value in
                 guard let self = self else { return }
                 self.scannerPresented = false
