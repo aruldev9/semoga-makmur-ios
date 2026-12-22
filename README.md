@@ -222,3 +222,30 @@ SemogaMakmur/
   kamera tetap kembali bersih tanpa blank hitam, modal kamera web
   tidak terlihat selama kamera native, dan scanner tetap khusus
   modul scanner.
+
+## Perbaikan v1.1.8
+
+- **Foto dropship lewat kontrak kamera native resmi webapp.**
+  Di 1.1.7 foto dropship masih bug di perangkat: habis jepret
+  modal kamera web tampil hitam, preview dan tombol Simpan/Batal
+  tidak keluar. Ternyata webapp sudah punya kontrak kamera native
+  untuk APK Android-nya (`theme/js/mobile-sidebar-dropship.js`):
+  bila `window.InfiNativeDropshipCamera.isAvailable()` benar,
+  `goToCameraStep()` tidak membuka kamera web sama sekali,
+  melainkan memanggil `takePhoto()` dan hasilnya (`{ webPath }`)
+  diteruskan ke `handleGlobalTakePhoto(nativeImage)` yang
+  menggambar watermark (jam, tanggal, toko/koly, keterangan,
+  alamat, GPS, peta), menampilkan preview, dan tombol
+  Simpan/Batal webapp sendiri. Sekarang aplikasi iOS menyediakan
+  kontrak itu: `takePhoto()` membuka kamera foto native
+  full-screen yang sama, hasil jepretan (data URL JPEG, orientasi
+  dibenarkan, sisi terpanjang maks 1920 px) menyelesaikan promise
+  sebagai `webPath`, dan batal kamera menolak promise dengan
+  pesan "User cancelled" supaya webapp diam saja kembali ke form
+  Data Dropship. Tombol "Ambil Ulang" webapp (`gdRetakePhoto`,
+  yang membuka kamera web langsung tanpa cek bridge) dibelokkan
+  ke jalur native yang sama. Modal kamera web tidak pernah
+  dibuka untuk dropship, jadi tidak ada lagi blank hitam.
+  Modul foto lain (kunjungan/salesman) tetap lewat bridge
+  `getUserMedia` yang lama, scanner tetap khusus modul scanner,
+  dan pengecualian CCTV Video Packing tetap berlaku.
