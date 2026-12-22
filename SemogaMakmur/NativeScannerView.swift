@@ -29,7 +29,6 @@ final class NativeScannerViewController: UIViewController,
     private let aimFrameView = UIView()
     private let hintLabel = UILabel()
     private let torchButton = UIButton(type: .system)
-    private let focusView = UIView()
     private let deniedView = UIView()
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -51,15 +50,7 @@ final class NativeScannerViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .black
         buildInterface()
-        observeSessionNotifications()
-        let tap = UITapGestureRecognizer(target: self, action: #selector(focusTapped(_:)))
-        tap.cancelsTouchesInView = false
-        view.addGestureRecognizer(tap)
         checkCameraPermissionAndStart()
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 
     override func viewDidLayoutSubviews() {
@@ -79,17 +70,6 @@ final class NativeScannerViewController: UIViewController,
         setTorch(on: false)
     }
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if !finished && (isBeingDismissed || isMovingFromParent) {
-            finished = true
-            let callback = onCancel
-            onCancel = nil
-            onResult = nil
-            callback?()
-        }
-    }
-
     // MARK: - Antarmuka
 
     private func buildInterface() {
@@ -103,13 +83,6 @@ final class NativeScannerViewController: UIViewController,
         hintLabel.text = "Arahkan kamera ke barcode / QR"
         hintLabel.textColor = .white
         hintLabel.font = .systemFont(ofSize: 16, weight: .medium)
-
-        focusView.layer.borderColor = UIColor.systemYellow.cgColor
-        focusView.layer.borderWidth = 2
-        focusView.layer.cornerRadius = 8
-        focusView.isHidden = true
-        focusView.isUserInteractionEnabled = false
-        view.addSubview(focusView)
         hintLabel.textAlignment = .center
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hintLabel)
@@ -254,21 +227,8 @@ final class NativeScannerViewController: UIViewController,
             self.session.beginConfiguration()
             self.session.sessionPreset = .high
 
-            // Pilih virtual multi-cam (Triple/DualWide) lebih dulu agar iPhone
-            // Pro/modern otomatis pindah ke lensa Macro saat barcode didekatkan
-            // (lensa wide tunggal buram pada jarak dekat < 15 cm).
-            let preferredTypes: [AVCaptureDevice.DeviceType] = [
-                .builtInTripleCamera,
-                .builtInDualWideCamera,
-                .builtInDualCamera,
-                .builtInWideAngleCamera
-            ]
-            let discovery = AVCaptureDevice.DiscoverySession(
-                deviceTypes: preferredTypes,
-                mediaType: .video,
-                position: .back
-            )
-            guard let device = discovery.devices.first
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera,
+                                                       for: .video, position: .back)
                     ?? AVCaptureDevice.default(for: .video),
                   let input = try? AVCaptureDeviceInput(device: device),
                   self.session.canAddInput(input) else {
@@ -278,24 +238,6 @@ final class NativeScannerViewController: UIViewController,
             }
             self.captureDevice = device
             self.session.addInput(input)
-            do {
-                try device.lockForConfiguration()
-                if device.isFocusModeSupported(.continuousAutoFocus) {
-                    device.focusMode = .continuousAutoFocus
-                }
-                if device.isExposureModeSupported(.continuousAutoExposure) {
-                    device.exposureMode = .continuousAutoExposure
-                }
-                if device.isSmoothAutoFocusSupported {
-                    device.isSmoothAutoFocusEnabled = false
-                }
-                if let switchFactor = device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue {
-                    let targetZoom = CGFloat(switchFactor)
-                    device.videoZoomFactor = min(max(targetZoom, device.minAvailableVideoZoomFactor),
-                                                 device.activeFormat.videoMaxZoomFactor)
-                }
-                device.unlockForConfiguration()
-            } catch {}
 
             let output = AVCaptureMetadataOutput()
             guard self.session.canAddOutput(output) else {
@@ -318,9 +260,13 @@ final class NativeScannerViewController: UIViewController,
             }
             self.session.commitConfiguration()
 
-            DispatchQueue.main.sync {
+            DispatchQueue.main.async {
                 guard !self.finished else { return }
                 let preview = AVCaptureVideoPreviewLayer(session: self.session)
+                // Preview memenuhi seluruh layar (termasuk di bawah
+                // notch/home indicator): frame = bounds penuh view,
+                // resizeAspectFill, dan frame diperbarui tiap layout
+                // di viewDidLayoutSubviews.
                 preview.videoGravity = .resizeAspectFill
                 preview.frame = self.view.bounds
                 if let connection = preview.connection,
@@ -331,33 +277,9 @@ final class NativeScannerViewController: UIViewController,
                 self.previewLayer = preview
                 self.view.setNeedsLayout()
             }
-            if !self.finished && !self.session.isRunning {
+            if !self.finished {
                 self.session.startRunning()
             }
-        }
-    }
-
-    private func observeSessionNotifications() {
-        let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(handleSessionInterruptionEnded),
-                       name: .AVCaptureSessionInterruptionEnded, object: session)
-        nc.addObserver(self, selector: #selector(handleSessionRuntimeError),
-                       name: .AVCaptureSessionRuntimeError, object: session)
-    }
-
-    @objc private func handleSessionInterruptionEnded() {
-        guard !finished else { return }
-        sessionQueue.async { [weak self] in
-            guard let self = self, !self.finished, !self.session.isRunning else { return }
-            self.session.startRunning()
-        }
-    }
-
-    @objc private func handleSessionRuntimeError(_ notification: Notification) {
-        guard !finished else { return }
-        sessionQueue.async { [weak self] in
-            guard let self = self, !self.finished, !self.session.isRunning else { return }
-            self.session.startRunning()
         }
     }
 
@@ -368,26 +290,17 @@ final class NativeScannerViewController: UIViewController,
         }
     }
 
-    /// Hentikan sesi di sessionQueue tanpa memblokir main thread, lalu
-    /// jalankan completion di main thread setelah kamera benar-benar
-    /// berhenti (mencegah UI macet saat buka-tutup cepat maupun bentrok
-    /// sesi kamera berikutnya).
-    private func stopSessionThen(_ completion: @escaping () -> Void) {
-        sessionQueue.async { [weak self] in
-            if let self = self {
-                if let device = self.captureDevice, device.hasTorch, device.torchMode != .off {
-                    try? device.lockForConfiguration()
-                    device.torchMode = .off
-                    device.unlockForConfiguration()
-                }
-                if self.session.isRunning {
-                    self.session.stopRunning()
-                }
-            }
-            DispatchQueue.main.async {
-                completion()
-            }
-        }
+    /// Hentikan sesi TANPA memblokir main thread. Dulu stopRunning
+    /// ditunggu sinkron (sessionQueue.sync) sebelum dismiss: antrean
+    /// sesi bisa berisi konfigurasi/start/torch, dan stopRunning
+    /// sendiri tidak instan, jadi klik X terasa macet dan dismiss +
+    /// callback batal tertunda — ketukan ikon berikutnya ikut lama.
+    /// Sekarang dismiss/callback jalan seketika; sesi berhenti async
+    /// di antreannya sendiri. Scanner berikutnya memakai sesi/VC
+    /// baru, dan konfigurasi terlambat dijaga flag finished, jadi
+    /// tidak ada kamera menyala di belakang layar.
+    private func stopSessionAndWait() {
+        stopSession()
     }
 
     // MARK: - Hasil pindaian
@@ -404,13 +317,13 @@ final class NativeScannerViewController: UIViewController,
         // Umpan balik: getaran + bunyi bip singkat, seperti scanner kasir.
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         AudioServicesPlaySystemSound(1057)
+        setTorch(on: false)
+        stopSessionAndWait()
         let callback = onResult
         // Tanpa animasi (v1.1.3): animasi dismiss memperlihatkan
         // webview/modal web di sekeliling scanner selama transisi.
-        stopSessionThen { [weak self] in
-            self?.dismiss(animated: false) {
-                callback?(value)
-            }
+        dismiss(animated: false) {
+            callback?(value)
         }
     }
 
@@ -419,42 +332,12 @@ final class NativeScannerViewController: UIViewController,
     @objc private func closeTapped() {
         guard !finished else { return }
         finished = true
-        let callback = onCancel
         setTorch(on: false)
-        stopSession()
+        stopSessionAndWait()
+        let callback = onCancel
         dismiss(animated: false) {
             callback?()
         }
-    }
-
-    @objc private func focusTapped(_ gesture: UITapGestureRecognizer) {
-        guard let preview = previewLayer, let device = captureDevice else { return }
-        let point = gesture.location(in: view)
-        if torchButton.frame.contains(point) { return }
-        let devicePoint = preview.captureDevicePointConverted(fromLayerPoint: point)
-        sessionQueue.async {
-            do {
-                try device.lockForConfiguration()
-                if device.isFocusPointOfInterestSupported {
-                    device.focusPointOfInterest = devicePoint
-                    device.focusMode = .autoFocus
-                }
-                if device.isExposurePointOfInterestSupported {
-                    device.exposurePointOfInterest = devicePoint
-                    device.exposureMode = .continuousAutoExposure
-                }
-                device.unlockForConfiguration()
-            } catch {}
-        }
-        focusView.frame = CGRect(x: point.x - 36, y: point.y - 36, width: 72, height: 72)
-        focusView.isHidden = false
-        focusView.alpha = 1
-        view.bringSubviewToFront(focusView)
-        UIView.animate(withDuration: 0.45, delay: 0.35, animations: {
-            self.focusView.alpha = 0
-        }, completion: { _ in
-            self.focusView.isHidden = true
-        })
     }
 
     @objc private func torchTapped() {
@@ -466,14 +349,15 @@ final class NativeScannerViewController: UIViewController,
 
     private func setTorch(on: Bool) {
         guard let device = captureDevice, device.hasTorch else { return }
-        sessionQueue.async {
-            do {
-                try device.lockForConfiguration()
-                device.torchMode = on ? .on : .off
-                device.unlockForConfiguration()
-            } catch {
-                // Senter gagal dinyalakan bukan alasan menggagalkan scan.
-            }
+        // Langsung, tidak diantrekan ke sessionQueue: antrean itu
+        // bisa berisi konfigurasi/start yang lama, dan torch mati
+        // saat close tidak boleh menunda dismiss.
+        do {
+            try device.lockForConfiguration()
+            device.torchMode = on ? .on : .off
+            device.unlockForConfiguration()
+        } catch {
+            // Senter gagal dinyalakan bukan alasan menggagalkan scan.
         }
     }
 
