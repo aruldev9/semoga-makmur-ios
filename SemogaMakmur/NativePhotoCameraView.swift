@@ -2,6 +2,8 @@ import UIKit
 import AVFoundation
 import CoreLocation
 import MapKit
+import ImageIO
+import CoreMedia
 
 /// Layar kamera foto native (AVFoundation + AVCapturePhotoOutput).
 ///
@@ -53,9 +55,21 @@ final class NativePhotoCameraViewController: UIViewController,
     private let watermarkCoordLabel = UILabel()
     private let mapImageView = UIImageView()
     private var capturedDataURL: String?
-    private var capturedImage: UIImage?
     private let previewLocationManager = CLLocationManager()
     private var previewLocation: CLLocation?
+    /// Snapshotter/geocoder HARUS disimpan kuat sampai selesai;
+    /// objek sementara yang dilepas di tengah jalan bisa membatalkan
+    /// callback atau crash (v1.1.10).
+    private var mapSnapshotter: MKMapSnapshotter?
+    private var watermarkGeocoder: CLGeocoder?
+    private var snapshotTimeout: DispatchWorkItem?
+    /// Generasi preview: callback lokasi/peta dari jepretan lama
+    /// (sesudah Ambil Ulang/close) diabaikan.
+    private var previewGeneration = 0
+    private var locationAppliedGeneration = -1
+    private let photoProcessingQueue = DispatchQueue(
+        label: "id.semogamakmur.photocamera.processing",
+        qos: .userInitiated)
     /// Nama pengguna untuk watermark preview (diisi bridge bila ada).
     var watermarkUserName: String = ""
     /// Tampilkan layar hasil native sesudah jepret (dropship/kunjungan).
@@ -79,6 +93,12 @@ final class NativePhotoCameraViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .black
         position = initialFacing == "user" ? .front : .back
+        // Delegate lokasi dipasang SEBELUM requestLocation() apa pun.
+        // v1.1.9 memanggil requestLocation() sebelum delegate terpasang
+        // dan iOS melempar exception "Delegate must respond to
+        // locationManager:didUpdateLocations:" -> force close.
+        previewLocationManager.delegate = self
+        previewLocationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         buildInterface()
         checkCameraPermissionAndStart()
     }
@@ -90,6 +110,7 @@ final class NativePhotoCameraViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelWatermarkWork()
         stopSession()
         setTorch(on: false)
     }
@@ -327,7 +348,10 @@ final class NativePhotoCameraViewController: UIViewController,
     // MARK: - Jepret
 
     @objc private func shutterTapped() {
-        guard !finished, !capturing else { return }
+        guard !finished, !capturing, session.isRunning,
+              photoOutput.connection(with: .video)?.isEnabled == true else {
+            return
+        }
         capturing = true
         shutterButton.isEnabled = false
         // Kedip singkat seperti kamera iOS.
@@ -345,6 +369,19 @@ final class NativePhotoCameraViewController: UIViewController,
             settings.flashMode = torchOn ? .on : .auto
         }
         settings.isHighResolutionPhotoEnabled = true
+        // Batasi dimensi tangkapan (hasil akhir tetap maks 1920 px):
+        // foto sensor penuh 48 MP yang didekode utuh bisa memicu
+        // jetsam/force close karena memori.
+        let maxDimensions = photoOutput.maxPhotoDimensions
+        if maxDimensions.width > 0, maxDimensions.height > 0 {
+            let longest = max(maxDimensions.width, maxDimensions.height)
+            if longest > 2560 {
+                let scale = 2560.0 / Double(longest)
+                settings.maxPhotoDimensions = CMVideoDimensions(
+                    width: Int32(Double(maxDimensions.width) * scale),
+                    height: Int32(Double(maxDimensions.height) * scale))
+            }
+        }
         if let connection = photoOutput.connection(with: .video),
            connection.isVideoOrientationSupported {
             connection.videoOrientation = .portrait
@@ -355,47 +392,73 @@ final class NativePhotoCameraViewController: UIViewController,
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishProcessingPhoto photo: AVCapturePhoto,
                      error: Error?) {
-        capturing = false
-        shutterButton.isEnabled = true
-        guard !finished, error == nil,
-              let data = photo.fileDataRepresentation(),
-              let image = UIImage(data: data),
-              let dataURL = Self.jpegDataURL(from: image) else {
-            // Jepretan gagal: tetap di kamera, pengguna bisa mencoba lagi.
+        // Callback delegate tidak dijamin di main queue: semua
+        // sentuhan UI dipindah ke main, pemrosesan gambar berat
+        // (decode + resize + base64) di antrean latar.
+        guard error == nil, let data = photo.fileDataRepresentation() else {
+            DispatchQueue.main.async { [weak self] in
+                self?.capturing = false
+                self?.shutterButton.isEnabled = true
+            }
             return
         }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        stopSession()
-        setTorch(on: false)
-        if showsNativePreview {
-            capturedDataURL = dataURL
-            capturedImage = image
-            showNativePreview(image: image)
-        } else {
-            finished = true
-            let callback = onPhoto
-            dismiss(animated: false) { callback?(dataURL) }
+        photoProcessingQueue.async { [weak self] in
+            let processed = Self.processPhoto(data: data)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.capturing = false
+                self.shutterButton.isEnabled = true
+                guard !self.finished, let processed = processed else {
+                    // Jepretan gagal diproses: tetap di kamera.
+                    return
+                }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                self.stopSession()
+                self.setTorch(on: false)
+                if self.showsNativePreview {
+                    self.capturedDataURL = processed.dataURL
+                    self.showNativePreview(image: processed.previewImage)
+                } else {
+                    self.finished = true
+                    let callback = self.onPhoto
+                    let dataURL = processed.dataURL
+                    self.dismiss(animated: false) { callback?(dataURL) }
+                }
+            }
         }
     }
 
-    /// Benarkan orientasi, batasi sisi terpanjang 1920 px (tetap jernih,
-    /// data URL tidak raksasa), lalu JPEG kualitas 0,85 sebagai data URL.
-    private static func jpegDataURL(from image: UIImage) -> String? {
-        let maxDimension: CGFloat = 1920
-        let size = image.size
-        let longest = max(size.width, size.height)
-        let scale = longest > maxDimension ? maxDimension / longest : 1
-        let target = CGSize(width: (size.width * scale).rounded(),
-                            height: (size.height * scale).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let rendered = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
-        }
-        guard let jpeg = rendered.jpegData(compressionQuality: 0.85) else {
+    /// Proses foto tanpa mendekode resolusi sensor utuh: thumbnail
+    /// ImageIO (orientasi dibenarkan transform) maks 1920 px untuk
+    /// data URL yang diserahkan ke webapp (JPEG 0,85, sama seperti
+    /// sebelumnya) dan maks 1080 px untuk preview native supaya
+    /// memori aman. Kegagalan apa pun = nil, bukan crash.
+    private static func processPhoto(data: Data)
+        -> (dataURL: String, previewImage: UIImage)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
-        return "data:image/jpeg;base64," + jpeg.base64EncodedString()
+        func thumbnail(maxPixel: Int) -> UIImage? {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+                source, 0, options as CFDictionary) else {
+                return nil
+            }
+            return UIImage(cgImage: cgImage)
+        }
+        guard let fullImage = thumbnail(maxPixel: 1920),
+              fullImage.size.width > 0, fullImage.size.height > 0,
+              let jpeg = fullImage.jpegData(compressionQuality: 0.85) else {
+            return nil
+        }
+        let previewImage = thumbnail(maxPixel: 1080) ?? fullImage
+        return ("data:image/jpeg;base64," + jpeg.base64EncodedString(),
+                previewImage)
     }
 
     // MARK: - Aksi tombol
@@ -403,6 +466,7 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func closeTapped() {
         guard !finished else { return }
         finished = true
+        cancelWatermarkWork()
         stopSession()
         setTorch(on: false)
         let callback = onCancel
@@ -616,6 +680,10 @@ final class NativePhotoCameraViewController: UIViewController,
     }
 
     private func showNativePreview(image: UIImage) {
+        cancelWatermarkWork()
+        previewGeneration += 1
+        let generation = previewGeneration
+        previewLocation = nil
         previewImageView.image = image
         let now = Date()
         let timeFormatter = DateFormatter()
@@ -641,36 +709,77 @@ final class NativePhotoCameraViewController: UIViewController,
                                     height: view.bounds.height * 0.45)
         }
         UIView.animate(withDuration: 0.18) { self.previewContainer.alpha = 1 }
-        loadWatermarkLocation()
+        // Lokasi/peta dimuat sesudah preview tampil stabil; semua
+        // opsional dan tidak pernah memblokir tombol.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self, self.previewGeneration == generation,
+                  !self.previewContainer.isHidden else { return }
+            self.loadWatermarkLocation(generation: generation)
+        }
     }
 
-    private func loadWatermarkLocation() {
-        previewLocationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
-        if previewLocationManager.authorizationStatus == .notDetermined {
+    /// Batalkan snapshot peta/geocode yang masih jalan (close,
+    /// Ambil Ulang, Simpan, layar hilang).
+    private func cancelWatermarkWork() {
+        snapshotTimeout?.cancel()
+        snapshotTimeout = nil
+        mapSnapshotter?.cancel()
+        mapSnapshotter = nil
+        watermarkGeocoder?.cancelGeocode()
+        watermarkGeocoder = nil
+    }
+
+    private func loadWatermarkLocation(generation: Int) {
+        // Delegate sudah dipasang di viewDidLoad, jauh sebelum
+        // requestLocation() ini (penyebab force close v1.1.9).
+        switch previewLocationManager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            if let location = previewLocationManager.location {
+                applyWatermarkLocation(location, generation: generation)
+            }
+            previewLocationManager.requestLocation()
+        case .notDetermined:
+            // Minta izin dulu; requestLocation menyusul dari
+            // locationManagerDidChangeAuthorization bila diizinkan.
             previewLocationManager.requestWhenInUseAuthorization()
+        case .denied, .restricted:
+            watermarkPlaceLabel.text = ""
+        @unknown default:
+            watermarkPlaceLabel.text = ""
         }
-        if let location = previewLocationManager.location {
-            applyWatermarkLocation(location)
-        }
-        // Ambil posisi terbaru sekali; kegagalan tidak memblokir preview.
-        previewLocationManager.requestLocation()
-        // Delegate dipasang lewat ekstensi di bawah file ini.
-        previewLocationManager.delegate = self
     }
 
-    fileprivate func applyWatermarkLocation(_ location: CLLocation) {
-        previewLocation = location
+    fileprivate func applyWatermarkLocation(_ location: CLLocation,
+                                            generation: Int) {
+        guard generation == previewGeneration,
+              locationAppliedGeneration != generation,
+              !previewContainer.isHidden else { return }
         let lat = location.coordinate.latitude
         let lon = location.coordinate.longitude
+        guard lat.isFinite, lon.isFinite,
+              (-90.0...90.0).contains(lat),
+              (-180.0...180.0).contains(lon) else {
+            watermarkPlaceLabel.text = ""
+            return
+        }
+        locationAppliedGeneration = generation
+        previewLocation = location
         let latText = String(format: "%.5f\u{00B0}%@", abs(lat), lat < 0 ? "S" : "N")
         let lonText = String(format: "%.5f\u{00B0}%@", abs(lon), lon < 0 ? "W" : "E")
         watermarkCoordLabel.text = watermarkUserName.isEmpty
             ? "\(latText), \(lonText)"
             : "\(latText), \(lonText) \u{2022} \(watermarkUserName)"
-        CLGeocoder().reverseGeocodeLocation(location) { [weak self] placemarks, _ in
+        // Reverse geocode opsional: geocoder disimpan kuat, hasil
+        // basi (generasi berubah) diabaikan, gagal = label kosong.
+        let geocoder = CLGeocoder()
+        watermarkGeocoder = geocoder
+        geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, _ in
             DispatchQueue.main.async {
-                guard let self = self, let place = placemarks?.first else {
-                    self?.watermarkPlaceLabel.text = ""
+                guard let self = self,
+                      self.previewGeneration == generation else { return }
+                self.watermarkGeocoder = nil
+                guard let place = placemarks?.first else {
+                    self.watermarkPlaceLabel.text = ""
                     return
                 }
                 let parts = [place.subLocality, place.locality]
@@ -678,18 +787,43 @@ final class NativePhotoCameraViewController: UIViewController,
                 self.watermarkPlaceLabel.text = parts.joined(separator: ", ")
             }
         }
-        // Thumbnail peta native; async dan tidak memblokir tombol.
-        let options = MKMapSnapshotter.Options()
-        options.region = MKCoordinateRegion(
-            center: location.coordinate,
-            latitudinalMeters: 600, longitudinalMeters: 600)
-        options.size = CGSize(width: 192, height: 192)
-        options.scale = 2
-        MKMapSnapshotter(options: options).start { [weak self] snapshot, _ in
-            DispatchQueue.main.async {
-                // Gagal/lambat: placeholder abu tetap rapi, bukan blank.
-                if let image = snapshot?.image {
-                    self?.mapImageView.image = image
+        startMapSnapshot(location: location, generation: generation)
+    }
+
+    /// Thumbnail peta native, sangat defensif: snapshotter disimpan
+    /// kuat sampai selesai, callback ke main queue, timeout 8 detik
+    /// membatalkan, gagal = placeholder abu tetap rapi.
+    private func startMapSnapshot(location: CLLocation, generation: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self, self.previewGeneration == generation,
+                  !self.previewContainer.isHidden else { return }
+            let options = MKMapSnapshotter.Options()
+            options.region = MKCoordinateRegion(
+                center: location.coordinate,
+                latitudinalMeters: 600, longitudinalMeters: 600)
+            options.size = CGSize(width: 192, height: 192)
+            options.scale = 2
+            let snapshotter = MKMapSnapshotter(options: options)
+            self.mapSnapshotter = snapshotter
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self = self,
+                      self.previewGeneration == generation else { return }
+                self.mapSnapshotter?.cancel()
+                self.mapSnapshotter = nil
+            }
+            self.snapshotTimeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8,
+                                          execute: timeout)
+            snapshotter.start { [weak self] snapshot, _ in
+                DispatchQueue.main.async {
+                    guard let self = self,
+                          self.previewGeneration == generation else { return }
+                    self.snapshotTimeout?.cancel()
+                    self.snapshotTimeout = nil
+                    self.mapSnapshotter = nil
+                    if let image = snapshot?.image {
+                        self.mapImageView.image = image
+                    }
                 }
             }
         }
@@ -697,8 +831,11 @@ final class NativePhotoCameraViewController: UIViewController,
 
     @objc private func previewRetakeTapped() {
         guard !finished else { return }
+        cancelWatermarkWork()
+        previewGeneration += 1
         capturedDataURL = nil
-        capturedImage = nil
+        previewImageView.image = nil
+        mapImageView.image = nil
         UIView.animate(withDuration: 0.15, animations: {
             self.previewContainer.alpha = 0
         }, completion: { _ in
@@ -715,6 +852,7 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func previewSaveTapped() {
         guard !finished, let dataURL = capturedDataURL else { return }
         finished = true
+        cancelWatermarkWork()
         let callback = onPhoto
         // Crossfade keluar ke preview webapp; foto MENTAH yang
         // diserahkan (watermark digambar webapp, tidak dobel).
@@ -728,6 +866,7 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func previewCloseTapped() {
         guard !finished else { return }
         finished = true
+        cancelWatermarkWork()
         stopSession()
         setTorch(on: false)
         let callback = onCancel
@@ -748,16 +887,46 @@ final class NativePhotoCameraViewController: UIViewController,
 extension NativePhotoCameraViewController: CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager,
                          didUpdateLocations locations: [CLLocation]) {
-        if let location = locations.last {
-            applyWatermarkLocation(location)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let location = locations.last else {
+                return
+            }
+            self.applyWatermarkLocation(location,
+                                        generation: self.previewGeneration)
         }
     }
 
     func locationManager(_ manager: CLLocationManager,
                          didFailWithError error: Error) {
-        // Lokasi gagal: watermark jam/tanggal tetap tampil.
-        if previewLocation == nil {
-            watermarkPlaceLabel.text = ""
+        // Lokasi gagal/kosong: watermark jam/tanggal tetap tampil,
+        // tombol tidak terpengaruh, tidak crash.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.previewLocation == nil else {
+                return
+            }
+            self.watermarkPlaceLabel.text = ""
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.previewContainer.isHidden else {
+                return
+            }
+            switch manager.authorizationStatus {
+            case .authorizedWhenInUse, .authorizedAlways:
+                if let location = manager.location {
+                    self.applyWatermarkLocation(
+                        location, generation: self.previewGeneration)
+                }
+                manager.requestLocation()
+            case .denied, .restricted:
+                self.watermarkPlaceLabel.text = ""
+            case .notDetermined:
+                break
+            @unknown default:
+                break
+            }
         }
     }
 }
