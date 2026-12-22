@@ -249,3 +249,29 @@ SemogaMakmur/
   Modul foto lain (kunjungan/salesman) tetap lewat bridge
   `getUserMedia` yang lama, scanner tetap khusus modul scanner,
   dan pengecualian CCTV Video Packing tetap berlaku.
+
+## Perbaikan v1.1.9
+
+- **Layar hasil foto native ber-watermark.** Sesudah jepret kamera
+  foto native (dropship/kunjungan), foto tampil full-screen
+  seketika dengan watermark dirender native meniru webapp: jam
+  besar, tanggal + hari, nama lokasi (reverse geocode), koordinat
+  + nama pengguna, dan thumbnail peta kecil (MapKit snapshot,
+  async — gagal/lambat menampilkan placeholder rapi dan tidak
+  memblokir tombol). Tombol native **Ambil Ulang** (kembali ke
+  kamera native langsung), **Simpan** (crossfade mulus ke preview
+  webapp), dan **close (X)** di pojok atas (menutup bersih ke
+  form, promise dibatalkan "User cancelled", sesi berikutnya
+  normal). Watermark native hanya tampilan preview: foto yang
+  diserahkan ke webapp tetap mentah karena webapp menggambar
+  watermark-nya sendiri, jadi hasil simpan tidak dobel.
+- **Ambil Ulang webapp selalu merespons.** `gdRetakePhoto`
+  dibungkus lewat perangkap setter (definisi ulang langsung
+  terbungkus, tanpa celah interval) dan menunggu
+  `gdTakeNativePhoto` bila belum siap, bukan jatuh ke kamera web.
+- **Popup hasil foto punya close + auto-close.** Bridge menyuntik
+  tombol X di pojok popup preview webapp (tidak dobel bila webapp
+  sudah punya close) dan menutup popup/modal dropship bersih
+  (backdrop hilang, scroll pulih) saat menu bawah diketuk atau
+  halaman berpindah. Scanner dan CCTV Video Packing tidak
+  disentuh.
