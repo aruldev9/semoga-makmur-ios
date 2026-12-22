@@ -505,7 +505,9 @@ struct WebView: UIViewRepresentable {
     /// Bridge scanner native. Membungkus navigator.mediaDevices.getUserMedia:
     /// permintaan video HANYA dalam konteks scanner terverifikasi (halaman
     /// /scanout, /picking/mobile_scan, /picking/scan, modal scanner yang
-    /// terdeteksi cirinya, atau tombol Scan Resi/Scanner yang baru
+    /// terdeteksi cirinya — termasuk judul generik "Scanner <nama modul>"
+    /// seperti "Scanner Daftar Barang" di semua menu — atau tombol
+    /// Scan Resi/Scanner yang baru
     /// diketuk) yang dialihkan ke scanner native AVFoundation (pesan
     /// "scanner" ke native); promise getUserMedia ditahan selama scanner
     /// native tampil. Di luar konteks itu adalah konteks FOTO (modul
@@ -687,13 +689,34 @@ struct WebView: UIViewRepresentable {
       installScannerHideStyle();
 
       var SCANNER_TEXTS = ['Scanner Scan Out', 'Scanner Barcode',
+        'Scanner Daftar Barang',
         'Aktifkan Kamera', 'Izinkan & Mulai Scanner',
         'Kamera barcode tidak dapat dibuka',
         'Kamera tidak dapat dibuka', 'Kamera Nonaktif'];
       var MANUAL_PLACEHOLDERS = ['Ketik nomor resi', 'Ketik barcode'];
+      // Judul modal scanner berbeda per modul (v1.1.17): Daftar
+      // Barang memakai "Scanner Daftar Barang", bukan "Scanner
+      // Barcode"/"Scanner Scan Out", dan menu lain kemungkinan
+      // memakai pola yang sama ("Scanner <nama modul>"). Karena
+      // judulnya tidak dikenal, modal webnya tidak tertandai
+      // sembunyi/tertutup bersih dan native scanner terasa
+      // nyangkut. Deteksinya generik untuk semua menu: kata
+      // "Scanner" diikuti nama modul apa pun. Dua pengecualian
+      // tetap kamera asli dan dijaga konteksnya masing-masing:
+      // CCTV Video Packing (frasa "Scanner otomatis merekam" di
+      // modalnya bukan judul scanner) dan WhatsApp Scan QR
+      // (dijaga isWhatsAppScanPage sebelum konteks scanner).
+      var SCANNER_TITLE_PATTERN =
+        /(^|[^a-z0-9])scanner\\s+(?!otomatis\\b|whatsapp\\b)[a-z0-9]/i;
+      function hasScannerTitleText(text) {
+        var normalized = String(text || '').replace(/\\s+/g, ' ');
+        return normalized.indexOf('Scanner Daftar Barang') !== -1 ||
+          SCANNER_TITLE_PATTERN.test(normalized);
+      }
 
       function hasScannerText(el) {
         var text = (el && el.textContent) || '';
+        if (hasScannerTitleText(text)) { return true; }
         for (var i = 0; i < SCANNER_TEXTS.length; i++) {
           if (text.indexOf(SCANNER_TEXTS[i]) !== -1) { return true; }
         }
@@ -1256,7 +1279,7 @@ struct WebView: UIViewRepresentable {
       // bila konteksnya terverifikasi scanner; selebihnya diteruskan
       // ke kamera asli webview. Bila ragu, kamera asli yang menang.
       var STRICT_SCANNER_TEXTS = ['Scanner Scan Out', 'Scanner Barcode',
-        'Izinkan & Mulai Scanner'];
+        'Scanner Daftar Barang', 'Izinkan & Mulai Scanner'];
       function isWhatsAppScanPage() {
         // WhatsApp Scan QR (pairing): kamera web asli saja, jangan
         // dialihkan ke scanner native yang menginjeksi textbox dan
@@ -1299,8 +1322,30 @@ struct WebView: UIViewRepresentable {
         for (var i = 0; i < candidates.length; i++) {
           if (isCctvElement(candidates[i])) { continue; }
           var text = candidates[i].textContent || '';
+          // Judul generik "Scanner <nama modul>" (v1.1.17): semua
+          // menu scanner, bukan hanya Daftar Barang. CCTV sudah
+          // dilewati di atas dan WhatsApp Scan QR dijaga
+          // isScannerContext sebelum fungsi ini dipanggil.
+          if (hasScannerTitleText(text)) { return true; }
           for (var j = 0; j < STRICT_SCANNER_TEXTS.length; j++) {
             if (text.indexOf(STRICT_SCANNER_TEXTS[j]) !== -1) {
+              return true;
+            }
+          }
+        }
+        // Modal custom tanpa class modal/scanner: overlay fixed
+        // anak body yang judulnya "Scanner <nama modul>".
+        if (document.body) {
+          var children = document.body.children;
+          for (var k = 0; k < children.length; k++) {
+            var child = children[k];
+            if (isChromeElement(child) || isCctvElement(child)) {
+              continue;
+            }
+            var style = window.getComputedStyle
+              ? getComputedStyle(child) : null;
+            if (style && style.position === 'fixed' &&
+                hasScannerTitleText(child.textContent || '')) {
               return true;
             }
           }
