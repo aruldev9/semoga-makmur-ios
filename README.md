@@ -357,3 +357,64 @@ SemogaMakmur/
   timestamp dilaporkan jujur dari fix sebenarnya; watchPosition
   menerima setiap fix segar dan berhenti bersih saat clearWatch.
   Kamera/scanner/CCTV/preview polos tidak berubah.
+
+## Perbaikan v1.1.14
+
+- **Tombol close (X) popup hasil foto pindah ke pojok kanan atas.**
+  Di v1.1.9-v1.1.13 X suntikan di-anchor ke container modal
+  pertama yang cocok saat naik dari tombol Ambil Ulang, dan di
+  perangkat yang kena container footer tombolnya, jadi X jatuh
+  menimpa tombol Ambil Ulang di bawah popup. Sekarang X di-anchor
+  ke baris judul "Hasil Foto" di atas popup (area judul diberi
+  ruang kanan dan tinggi minimum supaya tidak menimpa teks/foto),
+  tetap 40 pt dan mudah diketuk, tidak dobel bila webapp punya
+  close sendiri, dan penempatannya diperiksa ulang berkala —
+  X lama yang salah tempat dipindah, bukan ditambah.
+- **GPS diperkuat lagi.** Watermark masih menunjukkan Kebonsari
+  Wetan (7.77489°S, 113.22301°E) padahal pengguna di Kedopok —
+  selisih ±1,7 km, ciri fix kasar/reduced accuracy. Sekarang
+  bridge meminta temporary full accuracy authorization
+  (`requestTemporaryFullAccuracyAuthorization`, purpose key
+  `WatermarkLokasiPresisi` + `NSLocationTemporaryUsageDescriptionDictionary`
+  di Info.plist) setiap permintaan lokasi saat Precise Location
+  aplikasi dimatikan, ambang fix rapat diperketat ke <= 20 m
+  (high accuracy) / <= 35 m, dan permintaan sekali-jalan sabar
+  menunggu fix akurat sampai 10 detik sejak fix pertama — fix
+  jaringan kasar > 100 m tidak dijawab lebih dulu selama masih
+  ada waktu — tanpa melewati timeout webapp, lalu menjawab fix
+  terbaik yang ada.
+- **Catatan jujur:** di dalam ruangan sinyal GPS bisa tetap
+  kasar walau semua ini menyala, dan Precise Location harus
+  menyala di Pengaturan iPhone > Semoga Makmur > Lokasi supaya
+  koordinat watermark benar-benar rapat. Perilaku lain (kamera,
+  scanner, CCTV, preview polos, auto-close popup) tidak berubah.
+- **Selfie absensi memakai kamera foto native.** Modul "Selfie
+  Keberangkatan" sempat menampilkan modal kamera web hitam.
+  Konteks selfie/absensi (halaman attendance/absen/presensi,
+  modal berjudul Selfie/Keberangkatan/Kepulangan, atau tombol
+  selfie yang baru diketuk) sekarang ditegaskan sebagai konteks
+  foto native — bukan scanner — dengan kamera depan sebagai
+  default, modal web disembunyikan sejak tombol diketuk, hasil
+  foto masuk lewat jalur handler/injeksi yang sama seperti modul
+  foto lain, dan batal bersih tanpa blank hitam. Scanner, CCTV
+  Video Packing, dropship, dan kunjungan tidak berubah.
+- **Scanner bisa dibuka lagi berulang kali sesudah scan berhasil.**
+  Bug-nya (dilaporkan di Daftar Barang: barang tampil, buka scanner
+  lagi muncul toast "Kamera barcode tidak dapat dibuka."): jendela
+  suppress 2 detik sesudah hasil menolak getUserMedia buka-ulang
+  cepat dengan AbortError, reject sesudah injeksi hasil memicu
+  toast error kamera web, cleanup sesi lama bisa menyentuh sesi
+  baru, modal yang dipaksa display:none tidak dibersihkan saat
+  dipakai ulang, flag presentasi native bisa nyangkut, dan sesi
+  AVCapture lama belum berhenti saat scanner berikutnya tampil.
+  Sekarang ketukan tombol scan eksplisit (termasuk tombol ikon
+  barcode di samping pencarian Daftar Barang) selalu membersihkan
+  suppress, pemicu ulang otomatis tidak lagi di-reject, toast
+  error kamera disapu pada jalur hasil/batal/buka-ulang, cleanup
+  dijaga generasi sesi, presentasi native di-retry dan diverifikasi
+  tampil, dan sesi kamera dihentikan tuntas sebelum dismiss.
+  Konteks scanner mencakup Daftar Barang dan modul drawer
+  berkomponen Scanner Barcode yang sama (Wave Picking, Tugas
+  Packing, Susun & Pindah Rak); absensi selfie, Trip Kurir selfie,
+  kunjungan, dan dropship tetap kamera foto native; CCTV Video
+  Packing dan WhatsApp Scan QR tetap kamera web asli.

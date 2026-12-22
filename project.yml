@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.13"
+    MARKETING_VERSION: "1.1.14"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -50,6 +50,12 @@ targets:
         # Izin lokasi untuk fitur webapp yang membutuhkan posisi (mis. absensi).
         # Tanpa kunci ini prompt lokasi gagal/berulang terus.
         NSLocationWhenInUseUsageDescription: "Semoga Makmur memakai lokasi untuk fitur webapp yang membutuhkan posisi Anda."
+        # Purpose key presisi penuh sementara: dipakai bridge
+        # geolocation saat Precise Location aplikasi dimatikan,
+        # supaya watermark dropship/kunjungan tetap akurat.
+        # Kuncinya harus sama persis dengan kode Swift.
+        NSLocationTemporaryUsageDescriptionDictionary:
+          WatermarkLokasiPresisi: "Semoga Makmur membutuhkan lokasi presisi untuk watermark foto dropship dan kunjungan."
         NSPhotoLibraryUsageDescription: "Semoga Makmur perlu memilih foto dari galeri untuk diunggah."
         # File unduhan terlihat di aplikasi Files.
         UIFileSharingEnabled: true
