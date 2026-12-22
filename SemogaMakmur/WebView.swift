@@ -16,434 +16,45 @@ import CoreLocation
 ///   webapp berperilaku sama seperti di Safari), webview benar-benar
 ///   full-screen tanpa penyesuaian safe-area ganda, dan meta viewport
 ///   dipastikan benar bila webapp belum memasangnya.
-/// Tab menu bawah webapp. Satu WKWebView dipertahankan hidup per tab
-/// (keep-alive, v1.2.0): mengetuk menu bawah menukar webview yang
-/// tampil secara instan tanpa memuat ulang dari jaringan, persis tab
-/// aplikasi native. Mengunduh semua halaman HTML tidak bisa dilakukan
-/// (data live, sesi, CSRF, per pengguna), jadi rasa instannya
-/// diwujudkan dengan webview yang tetap hidup + pemanasan tab di latar
-/// belakang + cache persisten bawaan WKWebView.
-enum SemogaTab: String, CaseIterable {
-    case home
-    case absen
-    case scan
-    case dropship
-    case resi
+/// Pegangan ke WKWebView yang sedang tampil, supaya header native bisa
+/// meneruskan ketukan lonceng/avatar/logo ke elemen web yang sama.
+final class WebViewController: ObservableObject {
+    weak var webView: WKWebView?
 
-    /// Ambang kesegaran: kembali ke tab yang halamannya lebih tua dari
-    /// ini memicu penyegaran di latar belakang (bila halaman tidak
-    /// sibuk). Scanout lebih ketat karena antrean sortir berubah cepat.
-    var staleAfter: TimeInterval {
-        self == .scan ? 30 : 60
+    func headerTap(_ action: String) {
+        let script = "window.__semogaHeaderTap && window.__semogaHeaderTap('\\(action)');"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(script, completionHandler: nil)
+        }
     }
 }
 
-/// Pengelola webview per tab menu bawah.
-///
-/// - Maksimal 5 webview (satu per tab menu); halaman non-tab (detail,
-///   POS, profil, dashboard dari logo, dsb) berjalan di webview tab
-///   aktif saat itu, seperti sebelumnya. Tidak ada webview tambahan
-///   untuk halaman non-tab, jadi batas memorinya jelas.
-/// - Ketukan menu bawah dicegat bridge JS "tabs" dan dikirim ke sini;
-///   tab yang sudah termuat ditampilkan seketika, tab yang belum
-///   pernah dibuka dimuat saat pertama diketuk.
-/// - Setelah halaman pertama termuat dan menu bawah terdeteksi,
-///   tab lain dipanaskan satu per satu di latar belakang (jeda antar
-///   tab, berhenti sebentar bila pengguna baru berinteraksi atau
-///   scanner aktif) supaya ketukan pertama pun instan. Pemanasan
-///   hanya GET halaman tab, tidak memicu aksi apa pun.
-/// - Kesegaran data: kembali ke tab TIDAK reload penuh. Bila halaman
-///   sudah lebih tua dari ambang tab-nya dan tidak sibuk (tidak ada
-///   modal terbuka, form terisi/fokus, atau sesi scanner), halaman
-///   disegarkan di latar belakang di balik snapshot tampilan lama.
-///   Risiko yang diterima: data bisa basi sampai ambang itu (60 detik,
-///   scanout 30 detik) demi kecepatan; halaman yang sedang diisi
-///   pengguna tidak pernah di-reload paksa.
-/// - Keadaan header/tema/error disimpan per tab; yang diterbitkan ke
-///   SwiftUI hanya milik tab aktif, jadi pemanasan tab lain tidak
-///   mengotori tampilan tab yang sedang dilihat.
-final class TabWebViewManager: ObservableObject {
-    @Published private(set) var activeTab: SemogaTab = .home
-    @Published private(set) var headerState = NativeHeaderState()
-    @Published private(set) var themeColor: UIColor?
-    @Published private(set) var loadError: String?
+struct WebView: UIViewRepresentable {
+    let url: URL
+    /// Dipanggil saat halaman utama gagal dimuat (server mati, alamat salah, dsb).
+    var onLoadFailure: (Error) -> Void
+    /// Dipanggil saat halaman berhasil dimuat, untuk menyembunyikan layar error.
+    var onLoadSuccess: () -> Void
+    /// Warna palette tetap untuk latar webview (v1.1.4), disamakan
+    /// dengan strip status bar/header native supaya tidak ada kedip
+    /// warna lain saat pindah halaman.
+    var themeColor: UIColor
+    /// Dipanggil saat mode terang/gelap halaman berubah.
+    var onThemeColor: (Bool) -> Void
+    /// Dipanggil saat keadaan header halaman terdeteksi/berubah
+    /// (layout utama vs mobile khusus vs login, avatar, titik lonceng).
+    var onHeaderState: (NativeHeaderState) -> Void
+    /// Diisi webview yang tampil untuk meneruskan ketukan header native.
+    var controller: WebViewController
 
-    private final class Slot {
-        let tab: SemogaTab
-        let coordinator: Coordinator
-        let webView: WKWebView
-        var rootURL: URL
-        var lastLoadedAt: Date?
-        var headerState = NativeHeaderState()
-        var themeColor: UIColor?
-        var loadError: String?
-        var hasLoaded = false
-
-        init(tab: SemogaTab, coordinator: Coordinator,
-             webView: WKWebView, rootURL: URL) {
-            self.tab = tab
-            self.coordinator = coordinator
-            self.webView = webView
-            self.rootURL = rootURL
-        }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onLoadFailure: onLoadFailure, onLoadSuccess: onLoadSuccess,
+                    onThemeColor: onThemeColor, onHeaderState: onHeaderState)
     }
 
-    private var slots: [SemogaTab: Slot] = [:]
-    private var serverURL: URL?
-    /// URL tab hasil deteksi bridge JS dari menu bawah webapp.
-    private var discoveredURLs: [SemogaTab: URL] = [:]
-    private weak var container: UIView?
-    private var warmingStarted = false
-    private var warmWorkItem: DispatchWorkItem?
-    private var lastUserActionAt = Date.distantPast
-    /// Warna tema terakhir untuk webview yang baru dibuat.
-    private var fallbackThemeColor: UIColor = .white
-    /// Warna tema terakhir yang pernah dilaporkan halaman mana pun.
-    /// Dipertahankan saat pindah ke tab yang belum melaporkan warna
-    /// (mis. baru pertama dibuka): dulu publishActiveState menimpa
-    /// themeColor dengan nil sehingga strip/latar reset ke fallback
-    /// putih/navy sesaat lalu berubah lagi — sumber kedip (v1.2.1).
-    private var lastKnownThemeColor: UIColor?
-    /// Snapshot tab sebelumnya yang menutupi tab yang baru pertama
-    /// dibuka sampai halamannya siap tampil, supaya tidak ada layar
-    /// kosong sewarna latar yang berkedip di antaranya.
-    private var pendingTabSnapshot: UIView?
-    private var pendingTabSnapshotTimeout: DispatchWorkItem?
-    private var pendingTabSnapshotTab: SemogaTab?
-
-    // MARK: Siklus hidup
-
-    /// Mulai (atau mulai ulang bila alamat server berubah). Dipanggil
-    /// dari representable setiap update; murah bila tidak ada perubahan.
-    func startIfNeeded(serverURL: URL, themeColor: UIColor) {
-        fallbackThemeColor = themeColor
-        if self.serverURL == serverURL, slots[.home] != nil {
-            return
-        }
-        reset(serverURL: serverURL)
-    }
-
-    /// Buang semua webview tab dan mulai dari tab Home. Dipakai saat
-    /// alamat server diganti dari layar pengaturan.
-    func reset(serverURL: URL) {
-        removePendingTabSnapshot()
-        warmWorkItem?.cancel()
-        warmWorkItem = nil
-        warmingStarted = false
-        discoveredURLs.removeAll()
-        for slot in slots.values {
-            slot.webView.stopLoading()
-            // Putus handler pesan supaya coordinator bisa dilepas.
-            slot.webView.configuration.userContentController
-                .removeAllScriptMessageHandlers()
-            slot.webView.removeFromSuperview()
-        }
-        slots.removeAll()
-        self.serverURL = serverURL
-        activeTab = .home
-        headerState = NativeHeaderState()
-        loadError = nil
-        let home = makeSlot(tab: .home, rootURL: serverURL)
-        load(home, url: serverURL)
-        publishActiveState()
-    }
-
-    /// Tombol Coba Lagi di layar error: muat ulang tab aktif saja.
-    func retryActive() {
-        guard let slot = slots[activeTab] else { return }
-        slot.loadError = nil
-        publishActiveState()
-        slot.webView.reload()
-    }
-
-    /// Ketukan header native diteruskan ke webview tab aktif.
-    func headerTap(_ action: String) {
-        lastUserActionAt = Date()
-        let script = "window.__semogaHeaderTap && window.__semogaHeaderTap('\(action)');"
-        DispatchQueue.main.async { [weak self] in
-            self?.slots[self?.activeTab ?? .home]?.webView
-                .evaluateJavaScript(script, completionHandler: nil)
-        }
-    }
-
-    // MARK: Pemasangan ke hierarki view
-
-    /// Pasang semua webview tab ke container; yang tidak aktif
-    /// disembunyikan tapi tetap hidup (halaman, scroll, dan keadaan
-    /// JS-nya utuh). Dipanggil representable tiap update SwiftUI.
-    func attach(to container: UIView, themeColor: UIColor) {
-        self.container = container
-        fallbackThemeColor = themeColor
-        for slot in slots.values {
-            if slot.webView.superview !== container {
-                slot.webView.frame = container.bounds
-                slot.webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                container.addSubview(slot.webView)
-            }
-            slot.webView.isHidden = slot.tab != activeTab
-            applyThemeColor(slot.themeColor ?? themeColor, to: slot.webView)
-        }
-        // Naikkan webview aktif hanya bila webview tab lain menutupinya,
-        // dan TIDAK PERNAH menembus overlay snapshot transisi: dulu
-        // bringSubviewToFront di sini mengangkat webview aktif ke atas
-        // snapshot setiap update SwiftUI (header/tema berubah), jadi
-        // halaman baru yang belum ter-paint berkedip menembus snapshot
-        // (v1.2.1). Sisipkan di bawah snapshot bila ada.
-        if let active = slots[activeTab],
-           let topWebView = container.subviews.last(where: { $0 is WKWebView }),
-           topWebView !== active.webView {
-            if let snapshot = active.coordinator.transitionSnapshotView,
-               snapshot.superview === container {
-                container.insertSubview(active.webView, belowSubview: snapshot)
-            } else if let snapshot = pendingTabSnapshot,
-                      snapshot.superview === container {
-                container.insertSubview(active.webView, belowSubview: snapshot)
-            } else {
-                container.bringSubviewToFront(active.webView)
-            }
-        }
-        if let snapshot = pendingTabSnapshot, snapshot.superview === container {
-            container.bringSubviewToFront(snapshot)
-        }
-    }
-
-    // MARK: Pindah tab
-
-    private func switchTab(_ tab: SemogaTab, href: URL?) {
-        lastUserActionAt = Date()
-        if let href = href {
-            discoveredURLs[tab] = href
-        }
-        if tab == activeTab {
-            // Ketuk tab yang sedang aktif: kembali ke atas halaman,
-            // perilaku tab native pada umumnya. Tidak reload.
-            slots[tab]?.webView.evaluateJavaScript(
-                "window.scrollTo({top: 0, behavior: 'smooth'});",
-                completionHandler: nil)
-            return
-        }
-        let previousSlot = slots[activeTab]
-        previousSlot?.coordinator.cancelTransition()
-        if pendingTabSnapshotTab != tab {
-            removePendingTabSnapshot()
-        }
-        if let slot = slots[tab] {
-            // Sudah pernah dimuat: tukar seketika tanpa animasi/fade
-            // apa pun (perilaku tab native). Keadaan header/tema tab
-            // tujuan diterbitkan SEBELUM activeTab berubah supaya
-            // SwiftUI merender sekali, bukan dua kali berurutan.
-            if !slot.hasLoaded, slot.loadError != nil {
-                slot.loadError = nil
-                load(slot, url: slot.rootURL)
-            }
-            publishState(of: slot)
-            activeTab = tab
-            refreshIfStale(slot)
-        } else if let url = href ?? discoveredURLs[tab] ?? defaultURL(for: tab) {
-            // Pertama kali dibuka: muat sekarang, ditutup snapshot
-            // tab sebelumnya sampai halaman siap tampil. Dulu tab
-            // lama langsung disembunyikan dan yang tampil layar
-            // kosong sewarna latar — kedip polos (v1.2.1).
-            activeTab = tab
-            let slot = makeSlot(tab: tab, rootURL: url)
-            if let previousSlot = previousSlot {
-                showPendingTabSnapshot(from: previousSlot.webView, for: tab)
-            }
-            load(slot, url: url)
-            publishActiveState()
-        }
-    }
-
-    private func showPendingTabSnapshot(from webView: WKWebView, for tab: SemogaTab) {
-        removePendingTabSnapshot()
-        guard let container = container,
-              let snapshot = webView.snapshotView(afterScreenUpdates: false)
-        else { return }
-        snapshot.frame = webView.frame
-        snapshot.autoresizingMask = []
-        snapshot.isUserInteractionEnabled = false
-        container.addSubview(snapshot)
-        pendingTabSnapshot = snapshot
-        pendingTabSnapshotTab = tab
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.removePendingTabSnapshot()
-        }
-        pendingTabSnapshotTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: timeout)
-    }
-
-    private func removePendingTabSnapshot() {
-        pendingTabSnapshotTimeout?.cancel()
-        pendingTabSnapshotTimeout = nil
-        pendingTabSnapshot?.removeFromSuperview()
-        pendingTabSnapshot = nil
-        pendingTabSnapshotTab = nil
-    }
-
-    /// Sinyal siap-tampil dari bridge JS tab yang baru pertama dibuka:
-    /// snapshot penutup dilepas seketika, tanpa fade.
-    private func handlePageReady(tab: SemogaTab) {
-        if pendingTabSnapshotTab == tab {
-            removePendingTabSnapshot()
-        }
-    }
-
-    private func refreshIfStale(_ slot: Slot) {
-        guard slot.hasLoaded, let last = slot.lastLoadedAt,
-              Date().timeIntervalSince(last) > slot.tab.staleAfter else {
-            return
-        }
-        // Jangan reload halaman yang sedang dipakai: modal terbuka,
-        // form terisi/fokus, atau sesi scanner aktif.
-        slot.webView.evaluateJavaScript(
-            "window.__semogaTabBusy ? window.__semogaTabBusy() : false"
-        ) { [weak self, weak slot] result, _ in
-            guard let self = self, let slot = slot,
-                  self.activeTab == slot.tab else { return }
-            let busy = (result as? NSNumber)?.boolValue ?? false
-            if !busy {
-                slot.coordinator.refreshWithSnapshot()
-            }
-        }
-    }
-
-    // MARK: Pemanasan tab di latar belakang
-
-    private func handleDiscoveredURLs(_ urls: [SemogaTab: URL]) {
-        var changed = false
-        for (tab, url) in urls where discoveredURLs[tab] != url {
-            discoveredURLs[tab] = url
-            changed = true
-        }
-        if changed {
-            scheduleWarming()
-        }
-    }
-
-    /// Panaskan tab yang belum termuat satu per satu: mulai 3 detik
-    /// setelah menu bawah terdeteksi, satu tab per 2 detik. Berhenti
-    /// sebentar (jadwal ulang) bila pengguna baru saja berinteraksi,
-    /// scanner sedang tampil, aplikasi tidak aktif, atau tab aktif
-    /// masih di halaman login. Hanya GET halaman tab.
-    private func scheduleWarming() {
-        guard serverURL != nil else { return }
-        if warmingStarted {
-            // URL tab baru terdeteksi belakangan: lanjutkan pemanasan.
-            scheduleWarmStep(after: 2)
-            return
-        }
-        warmingStarted = true
-        scheduleWarmStep(after: 3)
-    }
-
-    private func scheduleWarmStep(after delay: TimeInterval) {
-        warmWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.warmNextTab()
-        }
-        warmWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-    }
-
-    private func warmNextTab() {
-        guard serverURL != nil else { return }
-        let pending = SemogaTab.allCases.filter {
-            slots[$0] == nil && (discoveredURLs[$0] ?? defaultURL(for: $0)) != nil
-        }
-        guard let next = pending.first else { return }
-        let scannerActive = slots.values.contains { $0.coordinator.scannerPresented }
-        let recentlyUsed = Date().timeIntervalSince(lastUserActionAt) < 2
-        let onLogin = slots[activeTab]?.headerState.layout == .login
-        if scannerActive || recentlyUsed || onLogin ||
-            UIApplication.shared.applicationState != .active {
-            scheduleWarmStep(after: 2)
-            return
-        }
-        if let url = discoveredURLs[next] ?? defaultURL(for: next) {
-            let slot = makeSlot(tab: next, rootURL: url)
-            load(slot, url: url)
-        }
-        scheduleWarmStep(after: 2)
-    }
-
-    /// URL bawaan yang diketahui pasti; tab lain menunggu deteksi
-    /// menu bawah dari bridge JS (jalurnya tidak ditebak).
-    private func defaultURL(for tab: SemogaTab) -> URL? {
-        guard let serverURL = serverURL else { return nil }
-        switch tab {
-        case .home:
-            return serverURL
-        case .scan:
-            return serverURL.appendingPathComponent("scanout")
-        case .absen, .dropship, .resi:
-            return nil
-        }
-    }
-
-    // MARK: Pembuatan webview
-
-    private func makeSlot(tab: SemogaTab, rootURL: URL) -> Slot {
-        let coordinator = Coordinator(
-            onLoadFailure: { [weak self] error in
-                self?.handleLoadFailure(tab: tab, error: error)
-            },
-            onLoadSuccess: { [weak self] in
-                self?.handleLoadSuccess(tab: tab)
-            },
-            onThemeColor: { [weak self] color in
-                self?.handleThemeColor(tab: tab, color: color)
-            },
-            onHeaderState: { [weak self] state in
-                self?.handleHeaderState(tab: tab, state: state)
-            },
-            onTabTap: { [weak self] tappedTab, href in
-                DispatchQueue.main.async {
-                    self?.switchTab(tappedTab, href: href)
-                }
-            },
-            onTabLinks: { [weak self] urls in
-                DispatchQueue.main.async {
-                    self?.handleDiscoveredURLs(urls)
-                }
-            },
-            isActive: { [weak self] in
-                self?.activeTab == tab
-            },
-            onPageReady: { [weak self] in
-                self?.handlePageReady(tab: tab)
-            })
-        let webView = Self.makeWebView(coordinator: coordinator,
-                                       themeColor: fallbackThemeColor)
-        coordinator.webView = webView
-        let slot = Slot(tab: tab, coordinator: coordinator,
-                        webView: webView, rootURL: rootURL)
-        slots[tab] = slot
-        if let container = container {
-            webView.frame = container.bounds
-            webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            webView.isHidden = tab != activeTab
-            container.addSubview(webView)
-        }
-        return slot
-    }
-
-    private func load(_ slot: Slot, url: URL) {
-        // Cache persisten bawaan WKWebView (websiteDataStore default)
-        // dipakai apa adanya dan tidak pernah dibersihkan; policy
-        // protokol menghormati header cache server untuk aset statis.
-        // WKWebView tidak menyediakan pengaturan cache per subresource
-        // (returnCacheDataElseLoad hanya untuk request utama), jadi
-        // tidak ada cache paksa yang diklaim di sini.
-        var request = URLRequest(url: url)
-        request.cachePolicy = .useProtocolCachePolicy
-        slot.webView.load(request)
-    }
-
-    private static func makeWebView(coordinator: Coordinator,
-                                    themeColor: UIColor) -> WKWebView {
+    func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        // Cookie, sesi login, dan cache persisten antar buka-tutup
-        // aplikasi, dibagi semua webview tab.
+        // Cookie & sesi login persisten antar buka-tutup aplikasi.
         config.websiteDataStore = WKWebsiteDataStore.default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         // Izinkan video inline (kalau webapp memakainya) tanpa memaksa fullscreen.
@@ -457,60 +68,52 @@ final class TabWebViewManager: ObservableObject {
         config.applicationNameForUserAgent =
             "Version/\(UIDevice.current.systemVersion) Mobile/15E148 Safari/604.1"
 
+        // Bridge geolocation native + penjaga meta viewport.
         let userContentController = WKUserContentController()
-        userContentController.add(coordinator, name: "geolocation")
-        userContentController.add(coordinator, name: "scanner")
-        userContentController.add(coordinator, name: "theme")
-        userContentController.add(coordinator, name: "header")
-        userContentController.add(coordinator, name: "tabs")
-        userContentController.add(coordinator, name: "pageReady")
+        userContentController.add(context.coordinator, name: "geolocation")
+        userContentController.add(context.coordinator, name: "scanner")
+        userContentController.add(context.coordinator, name: "theme")
+        userContentController.add(context.coordinator, name: "header")
         userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.geolocationBridgeScript,
+            source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.viewportGuardScript,
+            source: Self.viewportGuardScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge scanner native: getUserMedia video dialihkan ke scanner
         // AVFoundation native (lihat scannerBridgeScript).
         userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.scannerBridgeScript,
+            source: Self.scannerBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Bridge warna tema: strip status bar mengikuti tema webapp.
+        // Bridge mode tema: hanya terang/gelap; warna dari palette tetap native (v1.1.4).
         userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.themeBridgeScript,
+            source: Self.themeBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge header native: deteksi layout halaman, sembunyikan
         // header web di layout utama, laporkan avatar/titik lonceng.
         userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.headerBridgeScript,
+            source: Self.headerBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Bridge tab menu bawah: cegat ketukan tab, deteksi URL tab
-        // untuk pemanasan, dan penanda halaman sibuk untuk penyegaran.
+        // Indikator menu bawah mengikuti halaman aktif (v1.1.4).
         userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.tabBridgeScript,
+            source: Self.bottomNavIndicatorScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Bridge modal gelap: modal web mengikuti tema gelap webapp.
+        // Prefetch ringan halaman menu bawah saat idle (v1.1.3).
         userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.darkModalBridgeScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true))
-        // Bridge siap-tampil: memberi tahu native setelah paint
-        // pertama halaman selesai, untuk melepas snapshot transisi.
-        userContentController.addUserScript(WKUserScript(
-            source: WebViewScripts.pageReadyBridgeScript,
-            injectionTime: .atDocumentStart,
+            source: Self.prefetchScript,
+            injectionTime: .atDocumentEnd,
             forMainFrameOnly: true))
         config.userContentController = userContentController
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = coordinator
-        webView.uiDelegate = coordinator
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         // Geser dari tepi kiri untuk kembali, seperti Safari.
         webView.allowsBackForwardNavigationGestures = true
 
@@ -528,134 +131,36 @@ final class TabWebViewManager: ObservableObject {
         applyThemeColor(themeColor, to: webView)
 
         // Pull-to-refresh sengaja TIDAK diaktifkan: mengganggu POS.
+        context.coordinator.webView = webView
+        controller.webView = webView
+        webView.load(URLRequest(url: url))
         return webView
     }
 
-    private static func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        applyThemeColor(themeColor, to: uiView)
+        // Muat ulang hanya bila alamat server berubah (dari layar pengaturan).
+        if context.coordinator.loadedURL != url {
+            context.coordinator.loadedURL = url
+            uiView.load(URLRequest(url: url))
+        }
+    }
+
+    private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
         webView.isOpaque = true
         webView.backgroundColor = color
         webView.underPageBackgroundColor = color
         webView.scrollView.backgroundColor = color
     }
 
-    private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
-        Self.applyThemeColor(color, to: webView)
-    }
-
-    // MARK: Laporan dari coordinator per tab
-
-    private func handleLoadSuccess(tab: SemogaTab) {
-        guard let slot = slots[tab] else { return }
-        slot.hasLoaded = true
-        slot.lastLoadedAt = Date()
-        slot.loadError = nil
-        if pendingTabSnapshotTab == tab {
-            removePendingTabSnapshot()
-        }
-        if tab == activeTab {
-            publishActiveState()
-        }
-    }
-
-    private func handleLoadFailure(tab: SemogaTab, error: Error) {
-        guard let slot = slots[tab] else { return }
-        if pendingTabSnapshotTab == tab {
-            removePendingTabSnapshot()
-        }
-        slot.loadError = error.localizedDescription
-        // Kegagalan tab latar (pemanasan) tidak menampilkan layar
-        // error; tab itu dimuat ulang saat diketuk.
-        if tab == activeTab {
-            publishActiveState()
-        }
-    }
-
-    private func handleThemeColor(tab: SemogaTab, color: UIColor) {
-        guard let slot = slots[tab] else { return }
-        slot.themeColor = color
-        lastKnownThemeColor = color
-        applyThemeColor(color, to: slot.webView)
-        if tab == activeTab {
-            themeColor = color
-        }
-    }
-
-    private func handleHeaderState(tab: SemogaTab, state: NativeHeaderState) {
-        guard let slot = slots[tab] else { return }
-        // Gabungkan, jangan timpa utuh (v1.2.1): petunjuk URL dan
-        // laporan awal bridge membawa keadaan kosong (avatar/nama/
-        // warna header nil) yang dulu membuat header native berkedip
-        // kehilangan avatar dan berubah warna di tengah navigasi.
-        // Bidang yang tidak dilaporkan dipertahankan dari keadaan
-        // sebelumnya; layout selalu mengikuti laporan terbaru.
-        var merged = slot.headerState
-        merged.layout = state.layout
-        if state.title != NativeHeaderState().title || merged.title.isEmpty {
-            merged.title = state.title
-        }
-        if let avatarURL = state.avatarURL { merged.avatarURL = avatarURL }
-        if let userName = state.userName { merged.userName = userName }
-        if let headerColor = state.headerColor { merged.headerColor = headerColor }
-        merged.bellHasIndicator = state.bellHasIndicator
-        slot.headerState = merged
-        if tab == activeTab {
-            headerState = merged
-        }
-    }
-
-    private func publishActiveState() {
-        guard let slot = slots[activeTab] else { return }
-        publishState(of: slot)
-    }
-
-    private func publishState(of slot: Slot) {
-        headerState = slot.headerState
-        // Jangan reset warna ke fallback saat tab tujuan belum
-        // melaporkan warnanya: pertahankan warna terakhir sampai
-        // halaman baru melaporkan warnanya sendiri (v1.2.1).
-        if let color = slot.themeColor {
-            themeColor = color
-            lastKnownThemeColor = color
-        } else if themeColor == nil {
-            themeColor = lastKnownThemeColor
-        }
-        loadError = slot.loadError
-    }
-}
-
-/// Container SwiftUI untuk webview tab yang dipertahankan hidup.
-/// Semua webview tab berada di hierarki yang sama; yang tidak aktif
-/// disembunyikan (isHidden) supaya halaman dan keadaan JS-nya utuh
-/// dan pindah tab seketika.
-struct TabWebViewContainer: UIViewRepresentable {
-    let manager: TabWebViewManager
-    let serverURL: URL
-    var themeColor: UIColor
-
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        container.backgroundColor = themeColor
-        manager.startIfNeeded(serverURL: serverURL, themeColor: themeColor)
-        manager.attach(to: container, themeColor: themeColor)
-        return container
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        uiView.backgroundColor = themeColor
-        manager.startIfNeeded(serverURL: serverURL, themeColor: themeColor)
-        manager.attach(to: uiView, themeColor: themeColor)
-    }
-}
-
-/// Skrip yang disuntikkan ke setiap webview tab.
-enum WebViewScripts {
+    // MARK: - Skrip yang disuntikkan
 
     /// Menggantikan navigator.geolocation dengan bridge ke CLLocationManager
     /// native lewat WKScriptMessageHandler "geolocation". Callback disimpan
     /// per id; native memanggil __semogaGeoResolve/__semogaGeoReject.
     /// Bila webapp tidak memakai geolocation, skrip ini tidak berpengaruh
     /// apa-apa selain mengganti objek navigator.geolocation.
-    static let geolocationBridgeScript = """
+    private static let geolocationBridgeScript = """
     (function () {
       if (window.__semogaGeoInstalled) { return; }
       window.__semogaGeoInstalled = true;
@@ -731,7 +236,7 @@ enum WebViewScripts {
     /// meta yang sebenarnya sudah dipasang webapp — di documentStart head
     /// masih kosong sehingga meta webapp belum terlihat. Tanpa viewport
     /// yang benar, layout memakai lebar default 980px dan teks kekecilan.
-    static let viewportGuardScript = """
+    private static let viewportGuardScript = """
     (function () {
       function fix() {
         var m = document.querySelector('meta[name="viewport"]');
@@ -769,7 +274,7 @@ enum WebViewScripts {
     /// di-reject NotAllowedError supaya modal web menampilkan keadaan
     /// manualnya (tetap bisa ketik manual / Tutup).
     /// getUserMedia tanpa video diteruskan ke implementasi asli.
-    static let scannerBridgeScript = """
+    private static let scannerBridgeScript = """
     (function () {
       if (window.__semogaScannerInstalled) { return; }
       window.__semogaScannerInstalled = true;
@@ -1239,16 +744,18 @@ enum WebViewScripts {
     })();
     """
 
-    /// Bridge warna tema: melaporkan warna tema halaman (meta theme-color,
-    /// atau latar body/header) ke native supaya strip status bar dan latar
-    /// webview menyatu dengan webapp, tidak ada garis pemisah hitam vs navy
-    /// di mode gelap. Berjalan saat halaman termuat dan setiap tema
-    /// terang/gelap berubah (class/style di html/body, meta berubah).
-    static let themeBridgeScript = """
+    /// Bridge mode tema (v1.1.4): hanya melaporkan mode terang/gelap
+    /// halaman, BUKAN warna persisnya. Warna header/strip/latar diambil
+    /// native dari palette tetap (putih / slate #1E293B / navy
+    /// #0F1D3A), jadi stabil dan tidak berubah di tengah navigasi.
+    /// Mode dibaca dari penanda eksplisit webapp (class/data-theme
+    /// gelap/terang di html/body), lalu luminansi latar body, lalu
+    /// meta theme-color, terakhir prefers-color-scheme.
+    private static let themeBridgeScript = """
     (function () {
       if (window.__semogaThemeInstalled) { return; }
       window.__semogaThemeInstalled = true;
-      var lastSent = '';
+      var lastSent = null;
 
       function parseColor(text) {
         if (!text) { return null; }
@@ -1273,67 +780,76 @@ enum WebViewScripts {
         }
         return null;
       }
-      function metaThemeColor() {
-        var metas = document.querySelectorAll('meta[name="theme-color"]');
-        var fallback = null;
-        for (var i = 0; i < metas.length; i++) {
-          var color = parseColor(metas[i].getAttribute('content'));
-          if (!color) { continue; }
-          var media = metas[i].getAttribute('media');
-          if (!media) { fallback = fallback || color; continue; }
-          try {
-            if (window.matchMedia(media).matches) { return color; }
-          } catch (e) {}
+      function isDarkColor(c) {
+        return !!c && (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) < 128;
+      }
+      function explicitMode() {
+        var els = [document.documentElement, document.body];
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          if (!el) { continue; }
+          var theme = (el.getAttribute && (el.getAttribute('data-theme') ||
+            el.getAttribute('data-bs-theme') || '')) || '';
+          theme = theme.toLowerCase();
+          if (theme === 'dark') { return true; }
+          if (theme === 'light') { return false; }
+          var cls = ' ' + (el.className && el.className.baseVal !== undefined
+            ? el.className.baseVal : (el.className || '')) + ' ';
+          if (/\\s(dark|dark-mode|theme-dark)\\s/.test(cls)) { return true; }
+          if (/\\s(light|light-mode|theme-light)\\s/.test(cls)) { return false; }
         }
-        return fallback;
+        return null;
       }
       function backgroundOf(el) {
         if (!el || !window.getComputedStyle) { return null; }
         return parseColor(getComputedStyle(el).backgroundColor);
       }
-      function pickColor() {
-        // Warna latar halaman SEBENARNYA didahulukan (v1.2.1).
-        // Dulu meta theme-color menang: webapp memasangnya statis
-        // putih, jadi strip status bar putih terus di halaman mode
-        // gelap navy (scanout). Meta hanya cadangan terakhir bila
-        // latar body/html transparan. Di halaman layout utama strip
-        // memakai warna header native, jadi latar body yang agak
-        // berbeda dari header tidak menggeser strip di sana.
-        return backgroundOf(document.body) ||
-          backgroundOf(document.documentElement) ||
-          backgroundOf(document.querySelector('header, nav, .navbar, .app-header')) ||
-          metaThemeColor();
+      function metaIsDark() {
+        var metas = document.querySelectorAll('meta[name="theme-color"]');
+        for (var i = 0; i < metas.length; i++) {
+          var media = metas[i].getAttribute('media');
+          if (media) {
+            try {
+              if (!window.matchMedia(media).matches) { continue; }
+            } catch (e) {}
+          }
+          var color = parseColor(metas[i].getAttribute('content'));
+          if (color) { return isDarkColor(color); }
+        }
+        return null;
+      }
+      function detectDark() {
+        var mode = explicitMode();
+        if (mode !== null) { return mode; }
+        var body = backgroundOf(document.body) ||
+          backgroundOf(document.documentElement);
+        if (body) { return isDarkColor(body); }
+        var meta = metaIsDark();
+        if (meta !== null) { return meta; }
+        try {
+          return window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } catch (e) { return false; }
       }
       var sendTimer = null;
       function send() {
-        // Gabungkan ledakan mutasi jadi satu pembacaan warna (v1.1.3).
         if (sendTimer) { return; }
         sendTimer = setTimeout(function () {
           sendTimer = null;
-          sendNow();
+          var dark = detectDark();
+          if (dark === lastSent) { return; }
+          lastSent = dark;
+          try {
+            window.webkit.messageHandlers.theme.postMessage({ dark: dark });
+          } catch (e) {}
         }, 120);
-      }
-      function sendNow() {
-        var color = pickColor();
-        if (!color) { return; }
-        var key = color.r + ',' + color.g + ',' + color.b;
-        if (key === lastSent) { return; }
-        lastSent = key;
-        try {
-          window.webkit.messageHandlers.theme.postMessage(color);
-        } catch (e) {}
       }
       function start() {
         send();
         try {
           var observer = new MutationObserver(send);
-          var opts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'content'] };
+          var opts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-bs-theme'] };
           observer.observe(document.documentElement, opts);
           if (document.body) { observer.observe(document.body, opts); }
-          if (document.head) {
-            // Tanpa subtree (v1.1.3): meta theme-color anak langsung head.
-            observer.observe(document.head, { childList: true, attributes: true, attributeFilter: ['content'] });
-          }
         } catch (e) {}
         try {
           var mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -1345,282 +861,7 @@ enum WebViewScripts {
       } else {
         start();
       }
-      window.addEventListener('load', function () {
-        send();
-        // Kelas tema gelap kadang dipasang skrip webapp sesudah
-        // load; baca ulang sekali lagi supaya strip tidak tertinggal
-        // putih. Dedupe lastSent membuat ini murah bila sama.
-        setTimeout(send, 600);
-      });
-    })();
-    """
-
-    /// Bridge modal gelap (v1.2.1). Modal webapp (termasuk modal
-    /// custom seperti "Antrean Upload Video") tampil kartu putih
-    /// terang dengan latar blur pudar walau halaman mode gelap navy
-    /// — terlihat seperti bukan aplikasi native. Skrip ini hanya
-    /// mengubah WARNA modal mengikuti tema gelap webapp (latar
-    /// navy/slate sekeluarga dashboard, teks terang, tombol sekunder
-    /// dan input gelap, backdrop gelap tanpa blur); tata letak dan
-    /// isi modal tidak disentuh, mode terang dibiarkan persis
-    /// aslinya.
-    ///
-    /// Selector: .modal-content / [role=dialog] / [aria-modal] /
-    /// .swal2-popup untuk modal baku, ditambah penandaan JS untuk
-    /// modal custom: elemen fixed anak langsung body yang memuat
-    /// kartu berlatar terang berisi judul/tombol ditandai
-    /// semoga-dark-card, wadah overlay-nya semoga-dark-backdrop.
-    /// Risiko: elemen fixed terang lain yang mirip modal (mis.
-    /// panel melayang) ikut digelapkan selama mode gelap — hanya
-    /// warnanya, dan hanya bila berlatar terang mencolok. Modal
-    /// scanner dikecualikan eksplisit (berisi video/teks scanner
-    /// atau sudah ditandai semoga-scanner-hidden) dan CSS di sini
-    /// tidak mengatur visibility/opacity/display, jadi aturan
-    /// penyembunyi scanner tetap menang.
-    static let darkModalBridgeScript = """
-    (function () {
-      if (window.__semogaDarkModalsInstalled) { return; }
-      window.__semogaDarkModalsInstalled = true;
-
-      var css = [
-        'html.semoga-dark-modals .modal-content, ' +
-        'html.semoga-dark-modals [role="dialog"], ' +
-        'html.semoga-dark-modals [aria-modal="true"], ' +
-        'html.semoga-dark-modals .swal2-popup, ' +
-        'html.semoga-dark-modals .semoga-dark-card ' +
-        '{ background-color: #0f1d3a !important; color: #e2e8f0 !important; ' +
-        'border-color: rgba(255,255,255,0.08) !important; }',
-        'html.semoga-dark-modals .modal-header, ' +
-        'html.semoga-dark-modals .modal-footer ' +
-        '{ background-color: transparent !important; ' +
-        'border-color: rgba(255,255,255,0.08) !important; }',
-        'html.semoga-dark-modals .modal-content h1, ' +
-        'html.semoga-dark-modals .modal-content h2, ' +
-        'html.semoga-dark-modals .modal-content h3, ' +
-        'html.semoga-dark-modals .modal-content h4, ' +
-        'html.semoga-dark-modals .modal-content h5, ' +
-        'html.semoga-dark-modals .modal-content h6, ' +
-        'html.semoga-dark-modals .modal-content p, ' +
-        'html.semoga-dark-modals .modal-content label, ' +
-        'html.semoga-dark-modals .modal-content td, ' +
-        'html.semoga-dark-modals .modal-content th, ' +
-        'html.semoga-dark-modals .modal-content li, ' +
-        'html.semoga-dark-modals [role="dialog"] h1, ' +
-        'html.semoga-dark-modals [role="dialog"] h2, ' +
-        'html.semoga-dark-modals [role="dialog"] h3, ' +
-        'html.semoga-dark-modals [role="dialog"] p, ' +
-        'html.semoga-dark-modals [role="dialog"] label, ' +
-        'html.semoga-dark-modals .semoga-dark-card h1, ' +
-        'html.semoga-dark-modals .semoga-dark-card h2, ' +
-        'html.semoga-dark-modals .semoga-dark-card h3, ' +
-        'html.semoga-dark-modals .semoga-dark-card h4, ' +
-        'html.semoga-dark-modals .semoga-dark-card p, ' +
-        'html.semoga-dark-modals .semoga-dark-card label, ' +
-        'html.semoga-dark-modals .semoga-dark-card td, ' +
-        'html.semoga-dark-modals .semoga-dark-card th, ' +
-        'html.semoga-dark-modals .semoga-dark-card li ' +
-        '{ color: #e2e8f0 !important; }',
-        'html.semoga-dark-modals .modal-content .text-muted, ' +
-        'html.semoga-dark-modals .semoga-dark-card .text-muted ' +
-        '{ color: #94a3b8 !important; }',
-        'html.semoga-dark-modals .modal-content .btn-secondary, ' +
-        'html.semoga-dark-modals .modal-content .btn-light, ' +
-        'html.semoga-dark-modals .modal-content .btn-default, ' +
-        'html.semoga-dark-modals .semoga-dark-card .btn-secondary, ' +
-        'html.semoga-dark-modals .semoga-dark-card .btn-light, ' +
-        'html.semoga-dark-modals .semoga-dark-card .btn-default ' +
-        '{ background-color: #1e293b !important; color: #e2e8f0 !important; ' +
-        'border-color: rgba(255,255,255,0.12) !important; }',
-        'html.semoga-dark-modals .modal-content input, ' +
-        'html.semoga-dark-modals .modal-content textarea, ' +
-        'html.semoga-dark-modals .modal-content select, ' +
-        'html.semoga-dark-modals .semoga-dark-card input, ' +
-        'html.semoga-dark-modals .semoga-dark-card textarea, ' +
-        'html.semoga-dark-modals .semoga-dark-card select ' +
-        '{ background-color: #08152f !important; color: #e2e8f0 !important; ' +
-        'border-color: rgba(255,255,255,0.14) !important; }',
-        'html.semoga-dark-modals .modal-backdrop, ' +
-        'html.semoga-dark-modals .semoga-dark-backdrop ' +
-        '{ background-color: rgba(2,6,23,0.72) !important; ' +
-        'backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
-        'html.semoga-dark-modals .modal, ' +
-        'html.semoga-dark-modals [role="dialog"] ' +
-        '{ backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }'
-      ].join('\\n');
-
-      function installStyle() {
-        if (document.getElementById('semoga-dark-modal-style')) { return; }
-        var style = document.createElement('style');
-        style.id = 'semoga-dark-modal-style';
-        style.textContent = css;
-        (document.head || document.documentElement).appendChild(style);
-      }
-      installStyle();
-
-      function parseRGB(text) {
-        var m = String(text || '').match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([0-9.]+)\\s*)?\\)/);
-        if (!m) { return null; }
-        var alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
-        if (alpha < 0.5) { return null; }
-        return { r: +m[1], g: +m[2], b: +m[3] };
-      }
-      function luminance(c) {
-        return c ? (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255 : null;
-      }
-      function bodyLuminance() {
-        if (!document.body || !window.getComputedStyle) { return null; }
-        return luminance(parseRGB(getComputedStyle(document.body).backgroundColor));
-      }
-      function explicitTheme() {
-        var nodes = [document.documentElement, document.body];
-        for (var i = 0; i < nodes.length; i++) {
-          var el = nodes[i];
-          if (!el) { continue; }
-          var attr = (el.getAttribute('data-theme') ||
-                      el.getAttribute('data-bs-theme') || '').toLowerCase();
-          if (attr === 'dark') { return 'dark'; }
-          if (attr === 'light') { return 'light'; }
-          var cls = ' ' + String(el.className || '').toLowerCase() + ' ';
-          if (cls.indexOf(' dark ') !== -1 ||
-              cls.indexOf(' dark-mode ') !== -1 ||
-              cls.indexOf(' theme-dark ') !== -1) { return 'dark'; }
-          if (cls.indexOf(' light ') !== -1 ||
-              cls.indexOf(' light-mode ') !== -1 ||
-              cls.indexOf(' theme-light ') !== -1) { return 'light'; }
-        }
-        return null;
-      }
-      function isDark() {
-        var lum = bodyLuminance();
-        // Latar body yang jelas gelap adalah bukti terkuat, apa pun
-        // class/meta-nya (kasus scanout navy).
-        if (lum !== null && lum < 0.3) { return true; }
-        var explicit = explicitTheme();
-        if (explicit === 'dark') { return true; }
-        if (explicit === 'light') { return false; }
-        if (lum !== null && lum > 0.7) { return false; }
-        try {
-          return !!(window.matchMedia &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches &&
-            (lum === null || lum < 0.5));
-        } catch (e) { return false; }
-      }
-
-      var SCANNER_TEXTS = ['Scanner Scan Out', 'Scanner Barcode',
-        'Aktifkan Kamera', 'Izinkan & Mulai Scanner'];
-      function isScannerEl(el) {
-        if (!el) { return false; }
-        if (el.classList && el.classList.contains('semoga-scanner-hidden')) {
-          return true;
-        }
-        if (el.querySelector && el.querySelector('video')) { return true; }
-        var text = el.textContent || '';
-        for (var i = 0; i < SCANNER_TEXTS.length; i++) {
-          if (text.indexOf(SCANNER_TEXTS[i]) !== -1) { return true; }
-        }
-        return false;
-      }
-
-      // Tandai kartu modal custom: wadah fixed anak langsung body
-      // (overlay) yang memuat kartu berlatar terang berisi judul
-      // atau tombol. Hanya dipanggil selama mode gelap.
-      function tagCustomModals() {
-        if (!document.body || !window.getComputedStyle) { return; }
-        var vw = window.innerWidth || 0;
-        var children = document.body.children;
-        for (var i = 0; i < children.length; i++) {
-          var overlay = children[i];
-          if (!overlay || overlay.tagName === 'SCRIPT' ||
-              overlay.tagName === 'STYLE') { continue; }
-          var style;
-          try { style = getComputedStyle(overlay); } catch (e) { continue; }
-          if (style.position !== 'fixed') { continue; }
-          var z = parseInt(style.zIndex, 10);
-          if (!isNaN(z) && z < 50) { continue; }
-          if (style.display === 'none' || style.visibility === 'hidden') {
-            continue;
-          }
-          if (isScannerEl(overlay)) { continue; }
-          // Navigasi bawah/header/drawer bukan modal.
-          var clsId = (String(overlay.className || '') + ' ' +
-                       (overlay.id || '')).toLowerCase();
-          if (clsId.indexOf('bottom-nav') !== -1 ||
-              clsId.indexOf('main-header') !== -1 ||
-              clsId.indexOf('main-sidebar') !== -1 ||
-              clsId.indexOf('drawer') !== -1) { continue; }
-          var cards = overlay.querySelectorAll('div, section, article');
-          var taggedAny = false;
-          for (var j = 0; j < cards.length; j++) {
-            var card = cards[j];
-            var cs;
-            try { cs = getComputedStyle(card); } catch (e) { continue; }
-            var lum = luminance(parseRGB(cs.backgroundColor));
-            if (lum === null || lum < 0.85) { continue; }
-            var rect = card.getBoundingClientRect
-              ? card.getBoundingClientRect() : null;
-            var width = rect ? rect.width : 0;
-            var height = rect ? rect.height : 0;
-            if (width < 200 || height < 80) { continue; }
-            if (vw > 0 && width > vw - 8 && height > (window.innerHeight || 0) - 8) {
-              continue;
-            }
-            if (!card.querySelector('h1, h2, h3, h4, h5, h6, button')) {
-              continue;
-            }
-            if (isScannerEl(card)) { continue; }
-            card.classList.add('semoga-dark-card');
-            taggedAny = true;
-          }
-          if (taggedAny) {
-            overlay.classList.add('semoga-dark-backdrop');
-          }
-        }
-      }
-
-      var scanTimer = null;
-      function scheduleScan() {
-        // Debounce: halaman berat (POS/tabel) bermutasi terus;
-        // pemindaian modal tidak boleh jalan per mutasi.
-        if (scanTimer) { return; }
-        scanTimer = setTimeout(function () {
-          scanTimer = null;
-          apply();
-        }, 200);
-      }
-      function apply() {
-        installStyle();
-        var dark = isDark();
-        document.documentElement.classList.toggle('semoga-dark-modals', dark);
-        if (dark) { tagCustomModals(); }
-        return dark;
-      }
-      // Diekspos untuk tes dan pemanggilan manual bila perlu.
-      window.__semogaDarkModals = { apply: apply, isDark: isDark,
-                                    tagCustomModals: tagCustomModals };
-
-      function start() {
-        apply();
-        try {
-          var observer = new MutationObserver(scheduleScan);
-          observer.observe(document.documentElement,
-            { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-bs-theme'] });
-          if (document.body) {
-            observer.observe(document.body,
-              { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-bs-theme'],
-                childList: true, subtree: true });
-          }
-        } catch (e) {}
-        try {
-          var mq = window.matchMedia('(prefers-color-scheme: dark)');
-          if (mq.addEventListener) { mq.addEventListener('change', apply); }
-        } catch (e) {}
-      }
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', start);
-      } else {
-        start();
-      }
-      window.addEventListener('load', apply);
+      window.addEventListener('load', send);
     })();
     """
 
@@ -1631,7 +872,7 @@ enum WebViewScripts {
     /// dibiarkan apa adanya. Ketukan header native diteruskan lewat
     /// window.__semogaHeaderTap ke elemen web yang sama, jadi dropdown
     /// notifikasi/profil tetap bekerja.
-    static let headerBridgeScript = """
+    private static let headerBridgeScript = """
     (function () {
       if (window.__semogaHeaderInstalled) { return; }
       window.__semogaHeaderInstalled = true;
@@ -1738,25 +979,6 @@ enum WebViewScripts {
         }
         return null;
       }
-      function parseColor(text) {
-        if (!text) { return null; }
-        var m = String(text).match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([0-9.]+)\\s*)?\\)/);
-        if (!m) { return null; }
-        var alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
-        if (alpha < 0.5) { return null; }
-        return { r: +m[1], g: +m[2], b: +m[3] };
-      }
-      function headerColorOf(el) {
-        var node = el;
-        while (node && node !== document.body) {
-          if (window.getComputedStyle) {
-            var color = parseColor(getComputedStyle(node).backgroundColor);
-            if (color) { return color; }
-          }
-          node = node.parentElement;
-        }
-        return null;
-      }
       function bellHasIndicator(bell) {
         if (!bell) { return false; }
         var scope = bell.parentElement || bell;
@@ -1857,8 +1079,7 @@ enum WebViewScripts {
           title: title,
           avatarURL: avatarImg ? (avatarImg.currentSrc || avatarImg.src || '') : '',
           userName: header ? userNameOf(header, avatarImg) : '',
-          bellDot: bellHasIndicator(bell),
-          headerColor: header ? headerColorOf(header) : null
+          bellDot: bellHasIndicator(bell)
         });
         return layout;
       }
@@ -1928,255 +1149,280 @@ enum WebViewScripts {
     })();
     """
 
-    /// Bridge siap-tampil (v1.2.1). Mengirim sinyal "pageReady" ke
-    /// native setelah paint pertama halaman benar-benar selesai:
-    /// DOMContentLoaded, lalu dua requestAnimationFrame (frame
-    /// pertama ter-render), lalu font selesai dimuat (dibatasi
-    /// 300 ms supaya font lambat tidak menahan transisi), lalu satu
-    /// rAF lagi. Native menahan snapshot halaman lama tetap diam
-    /// dan opak sampai sinyal ini tiba, lalu menukarnya seketika
-    /// tanpa crossfade — crossfade dua halaman berbeda dan pelepasan
-    /// sebelum paint pertama adalah sumber kesan kedip-kedip.
-    /// Sinyal dikirim sekali per dokumen; native mengabaikannya
-    /// bila tidak ada transisi yang menunggu.
-    static let pageReadyBridgeScript = """
-    (function () {
-      if (window.__semogaPageReadyInstalled) { return; }
-      window.__semogaPageReadyInstalled = true;
-      var sent = false;
-      function post() {
-        if (sent) { return; }
-        sent = true;
-        try {
-          window.webkit.messageHandlers.pageReady.postMessage({ action: 'ready' });
-        } catch (e) {}
-      }
-      function afterPaint() {
-        requestAnimationFrame(function () {
-          requestAnimationFrame(function () {
-            var fonts = (document.fonts && document.fonts.ready)
-              ? document.fonts.ready : null;
-            if (!fonts || !fonts.then) { post(); return; }
-            var done = false;
-            function finish() {
-              if (done) { return; }
-              done = true;
-              requestAnimationFrame(post);
-            }
-            fonts.then(finish, finish);
-            setTimeout(finish, 300);
-          });
-        });
-      }
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', afterPaint);
-      } else {
-        afterPaint();
-      }
-    })();
-    """
 
-    /// Bridge tab menu bawah (v1.2.0). Menu bawah webapp (Home, Absen,
-    /// Scan, Dropship, Resi) dicegat di sini: ketukan tidak memuat
-    /// ulang halaman, melainkan dikirim ke native yang menukar
-    /// webview tab yang dipertahankan hidup, persis tab native.
-    /// Skrip ini juga melaporkan URL kelima tab (untuk pemanasan tab
-    /// di latar belakang) dan menyediakan __semogaTabBusy supaya
-    /// penyegaran latar belakang tidak menimpa halaman yang sedang
-    /// dipakai (modal terbuka, form terisi/fokus, sesi scanner).
-    /// Menggantikan rel=prefetch v1.1.3 yang dukungannya di WKWebView
-    /// diragukan; pemanasan webview sungguhan yang bekerja sekarang.
-    static let tabBridgeScript = """
+    /// Indikator menu bawah mengikuti halaman (v1.1.4). Keluhan fatchur:
+    /// pindah ke halaman bukan dashboard pun indikator menu bawah tidak
+    /// sesuai halaman aktif. Skrip ini mengoreksi tanda aktif navigasi
+    /// bawah berdasarkan location.pathname, memakai href tautan menu
+    /// yang sebenarnya dari DOM (bukan menebak URL, selain /scanout
+    /// yang sudah terverifikasi sebagai menu Scan). Hanya tautan di
+    /// dalam wadah navigasi bawah yang disentuh — drawer/sidebar dan
+    /// tautan konten tidak ikut ditandai, dan klik tidak diubah.
+    private static let bottomNavIndicatorScript = """
     (function () {
-      if (window.__semogaTabsInstalled) { return; }
-      window.__semogaTabsInstalled = true;
-      var TABS = { home: 'home', absen: 'absen', scan: 'scan',
-                   dropship: 'dropship', resi: 'resi' };
-      var BLOCKED = ['logout', 'keluar', 'delete', 'hapus',
-                     'sign-out', 'signout'];
-      var lastDiscovery = '';
+      if (window.__semogaBottomNavInstalled) { return; }
+      window.__semogaBottomNavInstalled = true;
+      var LABELS = ['home', 'absen', 'scan', 'dropship', 'resi'];
+      var ACTIVE_TOKENS = ['active', 'current', 'selected', 'is-active',
+        'nav-active', 'menu-active', 'tab-active'];
 
-      function labelOf(el) {
-        return ((el && el.textContent) || '')
-          .replace(/\\s+/g, ' ').trim().toLowerCase();
+      function textOf(el) {
+        return ((el && el.textContent) || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       }
-      function tabOfLabel(label) {
-        for (var key in TABS) {
-          if (label === key || label.indexOf(key + ' ') === 0) {
-            return TABS[key];
+      function labelOf(link) {
+        var label = textOf(link);
+        for (var i = 0; i < LABELS.length; i++) {
+          if (label === LABELS[i] || label.indexOf(LABELS[i] + ' ') === 0) {
+            return LABELS[i];
           }
         }
         return null;
       }
-      function isBlocked(href) {
-        var lower = href.toLowerCase();
-        for (var i = 0; i < BLOCKED.length; i++) {
-          if (lower.indexOf(BLOCKED[i]) !== -1) { return true; }
-        }
-        return false;
-      }
-      // Tautan dianggap menu bawah bila leluhurnya berciri navigasi
-      // bawah, atau posisinya menempel di dasar viewport. Syarat ini
-      // yang membedakan menu bawah dari tautan biasa berlabel sama
-      // (mis. tombol "Scan Resi" atau link "Home" di drawer), yang
-      // TIDAK boleh dicegat.
-      function isBottomNavLink(a) {
-        var node = a;
+      function isExcluded(el) {
+        var node = el;
         while (node && node !== document.body) {
-          var clsId = ((node.className && String(node.className)) + ' ' +
-                       (node.id || '')).toLowerCase();
-          if (clsId.indexOf('bottom-nav') !== -1 ||
-              clsId.indexOf('bottomnav') !== -1 ||
-              clsId.indexOf('nav-bottom') !== -1 ||
-              clsId.indexOf('mobile-nav') !== -1 ||
-              clsId.indexOf('tab-bar') !== -1 ||
-              clsId.indexOf('tabbar') !== -1) {
+          var cls = ' ' + ((node.className && node.className.baseVal !== undefined
+            ? node.className.baseVal : node.className) || '') + ' ';
+          if (node.tagName === 'ASIDE' ||
+              /\\s(main-sidebar|sidebar|drawer|offcanvas|off-canvas)\\s/.test(cls)) {
             return true;
           }
           node = node.parentElement;
         }
-        try {
-          var rect = a.getBoundingClientRect();
-          var vh = window.innerHeight || 0;
-          if (vh > 0 && rect.height > 0 &&
-              rect.bottom >= vh - 100 && rect.top > vh * 0.72) {
-            return true;
-          }
-        } catch (e) {}
         return false;
       }
-      function tabLinkInfo(a) {
-        if (!a || !a.href) { return null; }
-        if (a.href.indexOf(window.location.origin) !== 0) { return null; }
-        if (isBlocked(a.href)) { return null; }
-        var tab = tabOfLabel(labelOf(a));
-        if (!tab) { return null; }
-        if (!isBottomNavLink(a)) { return null; }
-        return { tab: tab, href: a.href };
-      }
-      function post(msg) {
-        try { window.webkit.messageHandlers.tabs.postMessage(msg); }
-        catch (e) {}
-      }
-
-      document.addEventListener('click', function (event) {
-        var a = event.target && event.target.closest
-          ? event.target.closest('a[href]') : null;
-        var info = tabLinkInfo(a);
-        if (!info) { return; }
-        event.preventDefault();
-        event.stopPropagation();
-        post({ action: 'tap', tab: info.tab, href: info.href });
-      }, true);
-
-      // Laporkan URL kelima tab untuk pemanasan di latar belakang.
-      // Hanya tautan menu bawah yang dihitung; didedupe per halaman.
-      function discover() {
-        var links = {};
-        var anchors = document.querySelectorAll('a[href]');
-        for (var i = 0; i < anchors.length; i++) {
-          var info = tabLinkInfo(anchors[i]);
-          if (info && !links[info.tab]) {
-            links[info.tab] = info.href;
+      function findBottomNav() {
+        var links = document.querySelectorAll('a[href]');
+        var byContainer = [];
+        var i, j;
+        for (i = 0; i < links.length; i++) {
+          if (!labelOf(links[i]) || isExcluded(links[i])) { continue; }
+          var node = links[i].parentElement;
+          var container = null;
+          while (node && node !== document.body) {
+            var cls = ' ' + ((node.className && node.className.baseVal !== undefined
+              ? node.className.baseVal : node.className) || '') + ' ';
+            if (node.tagName === 'NAV' || node.tagName === 'FOOTER' ||
+                /bottom|tab-?bar|mobile-?nav|nav-?mobile/.test(cls)) {
+              container = node;
+              break;
+            }
+            node = node.parentElement;
+          }
+          if (!container) { continue; }
+          var found = null;
+          for (j = 0; j < byContainer.length; j++) {
+            if (byContainer[j].container === container) { found = byContainer[j]; break; }
+          }
+          if (!found) {
+            found = { container: container, links: [] };
+            byContainer.push(found);
+          }
+          found.links.push(links[i]);
+        }
+        var best = null;
+        for (i = 0; i < byContainer.length; i++) {
+          if (byContainer[i].links.length >= 3 &&
+              (!best || byContainer[i].links.length > best.links.length)) {
+            best = byContainer[i];
           }
         }
-        var key = JSON.stringify(links);
-        if (key === lastDiscovery || key === '{}') { return; }
-        lastDiscovery = key;
-        post({ action: 'discover', links: links });
+        return best;
+      }
+      function normalizePath(path) {
+        path = String(path || '/').toLowerCase();
+        if (path.length > 1 && path.charAt(path.length - 1) === '/') {
+          path = path.substring(0, path.length - 1);
+        }
+        return path;
+      }
+      function linkPath(link) {
+        try {
+          return normalizePath(new URL(link.href, window.location.href).pathname);
+        } catch (e) { return ''; }
+      }
+      function matchScore(link, current) {
+        var path = linkPath(link);
+        var label = labelOf(link);
+        if (!path) { return -1; }
+        if (path === current) { return 1000 + path.length; }
+        if (label === 'home' &&
+            (current === '/dashboard' || current === '/home' || current === '/') &&
+            (path === '/dashboard' || path === '/home' || path === '/')) {
+          return 900;
+        }
+        if (label === 'scan' && current.indexOf('/scanout') === 0 &&
+            path.indexOf('/scanout') === 0) {
+          return 900;
+        }
+        if (path.length > 1 && current.indexOf(path + '/') === 0) {
+          return 500 + path.length;
+        }
+        return -1;
+      }
+      function holderOf(link) {
+        var li = link.closest ? link.closest('li') : null;
+        return li || link;
+      }
+      function installStyle() {
+        if (document.getElementById('semoga-bottom-nav-style')) { return; }
+        var style = document.createElement('style');
+        style.id = 'semoga-bottom-nav-style';
+        style.textContent = '.semoga-nav-active, .semoga-nav-active * ' +
+          '{ color: #2f7bff !important; font-weight: 700 !important; }';
+        (document.head || document.documentElement).appendChild(style);
+      }
+      function apply() {
+        var nav = findBottomNav();
+        if (!nav) { return; }
+        installStyle();
+        var current = normalizePath(window.location.pathname);
+        var best = null, bestScore = -1, i, j;
+        for (i = 0; i < nav.links.length; i++) {
+          var score = matchScore(nav.links[i], current);
+          if (score > bestScore) { bestScore = score; best = nav.links[i]; }
+        }
+        // Kelas aktif yang dipakai webapp sendiri, bila ada, dipakai
+        // ulang supaya tampilannya persis sama; bila tidak ada, kelas
+        // semoga-nav-active + gaya aksen di atas yang bekerja.
+        var tokens = [];
+        for (i = 0; i < nav.links.length; i++) {
+          var holders = [nav.links[i], holderOf(nav.links[i])];
+          for (j = 0; j < holders.length; j++) {
+            for (var k = 0; k < ACTIVE_TOKENS.length; k++) {
+              if (holders[j].classList &&
+                  holders[j].classList.contains(ACTIVE_TOKENS[k]) &&
+                  tokens.indexOf(ACTIVE_TOKENS[k]) === -1) {
+                tokens.push(ACTIVE_TOKENS[k]);
+              }
+            }
+          }
+        }
+        if (!tokens.length) { tokens = ['semoga-nav-active']; }
+        for (i = 0; i < nav.links.length; i++) {
+          var link = nav.links[i];
+          var holder = holderOf(link);
+          var isBest = link === best && bestScore >= 0;
+          for (j = 0; j < ACTIVE_TOKENS.length; j++) {
+            link.classList.remove(ACTIVE_TOKENS[j]);
+            if (holder !== link) { holder.classList.remove(ACTIVE_TOKENS[j]); }
+          }
+          link.classList.remove('semoga-nav-active');
+          if (holder !== link) { holder.classList.remove('semoga-nav-active'); }
+          if (isBest) {
+            for (j = 0; j < tokens.length; j++) {
+              link.classList.add(tokens[j]);
+              if (holder !== link) { holder.classList.add(tokens[j]); }
+            }
+            link.setAttribute('aria-current', 'page');
+          } else if (link.getAttribute('aria-current') === 'page') {
+            link.removeAttribute('aria-current');
+          }
+        }
+      }
+      var timer = null;
+      function schedule() {
+        if (timer) { clearTimeout(timer); }
+        timer = setTimeout(apply, 60);
       }
       if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', discover);
+        document.addEventListener('DOMContentLoaded', schedule);
       } else {
-        discover();
+        schedule();
       }
-      window.addEventListener('load', discover);
-      setTimeout(discover, 1500);
-
-      // Halaman sibuk = jangan disegarkan di latar belakang.
-      window.__semogaTabBusy = function () {
-        try {
-          if (document.documentElement.classList
-                .contains('semoga-native-scanning')) { return true; }
-          var overlays = document.querySelectorAll(
-            '.modal.show, .modal.in, .modal.open, [role="dialog"]');
-          for (var i = 0; i < overlays.length; i++) {
-            var style = window.getComputedStyle
-              ? getComputedStyle(overlays[i]) : null;
-            if (style && style.display !== 'none' &&
-                style.visibility !== 'hidden') { return true; }
-          }
-          var active = document.activeElement;
-          if (active && (active.tagName === 'INPUT' ||
-                         active.tagName === 'TEXTAREA' ||
-                         active.tagName === 'SELECT')) {
-            return true;
-          }
-          var fields = document.querySelectorAll('input, textarea');
-          for (var j = 0; j < fields.length; j++) {
-            var f = fields[j];
-            var type = (f.getAttribute('type') || 'text').toLowerCase();
-            if (type === 'hidden' || type === 'checkbox' ||
-                type === 'radio' || type === 'submit' ||
-                type === 'button' || type === 'file') { continue; }
-            if (f.value && f.value !== f.defaultValue) { return true; }
-          }
-        } catch (e) {}
-        return false;
-      };
+      window.addEventListener('load', schedule);
+      window.addEventListener('popstate', schedule);
+      try {
+        var push = history.pushState, replace = history.replaceState;
+        history.pushState = function () {
+          var r = push.apply(this, arguments); schedule(); return r;
+        };
+        history.replaceState = function () {
+          var r = replace.apply(this, arguments); schedule(); return r;
+        };
+      } catch (e) {}
     })();
     """
-}
 
-final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
+    /// Prefetch ringan halaman menu bawah (Home/Absen/Scan/Dropship/Resi)
+    /// dan dashboard saat browser idle, supaya pindah menu terasa lebih
+    /// cepat (v1.1.3). Hanya GET halaman yang memang ditautkan webapp,
+    /// satu origin, dibatasi jumlahnya, dan tidak pernah menyentuh
+    /// tautan aksi (logout, hapus, dsb). Bila WKWebView mengabaikan
+    /// rel=prefetch, skrip ini tidak berpengaruh apa-apa.
+    private static let prefetchScript = """
+    (function () {
+      if (window.__semogaPrefetchInstalled) { return; }
+      window.__semogaPrefetchInstalled = true;
+      var LABELS = ['home', 'absen', 'scan', 'dropship', 'resi', 'dashboard'];
+      var BLOCKED = ['logout', 'keluar', 'delete', 'hapus', 'sign-out', 'signout'];
+      var ran = false;
+      function run() {
+        if (ran) { return; }
+        ran = true;
+        try {
+          var seen = {};
+          var count = 0;
+          var links = document.querySelectorAll('a[href]');
+          for (var i = 0; i < links.length && count < 6; i++) {
+            var href = links[i].href || '';
+            var label = (links[i].textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            if (!href || href.indexOf(window.location.origin) !== 0) { continue; }
+            if (href === window.location.href || seen[href]) { continue; }
+            var path = href.toLowerCase();
+            var blocked = false;
+            for (var b = 0; b < BLOCKED.length; b++) {
+              if (path.indexOf(BLOCKED[b]) !== -1) { blocked = true; break; }
+            }
+            if (blocked) { continue; }
+            var wanted = false;
+            for (var j = 0; j < LABELS.length; j++) {
+              if (label === LABELS[j] || label.indexOf(LABELS[j]) === 0) {
+                wanted = true; break;
+              }
+            }
+            if (!wanted) { continue; }
+            seen[href] = true;
+            var link = document.createElement('link');
+            link.rel = 'prefetch';
+            link.href = href;
+            document.head.appendChild(link);
+            count++;
+          }
+        } catch (e) {}
+      }
+      function schedule() {
+        if (window.requestIdleCallback) {
+          window.requestIdleCallback(run, { timeout: 3000 });
+        } else {
+          setTimeout(run, 2000);
+        }
+      }
+      if (document.readyState === 'complete') { schedule(); }
+      else { window.addEventListener('load', schedule); }
+    })();
+    """
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                              WKDownloadDelegate, WKScriptMessageHandler,
                              CLLocationManagerDelegate {
         weak var webView: WKWebView?
         var loadedURL: URL?
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
-        private let onThemeColor: (UIColor) -> Void
+        private let onThemeColor: (Bool) -> Void
         private let onHeaderState: (NativeHeaderState) -> Void
-        private let onTabTap: (SemogaTab, URL?) -> Void
-        private let onTabLinks: ([SemogaTab: URL]) -> Void
-        /// True bila webview ini tab yang sedang tampil. Snapshot,
-        /// petunjuk header dari URL, dan scanner hanya untuk tab aktif;
-        /// tab latar yang dipanaskan tidak boleh mengotori tampilan.
-        private let isActive: () -> Bool
-        private let onPageReady: () -> Void
 
-        // MARK: Transisi halaman (snapshot diam, tukar seketika)
-        /// Overlay snapshot halaman sebelumnya selama halaman baru
-        /// dimuat. Snapshot diam persis di tempat dan opak sampai
-        /// halaman baru benar-benar ter-paint (sinyal pageReady),
-        /// lalu dilepas seketika TANPA crossfade (v1.2.1): crossfade
-        /// lama (dilepas 0,35 detik setelah commit, fade 0,25 detik)
-        /// menampilkan halaman yang belum ter-paint dan mencampur
-        /// dua halaman berbeda — itulah kedip-kedipnya. Animasi
-        /// geser gaya push iOS tidak dipilih: halaman baru berada di
-        /// webview yang sama, jadi menggeser snapshot hanya
-        /// memperlihatkan halaman baru yang diam (bukan masuk dari
-        /// kanan), dan mentransformasi webview berisiko menggeser
-        /// navigasi bawah serta mengganggu sentuhan/gesture back.
+        // MARK: Transisi halaman (snapshot crossfade)
+        /// Overlay snapshot halaman sebelumnya selama halaman baru dimuat,
+        /// supaya tidak ada flash putih/lompatan seperti di browser.
         private var snapshotOverlay: UIView?
-        /// Dibaca TabWebViewManager supaya attach() tidak mengangkat
-        /// webview aktif menembus overlay ini.
-        var transitionSnapshotView: UIView? { snapshotOverlay }
         private var snapshotTimeout: DispatchWorkItem?
         private var hasLoadedPage = false
-        /// Navigasi saat ini sudah commit; sinyal pageReady hanya
-        /// diterima sesudah commit supaya sinyal dokumen lama/rantai
-        /// redirect tidak melepas snapshot terlalu dini.
-        private var transitionCommitted = false
-        /// Keadaan header/tema terbaru yang ditahan selama transisi:
-        /// header native dan strip tidak boleh berubah warna/keadaan
-        /// di tengah navigasi. Diteruskan sekaligus saat snapshot
-        /// dilepas, bersamaan halaman baru tampil.
-        private var pendingHeaderState: NativeHeaderState?
-        private var pendingThemeColor: UIColor?
+        private var shouldSnapshotNextNavigation = false
 
         // MARK: Scanner native
-        var scannerPresented = false
+        private var scannerPresented = false
 
         // MARK: Geolocation native
         private lazy var locationManager: CLLocationManager = {
@@ -2197,28 +1443,12 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
 
         init(onLoadFailure: @escaping (Error) -> Void,
              onLoadSuccess: @escaping () -> Void,
-             onThemeColor: @escaping (UIColor) -> Void,
-             onHeaderState: @escaping (NativeHeaderState) -> Void,
-             onTabTap: @escaping (SemogaTab, URL?) -> Void = { _, _ in },
-             onTabLinks: @escaping ([SemogaTab: URL]) -> Void = { _ in },
-             isActive: @escaping () -> Bool = { true },
-             onPageReady: @escaping () -> Void = {}) {
+             onThemeColor: @escaping (Bool) -> Void,
+             onHeaderState: @escaping (NativeHeaderState) -> Void) {
             self.onLoadFailure = onLoadFailure
             self.onLoadSuccess = onLoadSuccess
             self.onThemeColor = onThemeColor
             self.onHeaderState = onHeaderState
-            self.onTabTap = onTabTap
-            self.onTabLinks = onTabLinks
-            self.isActive = isActive
-            self.onPageReady = onPageReady
-        }
-
-        /// Segarkan halaman di latar belakang di balik snapshot
-        /// tampilan lama (dipakai saat kembali ke tab yang basi).
-        func refreshWithSnapshot() {
-            guard let webView = webView else { return }
-            showSnapshotOverlay(of: webView)
-            webView.reload()
         }
 
         // MARK: - Navigasi
@@ -2253,31 +1483,16 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                 return
             }
 
-            // Ambil snapshot halaman lama SEKARANG, sebelum petunjuk
-            // URL di bawah mengubah header native (yang mengubah
-            // tinggi webview dan me-reflow halaman — dulu snapshot
-            // diambil di didStartProvisional sesudah itu, jadi posisi
-            // dan isinya sudah bergeser: kedip + lompatan).
-            // Back/forward tidak diberi transisi buatan: gesture back
-            // WKWebView sudah punya animasi snapshot native sendiri,
-            // dan snapshot kita akan bertabrakan dengannya. Iframe
+            // Tandai navigasi halaman utama (link/form/reload) untuk
+            // snapshot crossfade. Back/forward dilewati karena gesture
+            // back native sudah punya animasi snapshot sendiri; iframe
             // dan muat pertama juga tidak di-snapshot.
-            if navigationAction.targetFrame?.isMainFrame == true {
+            if hasLoadedPage,
+               navigationAction.targetFrame?.isMainFrame == true,
+               scheme == "http" || scheme == "https" {
                 switch navigationAction.navigationType {
-                case .backForward:
-                    removeSnapshotOverlay()
                 case .linkActivated, .formSubmitted, .formResubmitted, .reload:
-                    // Navigasi fragmen (#anchor) di halaman yang sama
-                    // tidak memuat dokumen baru: tidak ada sinyal
-                    // pageReady, snapshot hanya akan membekukan layar.
-                    let fragmentOnly = webView.url.map {
-                        $0.path == url.path && $0.query == url.query &&
-                        $0.host == url.host
-                    } ?? false
-                    if hasLoadedPage, isActive(), !fragmentOnly,
-                       scheme == "http" || scheme == "https" {
-                        showSnapshotOverlay(of: webView)
-                    }
+                    shouldSnapshotNextNavigation = true
                 default:
                     break
                 }
@@ -2288,20 +1503,16 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
             // sempat tampil di atas halaman yang header-nya sendiri.
             // Deteksi DOM bridge header tetap yang memutuskan akhir;
             // ini hanya mendahului supaya transisinya tidak berkedip.
-            if isActive(), navigationAction.targetFrame?.isMainFrame == true {
+            if navigationAction.targetFrame?.isMainFrame == true {
                 let path = url.path.lowercased()
-                // Petunjuk ini ditahan selama snapshot transisi
-                // tampil (diteruskan saat snapshot dilepas), jadi
-                // header native tidak hilang duluan dan menggeser
-                // webview di tengah navigasi.
                 if path.contains("scanout") || path.contains("mobile_scan") {
                     var state = NativeHeaderState()
                     state.layout = .mobile
-                    bufferOrSendHeaderState(state)
+                    onHeaderState(state)
                 } else if path.contains("login") || path.contains("/auth") {
                     var state = NativeHeaderState()
                     state.layout = .login
-                    bufferOrSendHeaderState(state)
+                    onHeaderState(state)
                 }
             }
 
@@ -2325,123 +1536,89 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
             // sudah tidak ada dan id-nya mulai lagi dari 1 di halaman baru,
             // jadi keadaan bridge lama dibersihkan supaya tidak bentrok.
             resetGeolocationState()
-            // Halaman baru sudah commit; snapshot tetap diam menutupi
-            // sampai sinyal pageReady (paint pertama selesai) tiba.
-            // Dulu overlay di-crossfade 0,35 detik setelah commit —
-            // sering sebelum halaman ter-paint — sehingga yang tampil
-            // halaman polos/animasi load webapp: kedip-kedip.
-            transitionCommitted = true
+            // Lepas overlay snapshot lebih awal (v1.1.3): dulu overlay
+            // menunggu didFinish (muat penuh termasuk semua aset), jadi
+            // pindah menu terasa tertahan/lambat walau isi halaman sudah
+            // tampil. Sekarang crossfade dimulai sesaat setelah commit
+            // (konten pertama ter-render); latar webview sudah sewarna
+            // tema, jadi tidak ada flash. didFinish tetap mem-fade bila
+            // datang lebih dulu.
+            if snapshotOverlay != nil {
+                snapshotTimeout?.cancel()
+                let fade = DispatchWorkItem { [weak self] in
+                    self?.fadeOutSnapshotOverlay()
+                }
+                snapshotTimeout = fade
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: fade)
+            }
         }
 
         func webView(_ webView: WKWebView,
                      didStartProvisionalNavigation navigation: WKNavigation!) {
-            // Rantai redirect: dokumen berikutnya belum commit, jadi
-            // sinyal siap-tampil dokumen perantara tidak boleh
-            // melepas snapshot halaman tujuan akhir.
-            if snapshotOverlay != nil {
-                transitionCommitted = false
-            }
+            guard shouldSnapshotNextNavigation else { return }
+            shouldSnapshotNextNavigation = false
+            showSnapshotOverlay(of: webView)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             hasLoadedPage = true
-            // Cadangan bila sinyal pageReady tidak kunjung tiba
-            // (mis. halaman tanpa DOMContentLoaded yang teramati):
-            // muat penuh selesai berarti halaman sudah ter-paint.
-            if snapshotOverlay != nil, transitionCommitted {
-                releaseSnapshotOverlay()
-            }
+            fadeOutSnapshotOverlay()
             onLoadSuccess()
         }
 
-        /// Sinyal pageReady dari bridge JS: paint pertama halaman
-        /// baru selesai. Tukar seketika tanpa fade.
-        private func handlePageReadyMessage() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.onPageReady()
-                if self.snapshotOverlay != nil, self.transitionCommitted {
-                    self.releaseSnapshotOverlay()
-                }
-            }
-        }
-
-        // MARK: Snapshot diam antar halaman
+        // MARK: Snapshot crossfade antar halaman
 
         private func showSnapshotOverlay(of webView: WKWebView) {
-            removeSnapshotOverlay()
+            removeSnapshotOverlay(animated: false)
             guard let snapshot = webView.snapshotView(afterScreenUpdates: false),
                   let superview = webView.superview else { return }
-            // Persis menutupi area webview: frame sama, TANPA
-            // autoresizing. Dulu flexibleWidth/Height membuat gambar
-            // snapshot meregang saat header native muncul/hilang dan
-            // tinggi webview berubah — lompatan beberapa piksel yang
-            // terasa sebagai kedip.
             snapshot.frame = webView.frame
-            snapshot.autoresizingMask = []
-            snapshot.alpha = 1
-            snapshot.isOpaque = true
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             // Overlay tidak boleh memblokir sentuhan.
             snapshot.isUserInteractionEnabled = false
             superview.addSubview(snapshot)
             snapshotOverlay = snapshot
-            transitionCommitted = false
             // Pengaman: overlay tidak pernah menggantung lebih dari
-            // 2,5 detik, misalnya sinyal pageReady tidak tiba dan
-            // commit tidak kunjung datang. Pelepasan pengaman juga
-            // seketika, tanpa fade.
+            // 1,2 detik (v1.1.3, dulu 3 detik — terlalu lama menahan
+            // halaman baru), misalnya commit tidak kunjung datang.
             let timeout = DispatchWorkItem { [weak self] in
-                self?.releaseSnapshotOverlay()
+                self?.fadeOutSnapshotOverlay()
             }
             snapshotTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: timeout)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: timeout)
         }
 
-        /// Lepas snapshot seketika (tanpa crossfade) dan teruskan
-        /// keadaan header/tema yang ditahan selama transisi, supaya
-        /// header, strip, dan halaman baru berubah dalam satu frame
-        /// yang sama.
-        private func releaseSnapshotOverlay() {
+        private func fadeOutSnapshotOverlay() {
+            snapshotTimeout?.cancel()
+            snapshotTimeout = nil
+            guard let overlay = snapshotOverlay else { return }
+            snapshotOverlay = nil
+            UIView.animate(withDuration: 0.25, animations: {
+                overlay.alpha = 0
+            }, completion: { _ in
+                overlay.removeFromSuperview()
+            })
+        }
+
+        private func removeSnapshotOverlay(animated: Bool) {
             snapshotTimeout?.cancel()
             snapshotTimeout = nil
             snapshotOverlay?.removeFromSuperview()
             snapshotOverlay = nil
-            transitionCommitted = false
-            if let state = pendingHeaderState {
-                pendingHeaderState = nil
-                onHeaderState(state)
-            }
-            if let color = pendingThemeColor {
-                pendingThemeColor = nil
-                onThemeColor(color)
-            }
-        }
-
-        private func removeSnapshotOverlay() {
-            // Sama seperti release: keadaan yang ditahan diteruskan,
-            // bukan dibuang — halaman hasil back/forward dari cache
-            // mungkin tidak menjalankan ulang bridge header.
-            releaseSnapshotOverlay()
-        }
-
-        /// Pindah tab: transisi tab lama tidak boleh menutupi tab
-        /// yang baru ditampilkan.
-        func cancelTransition() {
-            releaseSnapshotOverlay()
         }
 
         func webView(_ webView: WKWebView,
                      didFailProvisionalNavigation navigation: WKNavigation!,
                      withError error: Error) {
             // Navigasi gagal: overlay langsung dibuang supaya layar error tampil.
-            removeSnapshotOverlay()
+            removeSnapshotOverlay(animated: false)
             reportFailure(error)
         }
 
         func webView(_ webView: WKWebView,
                      didFail navigation: WKNavigation!,
                      withError error: Error) {
-            removeSnapshotOverlay()
+            removeSnapshotOverlay(animated: false)
             reportFailure(error)
         }
 
@@ -2556,33 +1733,7 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
 
         // MARK: - Scanner native & warna tema: pesan dari JS
 
-        private func handleTabsMessage(_ body: [String: Any]) {
-            guard let action = body["action"] as? String else { return }
-            if action == "tap",
-               let raw = body["tab"] as? String,
-               let tab = SemogaTab(rawValue: raw) {
-                let href = (body["href"] as? String).flatMap { URL(string: $0) }
-                onTabTap(tab, href)
-            } else if action == "discover",
-                      let links = body["links"] as? [String: Any] {
-                var urls: [SemogaTab: URL] = [:]
-                for (key, value) in links {
-                    if let tab = SemogaTab(rawValue: key),
-                       let text = value as? String,
-                       let url = URL(string: text) {
-                        urls[tab] = url
-                    }
-                }
-                if !urls.isEmpty {
-                    onTabLinks(urls)
-                }
-            }
-        }
-
         private func handleScannerMessage() {
-            // Scanner hanya dari tab yang sedang tampil; tab latar
-            // yang dipanaskan tidak boleh memunculkan scanner.
-            guard isActive() else { return }
             // Scanner sudah tampil: panggilan berikutnya bergabung ke
             // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
             // Dulu keadaan ini memanggil __semogaScanCancel yang
@@ -2629,14 +1780,6 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
             }
         }
 
-        private func bufferOrSendHeaderState(_ state: NativeHeaderState) {
-            if snapshotOverlay != nil {
-                pendingHeaderState = state
-            } else {
-                onHeaderState(state)
-            }
-        }
-
         private func handleHeaderMessage(_ body: [String: Any]) {
             var state = NativeHeaderState()
             if let layoutRaw = body["layout"] as? String,
@@ -2653,45 +1796,15 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                 state.userName = name
             }
             state.bellHasIndicator = (body["bellDot"] as? NSNumber)?.boolValue ?? false
-            if let color = body["headerColor"] as? [String: Any],
-               let r = (color["r"] as? NSNumber)?.doubleValue,
-               let g = (color["g"] as? NSNumber)?.doubleValue,
-               let b = (color["b"] as? NSNumber)?.doubleValue {
-                state.headerColor = UIColor(red: CGFloat(r) / 255,
-                                            green: CGFloat(g) / 255,
-                                            blue: CGFloat(b) / 255,
-                                            alpha: 1)
-            }
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                // Selama snapshot transisi tampil, tahan perubahan
-                // header: header native tidak boleh muncul/hilang/
-                // berubah warna di tengah navigasi.
-                if self.snapshotOverlay != nil {
-                    self.pendingHeaderState = state
-                } else {
-                    self.onHeaderState(state)
-                }
+                self?.onHeaderState(state)
             }
         }
 
         private func handleThemeMessage(_ body: [String: Any]) {
-            guard let r = (body["r"] as? NSNumber)?.doubleValue,
-                  let g = (body["g"] as? NSNumber)?.doubleValue,
-                  let b = (body["b"] as? NSNumber)?.doubleValue else { return }
-            let color = UIColor(red: CGFloat(r) / 255,
-                                green: CGFloat(g) / 255,
-                                blue: CGFloat(b) / 255,
-                                alpha: 1)
+            guard let dark = (body["dark"] as? NSNumber)?.boolValue else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                // Sama untuk warna tema/strip: pertahankan warna
-                // terakhir sampai halaman baru siap tampil.
-                if self.snapshotOverlay != nil {
-                    self.pendingThemeColor = color
-                } else {
-                    self.onThemeColor(color)
-                }
+                self?.onThemeColor(dark)
             }
         }
 
@@ -2742,16 +1855,6 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
-            if message.name == "pageReady" {
-                handlePageReadyMessage()
-                return
-            }
-            if message.name == "tabs" {
-                if let body = message.body as? [String: Any] {
-                    handleTabsMessage(body)
-                }
-                return
-            }
             if message.name == "scanner" {
                 handleScannerMessage()
                 return
@@ -3023,4 +2126,4 @@ final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
             }
         }
     }
-
+}

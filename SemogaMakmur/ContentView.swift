@@ -4,32 +4,40 @@ import UIKit
 struct ContentView: View {
     @StateObject private var settings = AppSettings()
     @State private var showSettings = false
-    /// Pengelola webview per tab menu bawah (keep-alive, v1.2.0):
-    /// keadaan header/tema/error yang diterbitkannya adalah milik
-    /// tab aktif. Strip status bar dan latar di belakang webview
-    /// dicat warna tema tab aktif supaya menyatu dengan webapp,
-    /// tanpa garis pemisah hitam vs navy.
-    @StateObject private var tabManager = TabWebViewManager()
+    @State private var loadError: String?
+    /// Diubah untuk memaksa webview memuat ulang alamat yang sama (tombol Coba Lagi).
+    @State private var reloadToken = UUID()
+    /// Mode gelap halaman webapp (dilaporkan bridge tema; hanya mode,
+    /// bukan warna persis). Warna header/strip diambil dari palette
+    /// tetap di bawah supaya stabil dan tidak berubah-ubah di tengah
+    /// navigasi (v1.1.4). Nil sebelum halaman pertama terdeteksi:
+    /// ikuti mode sistem.
+    @State private var pageIsDark: Bool?
+    /// Keadaan header halaman saat ini (layout utama/mobile/login),
+    /// dilaporkan bridge header. Dipertahankan selama navigasi sampai
+    /// halaman baru terdeteksi, supaya header native tidak berkedip
+    /// muncul-hilang saat pindah halaman layout utama.
+    @State private var headerState = NativeHeaderState()
+    @StateObject private var webController = WebViewController()
     @Environment(\.colorScheme) private var systemColorScheme
 
-    /// Warna latar efektif. Sebelum halaman termuat: navy gelap mengikuti
-    /// dashboard bila sistem gelap, putih bila terang.
-    private var effectiveThemeColor: UIColor {
-        if let themeColor = tabManager.themeColor { return themeColor }
-        return systemColorScheme == .dark
-            ? UIColor(red: 10 / 255, green: 25 / 255, blue: 48 / 255, alpha: 1)
-            : .white
+    /// Palette tetap hasil inspeksi webapp (v1.1.4). Aplikasi tidak lagi
+    /// mengejar warna persis tiap halaman — itu yang membuat warna
+    /// header/strip berubah-ubah dan terasa aneh. Warna hanya berganti
+    /// saat mode terang/gelap atau jenis layout benar-benar berganti.
+    private var isDark: Bool {
+        pageIsDark ?? (systemColorScheme == .dark)
     }
 
-    /// Warna strip status bar: bila header native tampil, samakan dengan
-    /// warna header web sebenarnya (mis. slate #1E293B di mode gelap)
-    /// supaya strip + header native menyatu; selain itu warna tema halaman.
+    /// Warna strip status bar + header native + latar webview:
+    /// terang = putih #FFFFFF; gelap layout utama = slate #1E293B
+    /// (header utama webapp); gelap halaman mobile/login = navy
+    /// #0F1D3A (header halaman mobile webapp).
     private var stripColor: UIColor {
-        if tabManager.headerState.showsNativeHeader,
-           let headerColor = tabManager.headerState.headerColor {
-            return headerColor
-        }
-        return effectiveThemeColor
+        guard isDark else { return .white }
+        return headerState.showsNativeHeader
+            ? UIColor(red: 0x1E / 255, green: 0x29 / 255, blue: 0x3B / 255, alpha: 1)
+            : UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
     }
 
     /// Skema warna mengikuti luminansi tema webapp: tema gelap membuat
@@ -57,19 +65,31 @@ struct ContentView: View {
                     // saat navigasi, yang berganti webview di bawahnya.
                     // Halaman mobile khusus (scanout/picking) dan login
                     // memakai header web-nya sendiri.
-                    if tabManager.headerState.showsNativeHeader
-                        && tabManager.loadError == nil {
+                    if headerState.showsNativeHeader && loadError == nil {
                         NativeHeaderView(
-                            state: tabManager.headerState,
+                            state: headerState,
                             backgroundColor: stripColor,
-                            onTapBrand: { tabManager.headerTap("brand") },
-                            onTapBell: { tabManager.headerTap("bell") },
-                            onTapAvatar: { tabManager.headerTap("avatar") })
+                            onTapBrand: { webController.headerTap("brand") },
+                            onTapBell: { webController.headerTap("bell") },
+                            onTapAvatar: { webController.headerTap("avatar") })
                     }
 
-                    TabWebViewContainer(manager: tabManager,
-                                        serverURL: url,
-                                        themeColor: effectiveThemeColor)
+                    WebView(url: url,
+                            onLoadFailure: { error in
+                                loadError = error.localizedDescription
+                            },
+                            onLoadSuccess: {
+                                loadError = nil
+                            },
+                            themeColor: stripColor,
+                            onThemeColor: { dark in
+                                if pageIsDark != dark { pageIsDark = dark }
+                            },
+                            onHeaderState: { state in
+                                headerState = state
+                            },
+                            controller: webController)
+                        .id(reloadToken)
                         // Webview menghormati safe area ATAS saja: header webapp
                         // mulai di bawah notch/status bar (webapp ternyata tidak
                         // memakai env(safe-area-inset-top), jadi full-screen
@@ -80,7 +100,7 @@ struct ContentView: View {
                         .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
                 }
 
-                if let loadError = tabManager.loadError {
+                if let loadError = loadError {
                     errorOverlay(message: loadError)
                 }
             } else {
@@ -88,9 +108,8 @@ struct ContentView: View {
                 // disimpan langsung masuk webapp dan layar ini tidak
                 // muncul lagi.
                 SettingsView(settings: settings, isFirstRun: true) {
-                    if let url = settings.serverURL {
-                        tabManager.reset(serverURL: url)
-                    }
+                    loadError = nil
+                    reloadToken = UUID()
                 }
             }
         }
@@ -117,9 +136,8 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(settings: settings) {
-                if let url = settings.serverURL {
-                    tabManager.reset(serverURL: url)
-                }
+                loadError = nil
+                reloadToken = UUID()
             }
         }
         .environment(\.colorScheme, themeColorScheme)
@@ -142,7 +160,8 @@ struct ContentView: View {
                 .multilineTextAlignment(.center)
 
             Button("Coba Lagi") {
-                tabManager.retryActive()
+                loadError = nil
+                reloadToken = UUID()
             }
             .buttonStyle(.borderedProminent)
 

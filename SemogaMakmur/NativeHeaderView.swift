@@ -26,9 +26,6 @@ struct NativeHeaderState: Equatable {
     var avatarURL: URL?
     var userName: String?
     var bellHasIndicator: Bool = false
-    /// Warna latar header web sebenarnya (mis. #1E293B di mode gelap),
-    /// supaya header native persis menyatu. Nil bila tidak terbaca.
-    var headerColor: UIColor?
 
     var showsNativeHeader: Bool { layout == .main }
 
@@ -46,8 +43,8 @@ struct NativeHeaderState: Equatable {
 /// dropdown notifikasi dan menu profil webapp tetap berfungsi.
 struct NativeHeaderView: View {
     let state: NativeHeaderState
-    /// Warna latar efektif (warna header web bila terbaca, kalau tidak
-    /// warna tema halaman).
+    /// Warna latar dari palette tetap aplikasi (v1.1.4): putih di mode
+    /// terang, slate #1E293B di mode gelap layout utama.
     let backgroundColor: UIColor
     var onTapBrand: () -> Void
     var onTapBell: () -> Void
