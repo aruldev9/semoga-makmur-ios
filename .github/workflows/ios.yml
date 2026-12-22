@@ -1,0 +1,78 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SemogaMakmur.xcodeproj \
+            -scheme SemogaMakmur \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find build/Build/Products -maxdepth 2 -name "SemogaMakmur.app" -type d | head -n 1)
+          echo "App: $APP_PATH"
+          test -n "$APP_PATH"
+          rm -rf Payload SemogaMakmur-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r SemogaMakmur-unsigned.ipa Payload > /dev/null
+          ls -lh SemogaMakmur-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SemogaMakmur-unsigned-ipa
+          path: SemogaMakmur-unsigned.ipa
+
+      - name: Publish prerelease (push ke main)
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-build.${{ github.run_number }}
+          name: Semoga Makmur iOS v1.0.0 build ${{ github.run_number }}
+          prerelease: true
+          files: SemogaMakmur-unsigned.ipa
+          body: |
+            Build otomatis dari push ke main.
+            Pasang .ipa ini lewat Sideloadly (Apple ID gratis: refresh tiap 7 hari).
+            Alamat server default https://app.infiapp.my.id, bisa diganti di dalam aplikasi lewat tombol gerigi di pojok kanan bawah.
+
+      - name: Publish release (tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SemogaMakmur-unsigned.ipa
+          body: |
+            Pasang .ipa ini lewat Sideloadly (Apple ID gratis: refresh tiap 7 hari).
+            Alamat server default https://app.infiapp.my.id, bisa diganti di dalam aplikasi lewat tombol gerigi di pojok kanan bawah.
