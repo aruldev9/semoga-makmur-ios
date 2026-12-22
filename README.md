@@ -19,14 +19,18 @@ tampil persis seperti di browser.
 
 ## Alamat server
 
-Default aplikasi membuka **https://app.infiapp.my.id**.
+Saat aplikasi pertama kali dibuka, aplikasi meminta mengatur alamat
+server (default terisi **https://app.infiapp.my.id**). Isi alamatnya
+— misalnya server XAMPP lokal di toko `http://192.168.1.10` atau
+`http://192.168.1.10/semogamakmur` — lalu ketuk **Mulai**. Setelah
+itu aplikasi langsung membuka webapp dan tidak ada tombol pengaturan
+lagi. HP dan PC server harus berada di jaringan WiFi yang sama, dan
+saat pertama kali mengakses jaringan lokal iOS akan meminta izin —
+pilih **Izinkan**.
 
-Untuk mengganti ke server XAMPP lokal di toko (atau alamat lain),
-ketuk tombol gerigi kecil di pojok kanan bawah, isi alamatnya
-(mis. `http://192.168.1.10` atau `http://192.168.1.10/semogamakmur`),
-lalu Simpan. Tidak perlu build ulang. HP dan PC server harus berada
-di jaringan WiFi yang sama, dan saat pertama kali mengakses jaringan
-lokal iOS akan meminta izin — pilih **Izinkan**.
+Untuk mengganti server di kemudian hari tanpa build ulang: **tekan
+lama 3 detik di pojok kiri atas layar** (di bawah status bar) untuk
+membuka layar pengaturan lagi.
 
 Kalau server tidak bisa dibuka, aplikasi menampilkan layar error
 dengan tombol **Coba Lagi** dan **Ubah Alamat Server**.
