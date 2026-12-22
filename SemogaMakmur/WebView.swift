@@ -16,44 +16,357 @@ import CoreLocation
 ///   webapp berperilaku sama seperti di Safari), webview benar-benar
 ///   full-screen tanpa penyesuaian safe-area ganda, dan meta viewport
 ///   dipastikan benar bila webapp belum memasangnya.
-/// Pegangan ke WKWebView yang sedang tampil, supaya header native bisa
-/// meneruskan ketukan lonceng/avatar/logo ke elemen web yang sama.
-final class WebViewController: ObservableObject {
-    weak var webView: WKWebView?
+/// Tab menu bawah webapp. Satu WKWebView dipertahankan hidup per tab
+/// (keep-alive, v1.2.0): mengetuk menu bawah menukar webview yang
+/// tampil secara instan tanpa memuat ulang dari jaringan, persis tab
+/// aplikasi native. Mengunduh semua halaman HTML tidak bisa dilakukan
+/// (data live, sesi, CSRF, per pengguna), jadi rasa instannya
+/// diwujudkan dengan webview yang tetap hidup + pemanasan tab di latar
+/// belakang + cache persisten bawaan WKWebView.
+enum SemogaTab: String, CaseIterable {
+    case home
+    case absen
+    case scan
+    case dropship
+    case resi
 
-    func headerTap(_ action: String) {
-        let script = "window.__semogaHeaderTap && window.__semogaHeaderTap('\\(action)');"
-        DispatchQueue.main.async { [weak self] in
-            self?.webView?.evaluateJavaScript(script, completionHandler: nil)
-        }
+    /// Ambang kesegaran: kembali ke tab yang halamannya lebih tua dari
+    /// ini memicu penyegaran di latar belakang (bila halaman tidak
+    /// sibuk). Scanout lebih ketat karena antrean sortir berubah cepat.
+    var staleAfter: TimeInterval {
+        self == .scan ? 30 : 60
     }
 }
 
-struct WebView: UIViewRepresentable {
-    let url: URL
-    /// Dipanggil saat halaman utama gagal dimuat (server mati, alamat salah, dsb).
-    var onLoadFailure: (Error) -> Void
-    /// Dipanggil saat halaman berhasil dimuat, untuk menyembunyikan layar error.
-    var onLoadSuccess: () -> Void
-    /// Warna tema halaman webapp saat ini (dari bridge theme-color).
-    /// Dipakai menyamakan latar webview supaya tidak ada kedip warna lain.
-    var themeColor: UIColor
-    /// Dipanggil saat warna tema halaman berubah (terang/gelap, pindah halaman).
-    var onThemeColor: (UIColor) -> Void
-    /// Dipanggil saat keadaan header halaman terdeteksi/berubah
-    /// (layout utama vs mobile khusus vs login, avatar, titik lonceng).
-    var onHeaderState: (NativeHeaderState) -> Void
-    /// Diisi webview yang tampil untuk meneruskan ketukan header native.
-    var controller: WebViewController
+/// Pengelola webview per tab menu bawah.
+///
+/// - Maksimal 5 webview (satu per tab menu); halaman non-tab (detail,
+///   POS, profil, dashboard dari logo, dsb) berjalan di webview tab
+///   aktif saat itu, seperti sebelumnya. Tidak ada webview tambahan
+///   untuk halaman non-tab, jadi batas memorinya jelas.
+/// - Ketukan menu bawah dicegat bridge JS "tabs" dan dikirim ke sini;
+///   tab yang sudah termuat ditampilkan seketika, tab yang belum
+///   pernah dibuka dimuat saat pertama diketuk.
+/// - Setelah halaman pertama termuat dan menu bawah terdeteksi,
+///   tab lain dipanaskan satu per satu di latar belakang (jeda antar
+///   tab, berhenti sebentar bila pengguna baru berinteraksi atau
+///   scanner aktif) supaya ketukan pertama pun instan. Pemanasan
+///   hanya GET halaman tab, tidak memicu aksi apa pun.
+/// - Kesegaran data: kembali ke tab TIDAK reload penuh. Bila halaman
+///   sudah lebih tua dari ambang tab-nya dan tidak sibuk (tidak ada
+///   modal terbuka, form terisi/fokus, atau sesi scanner), halaman
+///   disegarkan di latar belakang di balik snapshot tampilan lama.
+///   Risiko yang diterima: data bisa basi sampai ambang itu (60 detik,
+///   scanout 30 detik) demi kecepatan; halaman yang sedang diisi
+///   pengguna tidak pernah di-reload paksa.
+/// - Keadaan header/tema/error disimpan per tab; yang diterbitkan ke
+///   SwiftUI hanya milik tab aktif, jadi pemanasan tab lain tidak
+///   mengotori tampilan tab yang sedang dilihat.
+final class TabWebViewManager: ObservableObject {
+    @Published private(set) var activeTab: SemogaTab = .home
+    @Published private(set) var headerState = NativeHeaderState()
+    @Published private(set) var themeColor: UIColor?
+    @Published private(set) var loadError: String?
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onLoadFailure: onLoadFailure, onLoadSuccess: onLoadSuccess,
-                    onThemeColor: onThemeColor, onHeaderState: onHeaderState)
+    private final class Slot {
+        let tab: SemogaTab
+        let coordinator: Coordinator
+        let webView: WKWebView
+        var rootURL: URL
+        var lastLoadedAt: Date?
+        var headerState = NativeHeaderState()
+        var themeColor: UIColor?
+        var loadError: String?
+        var hasLoaded = false
+
+        init(tab: SemogaTab, coordinator: Coordinator,
+             webView: WKWebView, rootURL: URL) {
+            self.tab = tab
+            self.coordinator = coordinator
+            self.webView = webView
+            self.rootURL = rootURL
+        }
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    private var slots: [SemogaTab: Slot] = [:]
+    private var serverURL: URL?
+    /// URL tab hasil deteksi bridge JS dari menu bawah webapp.
+    private var discoveredURLs: [SemogaTab: URL] = [:]
+    private weak var container: UIView?
+    private var warmingStarted = false
+    private var warmWorkItem: DispatchWorkItem?
+    private var lastUserActionAt = Date.distantPast
+    /// Warna tema terakhir untuk webview yang baru dibuat.
+    private var fallbackThemeColor: UIColor = .white
+
+    // MARK: Siklus hidup
+
+    /// Mulai (atau mulai ulang bila alamat server berubah). Dipanggil
+    /// dari representable setiap update; murah bila tidak ada perubahan.
+    func startIfNeeded(serverURL: URL, themeColor: UIColor) {
+        fallbackThemeColor = themeColor
+        if self.serverURL == serverURL, slots[.home] != nil {
+            return
+        }
+        reset(serverURL: serverURL)
+    }
+
+    /// Buang semua webview tab dan mulai dari tab Home. Dipakai saat
+    /// alamat server diganti dari layar pengaturan.
+    func reset(serverURL: URL) {
+        warmWorkItem?.cancel()
+        warmWorkItem = nil
+        warmingStarted = false
+        discoveredURLs.removeAll()
+        for slot in slots.values {
+            slot.webView.stopLoading()
+            // Putus handler pesan supaya coordinator bisa dilepas.
+            slot.webView.configuration.userContentController
+                .removeAllScriptMessageHandlers()
+            slot.webView.removeFromSuperview()
+        }
+        slots.removeAll()
+        self.serverURL = serverURL
+        activeTab = .home
+        headerState = NativeHeaderState()
+        loadError = nil
+        let home = makeSlot(tab: .home, rootURL: serverURL)
+        load(home, url: serverURL)
+        publishActiveState()
+    }
+
+    /// Tombol Coba Lagi di layar error: muat ulang tab aktif saja.
+    func retryActive() {
+        guard let slot = slots[activeTab] else { return }
+        slot.loadError = nil
+        publishActiveState()
+        slot.webView.reload()
+    }
+
+    /// Ketukan header native diteruskan ke webview tab aktif.
+    func headerTap(_ action: String) {
+        lastUserActionAt = Date()
+        let script = "window.__semogaHeaderTap && window.__semogaHeaderTap('\(action)');"
+        DispatchQueue.main.async { [weak self] in
+            self?.slots[self?.activeTab ?? .home]?.webView
+                .evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+
+    // MARK: Pemasangan ke hierarki view
+
+    /// Pasang semua webview tab ke container; yang tidak aktif
+    /// disembunyikan tapi tetap hidup (halaman, scroll, dan keadaan
+    /// JS-nya utuh). Dipanggil representable tiap update SwiftUI.
+    func attach(to container: UIView, themeColor: UIColor) {
+        self.container = container
+        fallbackThemeColor = themeColor
+        for slot in slots.values {
+            if slot.webView.superview !== container {
+                slot.webView.frame = container.bounds
+                slot.webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                container.addSubview(slot.webView)
+            }
+            slot.webView.isHidden = slot.tab != activeTab
+            applyThemeColor(slot.themeColor ?? themeColor, to: slot.webView)
+        }
+        // Naikkan webview aktif hanya bila webview tab lain menutupinya;
+        // jangan menutupi overlay snapshot transisi yang sedang tampil.
+        if let active = slots[activeTab],
+           let topWebView = container.subviews.last(where: { $0 is WKWebView }),
+           topWebView !== active.webView {
+            container.bringSubviewToFront(active.webView)
+        }
+    }
+
+    // MARK: Pindah tab
+
+    private func switchTab(_ tab: SemogaTab, href: URL?) {
+        lastUserActionAt = Date()
+        if let href = href {
+            discoveredURLs[tab] = href
+        }
+        if tab == activeTab {
+            // Ketuk tab yang sedang aktif: kembali ke atas halaman,
+            // perilaku tab native pada umumnya. Tidak reload.
+            slots[tab]?.webView.evaluateJavaScript(
+                "window.scrollTo({top: 0, behavior: 'smooth'});",
+                completionHandler: nil)
+            return
+        }
+        activeTab = tab
+        if let slot = slots[tab] {
+            // Sudah pernah dimuat: tampil seketika, segarkan di latar
+            // belakang hanya bila basi dan halaman tidak sibuk.
+            // Tab yang gagal saat dipanaskan dimuat ulang sekarang.
+            if !slot.hasLoaded, slot.loadError != nil {
+                slot.loadError = nil
+                load(slot, url: slot.rootURL)
+            }
+            publishActiveState()
+            refreshIfStale(slot)
+        } else if let url = href ?? discoveredURLs[tab] ?? defaultURL(for: tab) {
+            // Pertama kali dibuka: muat sekarang (snapshot/transisi
+            // halaman pertama ditangani latar sewarna tema).
+            let slot = makeSlot(tab: tab, rootURL: url)
+            load(slot, url: url)
+            publishActiveState()
+        }
+    }
+
+    private func refreshIfStale(_ slot: Slot) {
+        guard slot.hasLoaded, let last = slot.lastLoadedAt,
+              Date().timeIntervalSince(last) > slot.tab.staleAfter else {
+            return
+        }
+        // Jangan reload halaman yang sedang dipakai: modal terbuka,
+        // form terisi/fokus, atau sesi scanner aktif.
+        slot.webView.evaluateJavaScript(
+            "window.__semogaTabBusy ? window.__semogaTabBusy() : false"
+        ) { [weak self, weak slot] result, _ in
+            guard let self = self, let slot = slot,
+                  self.activeTab == slot.tab else { return }
+            let busy = (result as? NSNumber)?.boolValue ?? false
+            if !busy {
+                slot.coordinator.refreshWithSnapshot()
+            }
+        }
+    }
+
+    // MARK: Pemanasan tab di latar belakang
+
+    private func handleDiscoveredURLs(_ urls: [SemogaTab: URL]) {
+        var changed = false
+        for (tab, url) in urls where discoveredURLs[tab] != url {
+            discoveredURLs[tab] = url
+            changed = true
+        }
+        if changed {
+            scheduleWarming()
+        }
+    }
+
+    /// Panaskan tab yang belum termuat satu per satu: mulai 3 detik
+    /// setelah menu bawah terdeteksi, satu tab per 2 detik. Berhenti
+    /// sebentar (jadwal ulang) bila pengguna baru saja berinteraksi,
+    /// scanner sedang tampil, aplikasi tidak aktif, atau tab aktif
+    /// masih di halaman login. Hanya GET halaman tab.
+    private func scheduleWarming() {
+        guard serverURL != nil else { return }
+        if warmingStarted {
+            // URL tab baru terdeteksi belakangan: lanjutkan pemanasan.
+            scheduleWarmStep(after: 2)
+            return
+        }
+        warmingStarted = true
+        scheduleWarmStep(after: 3)
+    }
+
+    private func scheduleWarmStep(after delay: TimeInterval) {
+        warmWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.warmNextTab()
+        }
+        warmWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func warmNextTab() {
+        guard serverURL != nil else { return }
+        let pending = SemogaTab.allCases.filter {
+            slots[$0] == nil && (discoveredURLs[$0] ?? defaultURL(for: $0)) != nil
+        }
+        guard let next = pending.first else { return }
+        let scannerActive = slots.values.contains { $0.coordinator.scannerPresented }
+        let recentlyUsed = Date().timeIntervalSince(lastUserActionAt) < 2
+        let onLogin = slots[activeTab]?.headerState.layout == .login
+        if scannerActive || recentlyUsed || onLogin ||
+            UIApplication.shared.applicationState != .active {
+            scheduleWarmStep(after: 2)
+            return
+        }
+        if let url = discoveredURLs[next] ?? defaultURL(for: next) {
+            let slot = makeSlot(tab: next, rootURL: url)
+            load(slot, url: url)
+        }
+        scheduleWarmStep(after: 2)
+    }
+
+    /// URL bawaan yang diketahui pasti; tab lain menunggu deteksi
+    /// menu bawah dari bridge JS (jalurnya tidak ditebak).
+    private func defaultURL(for tab: SemogaTab) -> URL? {
+        guard let serverURL = serverURL else { return nil }
+        switch tab {
+        case .home:
+            return serverURL
+        case .scan:
+            return serverURL.appendingPathComponent("scanout")
+        case .absen, .dropship, .resi:
+            return nil
+        }
+    }
+
+    // MARK: Pembuatan webview
+
+    private func makeSlot(tab: SemogaTab, rootURL: URL) -> Slot {
+        let coordinator = Coordinator(
+            onLoadFailure: { [weak self] error in
+                self?.handleLoadFailure(tab: tab, error: error)
+            },
+            onLoadSuccess: { [weak self] in
+                self?.handleLoadSuccess(tab: tab)
+            },
+            onThemeColor: { [weak self] color in
+                self?.handleThemeColor(tab: tab, color: color)
+            },
+            onHeaderState: { [weak self] state in
+                self?.handleHeaderState(tab: tab, state: state)
+            },
+            onTabTap: { [weak self] tappedTab, href in
+                DispatchQueue.main.async {
+                    self?.switchTab(tappedTab, href: href)
+                }
+            },
+            onTabLinks: { [weak self] urls in
+                DispatchQueue.main.async {
+                    self?.handleDiscoveredURLs(urls)
+                }
+            },
+            isActive: { [weak self] in
+                self?.activeTab == tab
+            })
+        let webView = Self.makeWebView(coordinator: coordinator,
+                                       themeColor: fallbackThemeColor)
+        coordinator.webView = webView
+        let slot = Slot(tab: tab, coordinator: coordinator,
+                        webView: webView, rootURL: rootURL)
+        slots[tab] = slot
+        if let container = container {
+            webView.frame = container.bounds
+            webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            webView.isHidden = tab != activeTab
+            container.addSubview(webView)
+        }
+        return slot
+    }
+
+    private func load(_ slot: Slot, url: URL) {
+        // Cache persisten bawaan WKWebView (websiteDataStore default)
+        // dipakai apa adanya dan tidak pernah dibersihkan; policy
+        // protokol menghormati header cache server untuk aset statis.
+        // WKWebView tidak menyediakan pengaturan cache per subresource
+        // (returnCacheDataElseLoad hanya untuk request utama), jadi
+        // tidak ada cache paksa yang diklaim di sini.
+        var request = URLRequest(url: url)
+        request.cachePolicy = .useProtocolCachePolicy
+        slot.webView.load(request)
+    }
+
+    private static func makeWebView(coordinator: Coordinator,
+                                    themeColor: UIColor) -> WKWebView {
         let config = WKWebViewConfiguration()
-        // Cookie & sesi login persisten antar buka-tutup aplikasi.
+        // Cookie, sesi login, dan cache persisten antar buka-tutup
+        // aplikasi, dibagi semua webview tab.
         config.websiteDataStore = WKWebsiteDataStore.default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         // Izinkan video inline (kalau webapp memakainya) tanpa memaksa fullscreen.
@@ -67,47 +380,48 @@ struct WebView: UIViewRepresentable {
         config.applicationNameForUserAgent =
             "Version/\(UIDevice.current.systemVersion) Mobile/15E148 Safari/604.1"
 
-        // Bridge geolocation native + penjaga meta viewport.
         let userContentController = WKUserContentController()
-        userContentController.add(context.coordinator, name: "geolocation")
-        userContentController.add(context.coordinator, name: "scanner")
-        userContentController.add(context.coordinator, name: "theme")
-        userContentController.add(context.coordinator, name: "header")
+        userContentController.add(coordinator, name: "geolocation")
+        userContentController.add(coordinator, name: "scanner")
+        userContentController.add(coordinator, name: "theme")
+        userContentController.add(coordinator, name: "header")
+        userContentController.add(coordinator, name: "tabs")
         userContentController.addUserScript(WKUserScript(
-            source: Self.geolocationBridgeScript,
+            source: WebViewScripts.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(
-            source: Self.viewportGuardScript,
+            source: WebViewScripts.viewportGuardScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge scanner native: getUserMedia video dialihkan ke scanner
         // AVFoundation native (lihat scannerBridgeScript).
         userContentController.addUserScript(WKUserScript(
-            source: Self.scannerBridgeScript,
+            source: WebViewScripts.scannerBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge warna tema: strip status bar mengikuti tema webapp.
         userContentController.addUserScript(WKUserScript(
-            source: Self.themeBridgeScript,
+            source: WebViewScripts.themeBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge header native: deteksi layout halaman, sembunyikan
         // header web di layout utama, laporkan avatar/titik lonceng.
         userContentController.addUserScript(WKUserScript(
-            source: Self.headerBridgeScript,
+            source: WebViewScripts.headerBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Prefetch ringan halaman menu bawah saat idle (v1.1.3).
+        // Bridge tab menu bawah: cegat ketukan tab, deteksi URL tab
+        // untuk pemanasan, dan penanda halaman sibuk untuk penyegaran.
         userContentController.addUserScript(WKUserScript(
-            source: Self.prefetchScript,
-            injectionTime: .atDocumentEnd,
+            source: WebViewScripts.tabBridgeScript,
+            injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         config.userContentController = userContentController
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
         // Geser dari tepi kiri untuk kembali, seperti Safari.
         webView.allowsBackForwardNavigationGestures = true
 
@@ -125,36 +439,100 @@ struct WebView: UIViewRepresentable {
         applyThemeColor(themeColor, to: webView)
 
         // Pull-to-refresh sengaja TIDAK diaktifkan: mengganggu POS.
-        context.coordinator.webView = webView
-        controller.webView = webView
-        webView.load(URLRequest(url: url))
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        applyThemeColor(themeColor, to: uiView)
-        // Muat ulang hanya bila alamat server berubah (dari layar pengaturan).
-        if context.coordinator.loadedURL != url {
-            context.coordinator.loadedURL = url
-            uiView.load(URLRequest(url: url))
-        }
-    }
-
-    private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
+    private static func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
         webView.isOpaque = true
         webView.backgroundColor = color
         webView.underPageBackgroundColor = color
         webView.scrollView.backgroundColor = color
     }
 
-    // MARK: - Skrip yang disuntikkan
+    private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
+        Self.applyThemeColor(color, to: webView)
+    }
+
+    // MARK: Laporan dari coordinator per tab
+
+    private func handleLoadSuccess(tab: SemogaTab) {
+        guard let slot = slots[tab] else { return }
+        slot.hasLoaded = true
+        slot.lastLoadedAt = Date()
+        slot.loadError = nil
+        if tab == activeTab {
+            publishActiveState()
+        }
+    }
+
+    private func handleLoadFailure(tab: SemogaTab, error: Error) {
+        guard let slot = slots[tab] else { return }
+        slot.loadError = error.localizedDescription
+        // Kegagalan tab latar (pemanasan) tidak menampilkan layar
+        // error; tab itu dimuat ulang saat diketuk.
+        if tab == activeTab {
+            publishActiveState()
+        }
+    }
+
+    private func handleThemeColor(tab: SemogaTab, color: UIColor) {
+        guard let slot = slots[tab] else { return }
+        slot.themeColor = color
+        applyThemeColor(color, to: slot.webView)
+        if tab == activeTab {
+            themeColor = color
+        }
+    }
+
+    private func handleHeaderState(tab: SemogaTab, state: NativeHeaderState) {
+        guard let slot = slots[tab] else { return }
+        slot.headerState = state
+        if tab == activeTab {
+            headerState = state
+        }
+    }
+
+    private func publishActiveState() {
+        guard let slot = slots[activeTab] else { return }
+        headerState = slot.headerState
+        themeColor = slot.themeColor
+        loadError = slot.loadError
+    }
+}
+
+/// Container SwiftUI untuk webview tab yang dipertahankan hidup.
+/// Semua webview tab berada di hierarki yang sama; yang tidak aktif
+/// disembunyikan (isHidden) supaya halaman dan keadaan JS-nya utuh
+/// dan pindah tab seketika.
+struct TabWebViewContainer: UIViewRepresentable {
+    let manager: TabWebViewManager
+    let serverURL: URL
+    var themeColor: UIColor
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = themeColor
+        manager.startIfNeeded(serverURL: serverURL, themeColor: themeColor)
+        manager.attach(to: container, themeColor: themeColor)
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        uiView.backgroundColor = themeColor
+        manager.startIfNeeded(serverURL: serverURL, themeColor: themeColor)
+        manager.attach(to: uiView, themeColor: themeColor)
+    }
+}
+
+/// Skrip yang disuntikkan ke setiap webview tab.
+enum WebViewScripts {
 
     /// Menggantikan navigator.geolocation dengan bridge ke CLLocationManager
     /// native lewat WKScriptMessageHandler "geolocation". Callback disimpan
     /// per id; native memanggil __semogaGeoResolve/__semogaGeoReject.
     /// Bila webapp tidak memakai geolocation, skrip ini tidak berpengaruh
     /// apa-apa selain mengganti objek navigator.geolocation.
-    private static let geolocationBridgeScript = """
+    static let geolocationBridgeScript = """
     (function () {
       if (window.__semogaGeoInstalled) { return; }
       window.__semogaGeoInstalled = true;
@@ -230,7 +608,7 @@ struct WebView: UIViewRepresentable {
     /// meta yang sebenarnya sudah dipasang webapp — di documentStart head
     /// masih kosong sehingga meta webapp belum terlihat. Tanpa viewport
     /// yang benar, layout memakai lebar default 980px dan teks kekecilan.
-    private static let viewportGuardScript = """
+    static let viewportGuardScript = """
     (function () {
       function fix() {
         var m = document.querySelector('meta[name="viewport"]');
@@ -268,7 +646,7 @@ struct WebView: UIViewRepresentable {
     /// di-reject NotAllowedError supaya modal web menampilkan keadaan
     /// manualnya (tetap bisa ketik manual / Tutup).
     /// getUserMedia tanpa video diteruskan ke implementasi asli.
-    private static let scannerBridgeScript = """
+    static let scannerBridgeScript = """
     (function () {
       if (window.__semogaScannerInstalled) { return; }
       window.__semogaScannerInstalled = true;
@@ -743,7 +1121,7 @@ struct WebView: UIViewRepresentable {
     /// webview menyatu dengan webapp, tidak ada garis pemisah hitam vs navy
     /// di mode gelap. Berjalan saat halaman termuat dan setiap tema
     /// terang/gelap berubah (class/style di html/body, meta berubah).
-    private static let themeBridgeScript = """
+    static let themeBridgeScript = """
     (function () {
       if (window.__semogaThemeInstalled) { return; }
       window.__semogaThemeInstalled = true;
@@ -848,7 +1226,7 @@ struct WebView: UIViewRepresentable {
     /// dibiarkan apa adanya. Ketukan header native diteruskan lewat
     /// window.__semogaHeaderTap ke elemen web yang sama, jadi dropdown
     /// notifikasi/profil tetap bekerja.
-    private static let headerBridgeScript = """
+    static let headerBridgeScript = """
     (function () {
       if (window.__semogaHeaderInstalled) { return; }
       window.__semogaHeaderInstalled = true;
@@ -1145,66 +1523,159 @@ struct WebView: UIViewRepresentable {
     })();
     """
 
-    /// Prefetch ringan halaman menu bawah (Home/Absen/Scan/Dropship/Resi)
-    /// dan dashboard saat browser idle, supaya pindah menu terasa lebih
-    /// cepat (v1.1.3). Hanya GET halaman yang memang ditautkan webapp,
-    /// satu origin, dibatasi jumlahnya, dan tidak pernah menyentuh
-    /// tautan aksi (logout, hapus, dsb). Bila WKWebView mengabaikan
-    /// rel=prefetch, skrip ini tidak berpengaruh apa-apa.
-    private static let prefetchScript = """
+    /// Bridge tab menu bawah (v1.2.0). Menu bawah webapp (Home, Absen,
+    /// Scan, Dropship, Resi) dicegat di sini: ketukan tidak memuat
+    /// ulang halaman, melainkan dikirim ke native yang menukar
+    /// webview tab yang dipertahankan hidup, persis tab native.
+    /// Skrip ini juga melaporkan URL kelima tab (untuk pemanasan tab
+    /// di latar belakang) dan menyediakan __semogaTabBusy supaya
+    /// penyegaran latar belakang tidak menimpa halaman yang sedang
+    /// dipakai (modal terbuka, form terisi/fokus, sesi scanner).
+    /// Menggantikan rel=prefetch v1.1.3 yang dukungannya di WKWebView
+    /// diragukan; pemanasan webview sungguhan yang bekerja sekarang.
+    static let tabBridgeScript = """
     (function () {
-      if (window.__semogaPrefetchInstalled) { return; }
-      window.__semogaPrefetchInstalled = true;
-      var LABELS = ['home', 'absen', 'scan', 'dropship', 'resi', 'dashboard'];
-      var BLOCKED = ['logout', 'keluar', 'delete', 'hapus', 'sign-out', 'signout'];
-      var ran = false;
-      function run() {
-        if (ran) { return; }
-        ran = true;
+      if (window.__semogaTabsInstalled) { return; }
+      window.__semogaTabsInstalled = true;
+      var TABS = { home: 'home', absen: 'absen', scan: 'scan',
+                   dropship: 'dropship', resi: 'resi' };
+      var BLOCKED = ['logout', 'keluar', 'delete', 'hapus',
+                     'sign-out', 'signout'];
+      var lastDiscovery = '';
+
+      function labelOf(el) {
+        return ((el && el.textContent) || '')
+          .replace(/\\s+/g, ' ').trim().toLowerCase();
+      }
+      function tabOfLabel(label) {
+        for (var key in TABS) {
+          if (label === key || label.indexOf(key + ' ') === 0) {
+            return TABS[key];
+          }
+        }
+        return null;
+      }
+      function isBlocked(href) {
+        var lower = href.toLowerCase();
+        for (var i = 0; i < BLOCKED.length; i++) {
+          if (lower.indexOf(BLOCKED[i]) !== -1) { return true; }
+        }
+        return false;
+      }
+      // Tautan dianggap menu bawah bila leluhurnya berciri navigasi
+      // bawah, atau posisinya menempel di dasar viewport. Syarat ini
+      // yang membedakan menu bawah dari tautan biasa berlabel sama
+      // (mis. tombol "Scan Resi" atau link "Home" di drawer), yang
+      // TIDAK boleh dicegat.
+      function isBottomNavLink(a) {
+        var node = a;
+        while (node && node !== document.body) {
+          var clsId = ((node.className && String(node.className)) + ' ' +
+                       (node.id || '')).toLowerCase();
+          if (clsId.indexOf('bottom-nav') !== -1 ||
+              clsId.indexOf('bottomnav') !== -1 ||
+              clsId.indexOf('nav-bottom') !== -1 ||
+              clsId.indexOf('mobile-nav') !== -1 ||
+              clsId.indexOf('tab-bar') !== -1 ||
+              clsId.indexOf('tabbar') !== -1) {
+            return true;
+          }
+          node = node.parentElement;
+        }
         try {
-          var seen = {};
-          var count = 0;
-          var links = document.querySelectorAll('a[href]');
-          for (var i = 0; i < links.length && count < 6; i++) {
-            var href = links[i].href || '';
-            var label = (links[i].textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            if (!href || href.indexOf(window.location.origin) !== 0) { continue; }
-            if (href === window.location.href || seen[href]) { continue; }
-            var path = href.toLowerCase();
-            var blocked = false;
-            for (var b = 0; b < BLOCKED.length; b++) {
-              if (path.indexOf(BLOCKED[b]) !== -1) { blocked = true; break; }
-            }
-            if (blocked) { continue; }
-            var wanted = false;
-            for (var j = 0; j < LABELS.length; j++) {
-              if (label === LABELS[j] || label.indexOf(LABELS[j]) === 0) {
-                wanted = true; break;
-              }
-            }
-            if (!wanted) { continue; }
-            seen[href] = true;
-            var link = document.createElement('link');
-            link.rel = 'prefetch';
-            link.href = href;
-            document.head.appendChild(link);
-            count++;
+          var rect = a.getBoundingClientRect();
+          var vh = window.innerHeight || 0;
+          if (vh > 0 && rect.height > 0 &&
+              rect.bottom >= vh - 100 && rect.top > vh * 0.72) {
+            return true;
           }
         } catch (e) {}
+        return false;
       }
-      function schedule() {
-        if (window.requestIdleCallback) {
-          window.requestIdleCallback(run, { timeout: 3000 });
-        } else {
-          setTimeout(run, 2000);
+      function tabLinkInfo(a) {
+        if (!a || !a.href) { return null; }
+        if (a.href.indexOf(window.location.origin) !== 0) { return null; }
+        if (isBlocked(a.href)) { return null; }
+        var tab = tabOfLabel(labelOf(a));
+        if (!tab) { return null; }
+        if (!isBottomNavLink(a)) { return null; }
+        return { tab: tab, href: a.href };
+      }
+      function post(msg) {
+        try { window.webkit.messageHandlers.tabs.postMessage(msg); }
+        catch (e) {}
+      }
+
+      document.addEventListener('click', function (event) {
+        var a = event.target && event.target.closest
+          ? event.target.closest('a[href]') : null;
+        var info = tabLinkInfo(a);
+        if (!info) { return; }
+        event.preventDefault();
+        event.stopPropagation();
+        post({ action: 'tap', tab: info.tab, href: info.href });
+      }, true);
+
+      // Laporkan URL kelima tab untuk pemanasan di latar belakang.
+      // Hanya tautan menu bawah yang dihitung; didedupe per halaman.
+      function discover() {
+        var links = {};
+        var anchors = document.querySelectorAll('a[href]');
+        for (var i = 0; i < anchors.length; i++) {
+          var info = tabLinkInfo(anchors[i]);
+          if (info && !links[info.tab]) {
+            links[info.tab] = info.href;
+          }
         }
+        var key = JSON.stringify(links);
+        if (key === lastDiscovery || key === '{}') { return; }
+        lastDiscovery = key;
+        post({ action: 'discover', links: links });
       }
-      if (document.readyState === 'complete') { schedule(); }
-      else { window.addEventListener('load', schedule); }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', discover);
+      } else {
+        discover();
+      }
+      window.addEventListener('load', discover);
+      setTimeout(discover, 1500);
+
+      // Halaman sibuk = jangan disegarkan di latar belakang.
+      window.__semogaTabBusy = function () {
+        try {
+          if (document.documentElement.classList
+                .contains('semoga-native-scanning')) { return true; }
+          var overlays = document.querySelectorAll(
+            '.modal.show, .modal.in, .modal.open, [role="dialog"]');
+          for (var i = 0; i < overlays.length; i++) {
+            var style = window.getComputedStyle
+              ? getComputedStyle(overlays[i]) : null;
+            if (style && style.display !== 'none' &&
+                style.visibility !== 'hidden') { return true; }
+          }
+          var active = document.activeElement;
+          if (active && (active.tagName === 'INPUT' ||
+                         active.tagName === 'TEXTAREA' ||
+                         active.tagName === 'SELECT')) {
+            return true;
+          }
+          var fields = document.querySelectorAll('input, textarea');
+          for (var j = 0; j < fields.length; j++) {
+            var f = fields[j];
+            var type = (f.getAttribute('type') || 'text').toLowerCase();
+            if (type === 'hidden' || type === 'checkbox' ||
+                type === 'radio' || type === 'submit' ||
+                type === 'button' || type === 'file') { continue; }
+            if (f.value && f.value !== f.defaultValue) { return true; }
+          }
+        } catch (e) {}
+        return false;
+      };
     })();
     """
+}
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
+final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                              WKDownloadDelegate, WKScriptMessageHandler,
                              CLLocationManagerDelegate {
         weak var webView: WKWebView?
@@ -1213,6 +1684,12 @@ struct WebView: UIViewRepresentable {
         private let onLoadSuccess: () -> Void
         private let onThemeColor: (UIColor) -> Void
         private let onHeaderState: (NativeHeaderState) -> Void
+        private let onTabTap: (SemogaTab, URL?) -> Void
+        private let onTabLinks: ([SemogaTab: URL]) -> Void
+        /// True bila webview ini tab yang sedang tampil. Snapshot,
+        /// petunjuk header dari URL, dan scanner hanya untuk tab aktif;
+        /// tab latar yang dipanaskan tidak boleh mengotori tampilan.
+        private let isActive: () -> Bool
 
         // MARK: Transisi halaman (snapshot crossfade)
         /// Overlay snapshot halaman sebelumnya selama halaman baru dimuat,
@@ -1223,7 +1700,7 @@ struct WebView: UIViewRepresentable {
         private var shouldSnapshotNextNavigation = false
 
         // MARK: Scanner native
-        private var scannerPresented = false
+        var scannerPresented = false
 
         // MARK: Geolocation native
         private lazy var locationManager: CLLocationManager = {
@@ -1245,11 +1722,25 @@ struct WebView: UIViewRepresentable {
         init(onLoadFailure: @escaping (Error) -> Void,
              onLoadSuccess: @escaping () -> Void,
              onThemeColor: @escaping (UIColor) -> Void,
-             onHeaderState: @escaping (NativeHeaderState) -> Void) {
+             onHeaderState: @escaping (NativeHeaderState) -> Void,
+             onTabTap: @escaping (SemogaTab, URL?) -> Void = { _, _ in },
+             onTabLinks: @escaping ([SemogaTab: URL]) -> Void = { _ in },
+             isActive: @escaping () -> Bool = { true }) {
             self.onLoadFailure = onLoadFailure
             self.onLoadSuccess = onLoadSuccess
             self.onThemeColor = onThemeColor
             self.onHeaderState = onHeaderState
+            self.onTabTap = onTabTap
+            self.onTabLinks = onTabLinks
+            self.isActive = isActive
+        }
+
+        /// Segarkan halaman di latar belakang di balik snapshot
+        /// tampilan lama (dipakai saat kembali ke tab yang basi).
+        func refreshWithSnapshot() {
+            guard let webView = webView else { return }
+            showSnapshotOverlay(of: webView)
+            webView.reload()
         }
 
         // MARK: - Navigasi
@@ -1288,7 +1779,7 @@ struct WebView: UIViewRepresentable {
             // snapshot crossfade. Back/forward dilewati karena gesture
             // back native sudah punya animasi snapshot sendiri; iframe
             // dan muat pertama juga tidak di-snapshot.
-            if hasLoadedPage,
+            if hasLoadedPage, isActive(),
                navigationAction.targetFrame?.isMainFrame == true,
                scheme == "http" || scheme == "https" {
                 switch navigationAction.navigationType {
@@ -1304,7 +1795,7 @@ struct WebView: UIViewRepresentable {
             // sempat tampil di atas halaman yang header-nya sendiri.
             // Deteksi DOM bridge header tetap yang memutuskan akhir;
             // ini hanya mendahului supaya transisinya tidak berkedip.
-            if navigationAction.targetFrame?.isMainFrame == true {
+            if isActive(), navigationAction.targetFrame?.isMainFrame == true {
                 let path = url.path.lowercased()
                 if path.contains("scanout") || path.contains("mobile_scan") {
                     var state = NativeHeaderState()
@@ -1534,7 +2025,33 @@ struct WebView: UIViewRepresentable {
 
         // MARK: - Scanner native & warna tema: pesan dari JS
 
+        private func handleTabsMessage(_ body: [String: Any]) {
+            guard let action = body["action"] as? String else { return }
+            if action == "tap",
+               let raw = body["tab"] as? String,
+               let tab = SemogaTab(rawValue: raw) {
+                let href = (body["href"] as? String).flatMap { URL(string: $0) }
+                onTabTap(tab, href)
+            } else if action == "discover",
+                      let links = body["links"] as? [String: Any] {
+                var urls: [SemogaTab: URL] = [:]
+                for (key, value) in links {
+                    if let tab = SemogaTab(rawValue: key),
+                       let text = value as? String,
+                       let url = URL(string: text) {
+                        urls[tab] = url
+                    }
+                }
+                if !urls.isEmpty {
+                    onTabLinks(urls)
+                }
+            }
+        }
+
         private func handleScannerMessage() {
+            // Scanner hanya dari tab yang sedang tampil; tab latar
+            // yang dipanaskan tidak boleh memunculkan scanner.
+            guard isActive() else { return }
             // Scanner sudah tampil: panggilan berikutnya bergabung ke
             // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
             // Dulu keadaan ini memanggil __semogaScanCancel yang
@@ -1671,6 +2188,12 @@ struct WebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
+            if message.name == "tabs" {
+                if let body = message.body as? [String: Any] {
+                    handleTabsMessage(body)
+                }
+                return
+            }
             if message.name == "scanner" {
                 handleScannerMessage()
                 return
@@ -1942,4 +2465,4 @@ struct WebView: UIViewRepresentable {
             }
         }
     }
-}
+
