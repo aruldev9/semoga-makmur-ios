@@ -89,8 +89,9 @@ SemogaMakmur/
 
 - Menekan **Scan Resi**/**Scanner** di webapp membuka scanner barcode/QR
   native iPhone (bukan kamera web); hasil bacaan otomatis masuk ke kolom
-  manual modal scanner dan tombol OK ditekan untuk Anda. Menutup scanner
-  native mengembalikan modal web ke keadaan manual (bisa ketik sendiri).
+  manual modal scanner dan tombol OK ditekan untuk Anda. Modal kamera
+  web tidak pernah ditampilkan; menutup scanner native menutup modal
+  web sekalian dan mengembalikan Anda bersih ke halaman.
 - Warna strip status bar mengikuti warna tema webapp (mode gelap navy,
   mode terang putih), tanpa garis pemisah.
 - Pindah halaman memakai snapshot crossfade, tanpa flash putih.
@@ -107,5 +108,19 @@ SemogaMakmur/
   memakai header web-nya sendiri karena isinya tombol aksi halaman itu.
 - Warna header native dan strip status bar mengikuti tema webapp
   (putih di mode terang, slate/navy di mode gelap).
-- Tekan lama 3 detik untuk ganti server kini areanya tepat di bawah
-  header native di pojok kiri atas.
+- Tekan lama 3 detik untuk ganti server areanya di pojok kanan bawah,
+  di atas menu bawah.
+
+## Perbaikan v1.1.3
+
+- Modal scanner web disembunyikan berlapis selama scanner native aktif
+  (CSS blanket + penandaan overlay berciri scanner), termasuk keadaan
+  error kamera; class sesi dibersihkan hanya setelah modal web
+  benar-benar tertutup, jadi tidak ada modal web yang muncul menutupi
+  scanner native. Presentasi scanner native tanpa animasi, latar
+  hitam opak full-screen.
+- Pindah menu lebih cepat: overlay snapshot transisi dilepas sesaat
+  setelah halaman baru commit (tidak menunggu muat penuh), observer
+  bridge dirampingkan (header hanya mengamati subtree header, scanner
+  hanya selama sesi scan), dan halaman menu bawah di-prefetch ringan
+  saat idle.
