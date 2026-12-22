@@ -318,21 +318,139 @@ struct WebView: UIViewRepresentable {
       });
       // gdRetakePhoto didefinisikan script sidebar webapp setelah
       // bridge ini dan bisa terdefinisi ulang saat navigasi
-      // fragment, jadi periksa berkala dan bungkus ulang bila perlu.
-      setInterval(function () {
-        var fn = window.gdRetakePhoto;
-        if (typeof fn === 'function' && !fn.__semogaWrapped) {
-          var wrapped = function () {
+      // fragment. v1.1.9: perangkap setter supaya definisi ulang
+      // langsung terbungkus (celah interval 700 ms membuat Ambil
+      // Ulang kadang membuka kamera web/tidak merespons), plus
+      // interval sebagai cadangan. Setiap ketukan Ambil Ulang
+      // membuka kamera foto native; bila gdTakeNativePhoto belum
+      // ada, tunggu sebentar lalu coba lagi, jangan jatuh ke
+      // kamera web. Batal dari kamera native menolak promise
+      // "User cancelled" dan pending dibersihkan, jadi ketukan
+      // berikutnya selalu bisa membuka lagi.
+      var retakeOriginal = null;
+      function wrapRetake(fn) {
+        if (typeof fn !== 'function' || fn.__semogaWrapped) { return fn; }
+        var wrapped = function () {
+          var tries = 0;
+          (function attempt() {
             if (typeof window.gdTakeNativePhoto === 'function') {
               window.gdTakeNativePhoto();
+            } else if (tries < 10) {
+              tries += 1;
+              setTimeout(attempt, 150);
             } else {
               fn();
             }
-          };
-          wrapped.__semogaWrapped = true;
-          window.gdRetakePhoto = wrapped;
+          })();
+        };
+        wrapped.__semogaWrapped = true;
+        wrapped.__semogaOriginal = fn;
+        return wrapped;
+      }
+      try {
+        Object.defineProperty(window, 'gdRetakePhoto', {
+          configurable: true,
+          enumerable: true,
+          get: function () { return retakeOriginal; },
+          set: function (fn) { retakeOriginal = wrapRetake(fn); }
+        });
+      } catch (e) { /* interval di bawah tetap menjaga */ }
+      setInterval(function () {
+        var fn = window.gdRetakePhoto;
+        if (typeof fn === 'function' && !fn.__semogaWrapped) {
+          window.gdRetakePhoto = wrapRetake(fn);
         }
       }, 700);
+      // v1.1.9: popup hasil foto webapp tidak punya tombol close
+      // dan tidak hilang saat pindah menu. Bridge menyuntik tombol
+      // X di pojok popup preview (Hasil Foto / Ambil Ulang+Simpan)
+      // dan menutup popup + modal form/kamera dropship bersih
+      // (backdrop hilang, scroll pulih) saat menu bawah diketuk
+      // atau halaman berpindah. Scanner/CCTV tidak disentuh.
+      function dropshipPopupRoot(el) {
+        var node = el;
+        for (var i = 0; i < 8 && node && node !== document.body; i += 1) {
+          var cls = (node.className && node.className.toString()) || '';
+          if (/modal|popup|sheet|dialog|overlay/i.test(cls) ||
+              node.getAttribute('role') === 'dialog') { return node; }
+          node = node.parentElement;
+        }
+        return el;
+      }
+      function closeDropshipPopups() {
+        var closed = false;
+        var candidates = document.querySelectorAll(
+          '.modal, [role="dialog"], .popup, .sheet');
+        candidates.forEach(function (node) {
+          var text = node.textContent || '';
+          if (/Hasil Foto|Data Dropship|Ambil Ulang/.test(text) &&
+              node.offsetParent !== null) {
+            node.style.display = 'none';
+            node.classList.remove('show', 'open', 'active');
+            closed = true;
+          }
+        });
+        document.querySelectorAll(
+          '.modal-backdrop, .backdrop, .overlay-backdrop').forEach(
+          function (node) { node.remove(); });
+        document.body.classList.remove('modal-open');
+        document.body.style.overflow = '';
+        document.documentElement.style.overflow = '';
+        return closed;
+      }
+      window.__semogaCloseDropshipPopups = closeDropshipPopups;
+      function injectPreviewClose() {
+        var buttons = document.querySelectorAll('button, a');
+        var retake = null;
+        buttons.forEach(function (b) {
+          if ((b.textContent || '').trim() === 'Ambil Ulang') { retake = b; }
+        });
+        if (!retake) { return; }
+        var root = dropshipPopupRoot(retake);
+        if (!root || root.querySelector('[data-semoga-preview-close]')) { return; }
+        // Webapp sudah punya close sendiri: jangan dobel.
+        var hasClose = false;
+        root.querySelectorAll('button, a').forEach(function (b) {
+          var label = (b.getAttribute('aria-label') || b.textContent || '').trim();
+          if (/^(x|\\u00D7|tutup|close)$/i.test(label)) { hasClose = true; }
+        });
+        if (hasClose) { return; }
+        var closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.textContent = '\\u00D7';
+        closeBtn.setAttribute('data-semoga-preview-close', '1');
+        closeBtn.setAttribute('aria-label', 'Tutup hasil foto');
+        closeBtn.style.cssText = 'position:absolute;top:10px;right:10px;' +
+          'width:40px;height:40px;border-radius:20px;border:none;' +
+          'background:rgba(0,0,0,0.55);color:#fff;font-size:24px;' +
+          'line-height:40px;text-align:center;z-index:2147483647;' +
+          'cursor:pointer;padding:0;';
+        if (getComputedStyle(root).position === 'static') {
+          root.style.position = 'relative';
+        }
+        closeBtn.addEventListener('click', function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeDropshipPopups();
+        });
+        root.appendChild(closeBtn);
+      }
+      setInterval(injectPreviewClose, 500);
+      document.addEventListener('click', function (event) {
+        var target = event.target;
+        var link = target.closest ? target.closest('a, button') : null;
+        if (!link) { return; }
+        // Ketukan di dalam popup (Ambil Ulang/Simpan/X) bukan pindah menu.
+        if (link.closest && link.closest('.modal, [role="dialog"]')) { return; }
+        var label = (link.textContent || '').trim();
+        var href = link.getAttribute('href') || '';
+        if (/^(Home|Absen|Scan|Dropship|Resi)$/.test(label) ||
+            /\\/(dashboard|attendance|scanout|picking|resi)/.test(href)) {
+          closeDropshipPopups();
+        }
+      }, true);
+      window.addEventListener('popstate', closeDropshipPopups);
+      window.addEventListener('hashchange', closeDropshipPopups);
     })();
     """
 
@@ -2337,6 +2455,7 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
+        private var lastKnownUserName = ""
 
         // MARK: Geolocation native
         private lazy var locationManager: CLLocationManager = {
@@ -2711,6 +2830,7 @@ struct WebView: UIViewRepresentable {
             photoCameraPresented = true
             let camera = NativePhotoCameraViewController()
             camera.initialFacing = body["facing"] as? String ?? "environment"
+            camera.watermarkUserName = lastKnownUserName
             // Full-screen sungguhan, diset sebelum present (v1.1.2).
             camera.modalPresentationStyle = .fullScreen
             camera.onPhoto = { [weak self] dataURL in
@@ -2757,6 +2877,7 @@ struct WebView: UIViewRepresentable {
             }
             if let name = body["userName"] as? String, !name.isEmpty {
                 state.userName = name
+                self.lastKnownUserName = name
             }
             state.bellHasIndicator = (body["bellDot"] as? NSNumber)?.boolValue ?? false
             DispatchQueue.main.async { [weak self] in
