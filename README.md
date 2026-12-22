@@ -29,7 +29,7 @@ saat pertama kali mengakses jaringan lokal iOS akan meminta izin —
 pilih **Izinkan**.
 
 Untuk mengganti server di kemudian hari tanpa build ulang: **tekan
-lama 3 detik di pojok kiri atas layar** (di bawah status bar) untuk
+lama 3 detik di pojok kanan bawah layar** (di atas menu bawah) untuk
 membuka layar pengaturan lagi.
 
 Kalau server tidak bisa dibuka, aplikasi menampilkan layar error
@@ -77,7 +77,7 @@ project.yml                     Spesifikasi XcodeGen (target, Info.plist, izin)
 SemogaMakmur/
   SemogaMakmurApp.swift         Titik masuk aplikasi
   ContentView.swift             Layar utama, header native, layar error
-  WebView.swift                 WKWebView + bridge lokasi/scanner/tema/header, transisi halaman
+  WebView.swift                 WKWebView per tab menu + bridge lokasi/scanner/tema/header/tab, transisi halaman
   NativeHeaderView.swift        Header native (logo, lonceng, avatar)
   NativeScannerView.swift       Scanner barcode/QR native (AVFoundation)
   AppSettings.swift             Alamat server (UserDefaults)
@@ -124,3 +124,24 @@ SemogaMakmur/
   bridge dirampingkan (header hanya mengamati subtree header, scanner
   hanya selama sesi scan), dan halaman menu bawah di-prefetch ringan
   saat idle.
+
+## Pindah halaman instan (v1.2.0)
+
+- Menu bawah (Home, Absen, Scan, Dropship, Resi) kini berperilaku
+  seperti tab aplikasi native: satu webview dipertahankan hidup per
+  tab, mengetuk menu lain menukar tampilan seketika tanpa memuat
+  ulang dari jaringan. Halaman, posisi scroll, dan keadaan tiap tab
+  utuh saat kembali.
+- Tab yang belum pernah dibuka dipanaskan satu per satu di latar
+  belakang setelah aplikasi idle (jeda antar tab), supaya ketukan
+  pertama pun instan. Pemanasan hanya membuka halaman tab, tidak
+  memicu aksi apa pun.
+- Data tidak basi berkepanjangan: kembali ke tab yang halamannya
+  sudah lebih tua dari 60 detik (Scanout 30 detik) menyegarkan
+  halaman di latar belakang, kecuali halaman sedang dipakai (modal
+  terbuka, form terisi, scanner aktif) — yang sedang diisi tidak
+  pernah di-reload paksa.
+- Mengunduh semua halaman HTML memang tidak bisa (data live, sesi
+  login, dan keamanan per pengguna), jadi rasa "full native"-nya
+  diwujudkan dengan webview keep-alive + pemanasan + cache persisten
+  bawaan WKWebView. Bug webapp tetap cukup difix sekali di server.
