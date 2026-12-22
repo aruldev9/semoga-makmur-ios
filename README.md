@@ -474,3 +474,23 @@ SemogaMakmur/
   sesi dijaga generasi yang sama. CCTV Video Packing dan
   WhatsApp Scan QR tetap kamera web asli, modul foto/selfie
   tetap kamera foto native.
+
+## Perbaikan v1.1.17
+
+- **Judul modal scanner per modul dikenali generik.** Ternyata
+  modal scanner di Daftar Barang berjudul "Scanner Daftar
+  Barang", bukan "Scanner Barcode"/"Scanner Scan Out" yang
+  selama ini dideteksi — judul yang tidak dikenal membuat modal
+  webnya tidak tertandai sembunyi/tertutup bersih dan native
+  scanner terasa nyangkut. Menu lain kemungkinan memakai pola
+  yang sama, jadi deteksinya sekarang generik untuk semua menu:
+  judul "Scanner <nama modul>" apa pun (mis. Scanner Daftar
+  Barang, Scanner Wave Picking, Scanner Tugas Packing, Scanner
+  Susun Rak) dianggap modal scanner, termasuk modal custom
+  overlay fixed tanpa class modal/scanner. Siklus Daftar Barang
+  dan menu scanner lain — buka, hasil/batal X, buka lagi —
+  selalu memakai scanner native dan tidak nyangkut. Dua
+  pengecualian tetap kamera web asli: CCTV Video Packing (frasa
+  "Scanner otomatis merekam" di modalnya bukan judul scanner)
+  dan WhatsApp Scan QR. Modul foto/selfie tetap kamera foto
+  native.
