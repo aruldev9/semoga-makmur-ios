@@ -549,7 +549,12 @@ struct WebView: UIViewRepresentable {
       window.InfiNativeScanner = Object.freeze({
         isAvailable: function () { return true; },
         scan: function () {
-          if (pending && pending.promise) { return pending.promise; }
+          if (pending && pending.promise) {
+            try {
+              window.webkit.messageHandlers.scanner.postMessage({ action: 'open', direct: true });
+            } catch (e) {}
+            return pending.promise;
+          }
           var promise = new Promise(function (resolve, reject) {
             pending = { resolve: resolve, reject: reject, promise: null };
             try {
@@ -1962,14 +1967,14 @@ struct WebView: UIViewRepresentable {
         if (isScanButton) {
           lastScanTapAt = Date.now();
           lastCctvTapAt = 0;
-          // Ketukan eksplisit pengguna selalu boleh membuka scanner
-          // lagi, walau baru saja scan berhasil/batal: jendela
-          // suppress hanya untuk pemicu ulang otomatis webapp.
-          // Tanpa ini buka-ulang cepat ditolak AbortError dan
-          // webapp menampilkan toast "Kamera barcode tidak dapat
-          // dibuka."
           suppressUntil = 0;
-          beginVisualSession();
+          // Bila window.InfiNativeScanner tersedia, MobileScanner memanggil
+          // scanner native secara langsung tanpa getUserMedia. Jangan mulai
+          // visual session di fase capture agar tombol/modal di Daftar Barang,
+          // Header, dan Scanout tidak pernah disembunyikan atau macet.
+          if (!window.InfiNativeScanner) {
+            beginVisualSession();
+          }
         }
       }, true);
 
