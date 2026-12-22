@@ -184,3 +184,41 @@ SemogaMakmur/
   (tanpa dialog error kamera/blank hitam); kamera tidak tampil
   lagi sendiri tanpa ketukan pengguna, jepret ulang lewat tombol
   jepret/preview. Foto tidak disimpan ke galeri.
+
+## Perbaikan v1.1.7
+
+- **Modul CCTV Video Packing tidak blank hitam lagi.** Tombol "CCTV
+  Video Packing (Kamera Full & Scanner)" di header `/scanout`
+  membuka modal "Video Packing" (kamera video kontinu gaya CCTV,
+  scanner resi bawaan di kamera yang sama, rekaman mulai otomatis
+  saat resi terdeteksi, unggah ke Telegram). Karena halamannya
+  `/scanout`, bridge sebelumnya memperlakukannya sebagai konteks
+  scanner dan menyembunyikan/membelokkan kameranya. Sekarang
+  konteks CCTV dikecualikan total dari scanner native, kamera foto
+  native, dan penyembunyian modal: `getUserMedia` diteruskan ke
+  implementasi asli webview, jadi video kontinu, scanner resi
+  bawaan, dan rekaman otomatis webapp berjalan apa adanya. Setelah
+  modal CCTV ditutup, tombol Scan Resi di halaman yang sama tetap
+  memakai scanner barcode native.
+- **Foto dropship/kunjungan masuk lewat handler jepret webapp.**
+  Webapp punya sistem watermark yang digambar handler jepretnya
+  sendiri, jadi injeksi data URL langsung (v1.1.6) bisa melewati
+  watermark dan preview. Sekarang hasil jepretan kamera foto
+  native dimasukkan lewat handler jepret webapp: bila
+  `canvas.captureStream` didukung, foto native menjadi stream yang
+  dipasang ke elemen video modal dan tombol jepret webapp diklik
+  setelah frame pertama tampil; bila tidak (WKWebView umumnya
+  tidak mendukung `captureStream`, dan blob video pendek dari foto
+  tidak bisa dibuat tanpa `captureStream`/`MediaRecorder` canvas),
+  foto native disubstitusikan saat handler menggambar elemen video
+  ke canvas (`drawImage(video)`), sehingga watermark, preview, dan
+  input tersembunyi webapp berjalan persis seperti jepretan
+  kameranya sendiri. Tombol jepret lingkaran ikon-saja di
+  kunjungan/dropship dikenali dari posisinya di dekat elemen video.
+  Bila handler tidak menghasilkan apa-apa yang teramati, jalur
+  terakhir tetap injeksi data URL ke input yang terdeteksi plus
+  preview foto di dalam form; nama input tidak ditebak untuk
+  dibuat sendiri karena server belum tentu menerimanya. Batal
+  kamera tetap kembali bersih tanpa blank hitam, modal kamera web
+  tidak terlihat selama kamera native, dan scanner tetap khusus
+  modul scanner.
