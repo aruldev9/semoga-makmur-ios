@@ -557,6 +557,7 @@ struct WebView: UIViewRepresentable {
       // bisa setelah jendela abaikan lewat.
       var sessionActive = false;
       var suppressUntil = 0;
+      var lastScanEndedAt = 0;
       // Ketukan tombol scan terakhir (v1.1.6): sinyal konteks scanner
       // untuk getUserMedia yang dipanggil sesaat setelah tombol Scan
       // Resi/Scanner/Buka Scanner diketuk, sebelum modal scanner
@@ -1055,8 +1056,9 @@ struct WebView: UIViewRepresentable {
       // tertutup, BARU bersihkan class sesi — supaya modal error tidak
       // berkedip muncul di antara penutupan scanner native dan modal
       // web tertutup (gejala di screenshot fatchur).
-      function closeModalThenEndSession() {
-        var generation = visualGeneration;
+      function closeModalThenEndSession(expectedGen) {
+        var generation = (expectedGen !== undefined) ? expectedGen : visualGeneration;
+        if (generation !== visualGeneration || sessionActive) { return; }
         var modal = findScannerModal();
         if (modal && modalStillOpen(modal)) {
           clickCloseButton(modal);
@@ -1783,7 +1785,8 @@ struct WebView: UIViewRepresentable {
         // sinkron, dan percobaan itu harus tertahan jendela ini.
         sessionActive = false;
         lastScanTapAt = 0;
-        suppressUntil = Date.now() + 2000;
+        lastScanEndedAt = Date.now();
+        suppressUntil = lastScanEndedAt + 2000;
         var sessionPending = pending; pending = [];
         var generation = visualGeneration;
         var done = injectResult(value);
@@ -1807,17 +1810,19 @@ struct WebView: UIViewRepresentable {
         }, done ? 450 : 800);
         // Beri handler OK waktu menutup modalnya sendiri, lalu pastikan
         // tertutup sebelum class sesi dibersihkan.
-        setTimeout(closeModalThenEndSession, done ? 700 : 1100);
+        setTimeout(function () { closeModalThenEndSession(generation); }, done ? 700 : 1100);
       };
       window.__semogaScanCancel = function () {
         sessionActive = false;
         lastScanTapAt = 0;
-        suppressUntil = Date.now() + 1500;
+        lastScanEndedAt = Date.now();
+        suppressUntil = lastScanEndedAt + 1500;
+        var generation = visualGeneration;
         rejectAll('NotAllowedError', 'Scanner native ditutup pengguna.');
         sweepScannerErrorsBriefly();
         // Batal: modal web ditutup sekalian dan class sesi dibersihkan
         // hanya setelah modal benar-benar tertutup/terpaksa disembunyikan.
-        closeModalThenEndSession();
+        closeModalThenEndSession(generation);
       };
 
       // Sembunyikan modal sedini mungkin: saat tombol scan diketuk
@@ -1964,15 +1969,16 @@ struct WebView: UIViewRepresentable {
         // sembunyikan berlapis sekarang juga, sebelum scanner native
         // tampil (presentasi native tanpa animasi, latar hitam opak).
         beginVisualSession();
-        if (Date.now() < suppressUntil) {
+        if (Date.now() < suppressUntil && lastUserTapAt <= lastScanEndedAt) {
           // Pemicu ulang otomatis webapp sesaat setelah hasil/batal
-          // (ketukan eksplisit pengguna sudah membersihkan
-          // suppressUntil di handler klik). Jangan di-reject:
-          // penolakan itulah yang memunculkan toast "Kamera barcode
-          // tidak dapat dibuka." Selesaikan dengan stream kosong,
-          // sapu toast error, dan biarkan cleanup menutup modal web.
+          // (ketukan pengguna sesudah scan berakhir sudah diizinkan
+          // membuka ulang). Jangan di-reject: penolakan itulah yang
+          // memunculkan toast "Kamera barcode tidak dapat dibuka."
+          // Selesaikan dengan stream kosong, sapu toast error, dan
+          // biarkan cleanup menutup modal web.
+          var supGen = visualGeneration;
           sweepScannerErrorsBriefly();
-          setTimeout(closeModalThenEndSession, 300);
+          setTimeout(function () { closeModalThenEndSession(supGen); }, 300);
           try {
             return Promise.resolve(new MediaStream());
           } catch (e) {
@@ -1980,6 +1986,7 @@ struct WebView: UIViewRepresentable {
               'Scanner native baru selesai, pemicu ulang diabaikan.'));
           }
         }
+        suppressUntil = 0;
         sessionActive = true;
         return new Promise(function (resolve, reject) {
           pending.push({ resolve: resolve, reject: reject });
@@ -2678,6 +2685,7 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
+        private weak var presentedPhotoCamera: NativePhotoCameraViewController?
 
         // MARK: Geolocation native
         /// Satu permintaan getCurrentPosition yang sedang menunggu fix.
@@ -2705,8 +2713,10 @@ struct WebView: UIViewRepresentable {
         private var cachedLocation: CLLocation?
         /// Permintaan getCurrentPosition yang menunggu, per id.
         private var pendingOneShots: [Int: GeoRequest] = [:]
-        /// Id watchPosition yang aktif.
+        /// Id watchPosition yang aktif beserta waktu mulai & akurasi terbaik.
         private var watchIds: Set<Int> = []
+        private var watchStartedAt: [Int: Date] = [:]
+        private var watchBestAccuracy: [Int: CLLocationDistance] = [:]
         /// Timer timeout per id permintaan.
         private var timeoutTimers: [Int: Timer] = [:]
         /// Timer "cukup menunggu perbaikan" per id: sesudah fix pertama
@@ -3099,27 +3109,27 @@ struct WebView: UIViewRepresentable {
         }
 
         private func handlePhotoCameraMessage(_ body: [String: Any]) {
-            // Jalur kontrak dropship (v1.1.8): hasil/batal diteruskan
-            // ke promise takePhoto() webapp, bukan ke bridge
-            // getUserMedia. Promise itu harus selalu selesai, jadi
-            // keadaan terhalang pun dijawab batal, tidak digantung.
             let isDropship = (body["dropship"] as? NSNumber)?.boolValue ?? false
             let cancelJS = isDropship
                 ? "window.__semogaDropshipPhotoCancel && window.__semogaDropshipPhotoCancel();"
                 : "window.__semogaPhotoCancel && window.__semogaPhotoCancel();"
-            // Kamera foto sudah tampil (atau scanner sedang tampil):
-            // panggilan berikutnya bergabung ke sesi yang sama di
-            // bridge JS, jadi di sini cukup abaikan. Khusus dropship,
-            // promise-nya dijawab batal supaya webapp tidak menunggu
-            // selamanya (bridge JS-nya sendiri sudah mendedupe
-            // panggilan selama satu promise berjalan).
-            guard !photoCameraPresented, !scannerPresented else {
-                if isDropship { evaluateScannerJS(cancelJS) }
-                return
+            if photoCameraPresented {
+                if let current = presentedPhotoCamera,
+                   current.view.window != nil || current.isBeingPresented {
+                    evaluateScannerJS(cancelJS)
+                    return
+                }
+                photoCameraPresented = false
+                presentedPhotoCamera = nil
             }
-            guard let top = topViewController() else {
-                evaluateScannerJS(cancelJS)
-                return
+            if scannerPresented {
+                if let current = presentedScanner,
+                   current.view.window != nil || current.isBeingPresented {
+                    evaluateScannerJS(cancelJS)
+                    return
+                }
+                scannerPresented = false
+                presentedScanner = nil
             }
             photoCameraPresented = true
             let camera = NativePhotoCameraViewController()
@@ -3129,9 +3139,10 @@ struct WebView: UIViewRepresentable {
             camera.onPhoto = { [weak self] dataURL in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
+                self.presentedPhotoCamera = nil
                 guard let data = try? JSONSerialization.data(withJSONObject: [dataURL]),
                       let jsonArray = String(data: data, encoding: .utf8) else {
-                    if isDropship { self.evaluateScannerJS(cancelJS) }
+                    self.evaluateScannerJS(cancelJS)
                     return
                 }
                 let literal = String(jsonArray.dropFirst().dropLast())
@@ -3144,10 +3155,52 @@ struct WebView: UIViewRepresentable {
             camera.onCancel = { [weak self] in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
+                self.presentedPhotoCamera = nil
                 self.evaluateScannerJS(cancelJS)
             }
-            // Tanpa animasi, sama seperti scanner (v1.1.3).
+            presentedPhotoCamera = camera
+            presentPhotoCamera(camera, cancelJS: cancelJS, attempt: 0)
+        }
+
+        private func presentPhotoCamera(_ camera: NativePhotoCameraViewController,
+                                        cancelJS: String,
+                                        attempt: Int) {
+            guard presentedPhotoCamera === camera else { return }
+            guard let top = topViewController() else {
+                if attempt < 10 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.presentPhotoCamera(camera, cancelJS: cancelJS, attempt: attempt + 1)
+                    }
+                } else {
+                    photoCameraPresented = false
+                    presentedPhotoCamera = nil
+                    evaluateScannerJS(cancelJS)
+                }
+                return
+            }
+            if top === camera { return }
+            if top.isBeingDismissed || top.isBeingPresented ||
+                top.transitionCoordinator != nil {
+                if attempt < 10 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.presentPhotoCamera(camera, cancelJS: cancelJS, attempt: attempt + 1)
+                    }
+                    return
+                }
+            }
             top.present(camera, animated: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self = self, self.presentedPhotoCamera === camera else { return }
+                if camera.view.window == nil && !camera.isBeingPresented {
+                    if attempt < 10 {
+                        self.presentPhotoCamera(camera, cancelJS: cancelJS, attempt: attempt + 1)
+                    } else {
+                        self.photoCameraPresented = false
+                        self.presentedPhotoCamera = nil
+                        self.evaluateScannerJS(cancelJS)
+                    }
+                }
+            }
         }
 
         private func evaluateScannerJS(_ script: String) {
@@ -3321,6 +3374,8 @@ struct WebView: UIViewRepresentable {
 
         private func handleWatchPosition(id: Int, options: [String: Any]) {
             watchIds.insert(id)
+            watchStartedAt[id] = Date()
+            watchBestAccuracy.removeValue(forKey: id)
             scheduleTimeout(id: id, options: options)
             // Hanya kirim cache yang segar+akurat; posisi kasar pertama
             // tidak dikirim, pembaruan segar menyusul dari GPS.
@@ -3328,6 +3383,7 @@ struct WebView: UIViewRepresentable {
                 (options["enableHighAccuracy"] as? NSNumber)?.boolValue == true
             if let cached = freshAccurateCache(options: options,
                                                highAccuracy: highAccuracy) {
+                watchBestAccuracy[id] = cached.horizontalAccuracy
                 resolveGeolocation(id: id, location: cached)
             }
             ensureLocationAuthorizationAndStart()
@@ -3345,26 +3401,25 @@ struct WebView: UIViewRepresentable {
                 rejectAllGeolocation(code: 1,
                                      message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Lokasi.")
             case .authorizedWhenInUse, .authorizedAlways:
-                requestTemporaryFullAccuracyIfNeeded()
-                startLocationUpdates()
+                requestTemporaryFullAccuracyIfNeeded { [weak self] in
+                    self?.startLocationUpdates()
+                }
             @unknown default:
                 startLocationUpdates()
             }
         }
 
-        /// Bila pengguna mematikan Precise Location untuk aplikasi
-        /// ini, iOS hanya memberi fix kasar (bisa meleset
-        /// berkilometer — watermark kemarin menunjukkan Kebonsari
-        /// Wetan padahal pengguna di Kedopok). Minta presisi penuh
-        /// sementara dengan purpose key dari Info.plist supaya iOS
-        /// menawarkan/mengizinkan fix GPS rapat untuk permintaan
-        /// ini. Tanpa kunci itu di Info.plist panggilan ini tidak
-        /// berpengaruh, jadi keduanya harus selalu berpasangan.
-        private func requestTemporaryFullAccuracyIfNeeded() {
-            guard locationManager.accuracyAuthorization == .reducedAccuracy
-            else { return }
+        private func requestTemporaryFullAccuracyIfNeeded(completion: @escaping () -> Void) {
+            guard locationManager.accuracyAuthorization == .reducedAccuracy else {
+                completion()
+                return
+            }
             locationManager.requestTemporaryFullAccuracyAuthorization(
-                withPurposeKey: "WatermarkLokasiPresisi")
+                withPurposeKey: "WatermarkLokasiPresisi") { _ in
+                DispatchQueue.main.async {
+                    completion()
+                }
+            }
         }
 
         private func startLocationUpdates() {
@@ -3382,6 +3437,8 @@ struct WebView: UIViewRepresentable {
         private func resetGeolocationState() {
             pendingOneShots.removeAll()
             watchIds.removeAll()
+            watchStartedAt.removeAll()
+            watchBestAccuracy.removeAll()
             timeoutTimers.values.forEach { $0.invalidate() }
             timeoutTimers.removeAll()
             settleTimers.values.forEach { $0.invalidate() }
@@ -3454,8 +3511,9 @@ struct WebView: UIViewRepresentable {
             guard !pendingOneShots.isEmpty || !watchIds.isEmpty else { return }
             switch manager.authorizationStatus {
             case .authorizedWhenInUse, .authorizedAlways:
-                requestTemporaryFullAccuracyIfNeeded()
-                startLocationUpdates()
+                requestTemporaryFullAccuracyIfNeeded { [weak self] in
+                    self?.startLocationUpdates()
+                }
             case .denied, .restricted:
                 rejectAllGeolocation(code: 1,
                                      message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Lokasi.")
@@ -3518,8 +3576,20 @@ struct WebView: UIViewRepresentable {
                     }
                 }
             }
-            // Watch menerima setiap fix segar yang valid.
+            // Watch: tahan fix seluler/Wi-Fi kasar (> 80m) selama 4 detik pertama
+            // agar koordinat pertama yang diterima webapp adalah fix GPS presisi.
             for id in watchIds {
+                let elapsed = Date().timeIntervalSince(watchStartedAt[id] ?? Date())
+                if location.horizontalAccuracy > 80 && elapsed < 4.0 && watchBestAccuracy[id] == nil {
+                    continue
+                }
+                if let prevBest = watchBestAccuracy[id],
+                   prevBest <= 35 && location.horizontalAccuracy > 100 {
+                    continue
+                }
+                if watchBestAccuracy[id] == nil || location.horizontalAccuracy < watchBestAccuracy[id]! {
+                    watchBestAccuracy[id] = location.horizontalAccuracy
+                }
                 cancelTimeout(id: id)
                 resolveGeolocation(id: id, location: location)
             }

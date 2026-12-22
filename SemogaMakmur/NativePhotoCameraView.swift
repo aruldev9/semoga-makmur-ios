@@ -290,6 +290,11 @@ final class NativePhotoCameraViewController: UIViewController,
                 return
             }
             self.session.addOutput(self.photoOutput)
+            self.session.commitConfiguration()
+
+            // Terapkan maxPhotoDimensions setelah commitConfiguration() agar
+            // device.activeFormat sudah sesuai preset .photo.
+            self.session.beginConfiguration()
             self.applyMaxPhotoDimensions(for: device)
             self.session.commitConfiguration()
 
@@ -353,6 +358,18 @@ final class NativePhotoCameraViewController: UIViewController,
         }
     }
 
+    private func stopSessionAndWait() {
+        let group = DispatchGroup()
+        group.enter()
+        sessionQueue.async { [weak self] in
+            if let self = self, self.session.isRunning {
+                self.session.stopRunning()
+            }
+            group.leave()
+        }
+        _ = group.wait(timeout: .now() + 0.8)
+    }
+
     // MARK: - Jepret
 
     @objc private func shutterTapped() {
@@ -379,20 +396,8 @@ final class NativePhotoCameraViewController: UIViewController,
         if photoOutput.supportedFlashModes.contains(desiredFlash) {
             settings.flashMode = desiredFlash
         }
-        // Dimensi tangkapan HANYA dari supportedMaxPhotoDimensions
-        // format aktif perangkat (lihat chosenMaxPhotoDimensions):
-        // nilai hasil hitungan sendiri (mis. skala 2560 px v1.1.10)
-        // melempar exception di capturePhoto. Di sini settings
-        // hanya diisi bila pilihan itu persis sama dengan yang
-        // sudah terpasang di output saat konfigurasi sesi; bila
-        // tidak, settings dibiarkan default dan output yang
-        // menentukan. Codec tidak diatur (default JPEG aman).
-        if let device = captureDevice,
-           let dimensions = chosenMaxPhotoDimensions(for: device),
-           dimensions.width == photoOutput.maxPhotoDimensions.width,
-           dimensions.height == photoOutput.maxPhotoDimensions.height {
-            settings.maxPhotoDimensions = dimensions
-        }
+        // Biarkan AVCapturePhotoSettings memakai maxPhotoDimensions bawaan
+        // dari photoOutput agar tidak pernah melempar exception mismatch.
         if let connection = photoOutput.connection(with: .video),
            connection.isVideoOrientationSupported {
             connection.videoOrientation = .portrait
@@ -477,8 +482,8 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func closeTapped() {
         guard !finished else { return }
         finished = true
-        stopSession()
         setTorch(on: false)
+        stopSessionAndWait()
         let callback = onCancel
         dismiss(animated: false) {
             callback?()
@@ -506,18 +511,17 @@ final class NativePhotoCameraViewController: UIViewController,
                 self.session.addInput(input)
                 self.currentInput = input
                 self.captureDevice = device
-                // Kamera baru = daftar dimensi resmi baru: pasang
-                // ulang supaya jepret berikutnya tidak memakai
-                // dimensi kamera sebelumnya.
-                self.applyMaxPhotoDimensions(for: device)
             } else if let old = self.currentInput, self.session.canAddInput(old) {
                 // Gagal ganti: kembalikan kamera sebelumnya.
                 self.session.addInput(old)
-                if let oldDevice = self.captureDevice {
-                    self.applyMaxPhotoDimensions(for: oldDevice)
-                }
             }
             self.session.commitConfiguration()
+
+            if let activeDevice = self.captureDevice {
+                self.session.beginConfiguration()
+                self.applyMaxPhotoDimensions(for: activeDevice)
+                self.session.commitConfiguration()
+            }
         }
     }
 
@@ -685,6 +689,8 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func previewSaveTapped() {
         guard !finished, let dataURL = capturedDataURL else { return }
         finished = true
+        setTorch(on: false)
+        stopSessionAndWait()
         let callback = onPhoto
         // Crossfade keluar ke preview webapp; foto diserahkan
         // MENTAH (watermark digambar webapp).
@@ -698,8 +704,8 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func previewCloseTapped() {
         guard !finished else { return }
         finished = true
-        stopSession()
         setTorch(on: false)
+        stopSessionAndWait()
         let callback = onCancel
         UIView.animate(withDuration: 0.15, animations: {
             self.view.alpha = 0
