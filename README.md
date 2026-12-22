@@ -299,3 +299,20 @@ SemogaMakmur/
   close/Ambil Ulang/Simpan, dan hasil basi dari jepretan lama
   diabaikan. Jepret berulang (Ambil Ulang -> jepret lagi), Simpan,
   dan close tidak menyisakan sesi menggantung.
+
+## Perbaikan v1.1.11
+
+- **Live watermark native dihapus dari layar hasil foto.**
+  Preview native sesudah jepret sekarang sederhana dan aman:
+  foto full-screen tampil seketika, tombol **Ambil Ulang**,
+  **Simpan**, dan **close (X)**, transisi mulus tanpa kedip.
+  Tidak ada lagi request lokasi, reverse geocode, thumbnail peta
+  MapKit, atau label jam/tanggal/lokasi/koordinat di preview
+  native — jalur crash watermark v1.1.9/1.1.10 hilang seluruhnya.
+  Watermark tetap digambar webapp seperti v1.1.8 dari foto mentah
+  yang diserahkan lewat kontrak `InfiNativeDropshipCamera`, jadi
+  hasil simpan tidak berubah. Anti-crash v1.1.10 lain tetap:
+  pemrosesan foto di antrean latar/downsample, UI di main queue,
+  jepret berulang dan Ambil Ulang anti-race, close + auto-close
+  popup, scanner hanya modul scanner, CCTV Video Packing
+  dikecualikan. Geolocation bridge webapp tidak disentuh.
