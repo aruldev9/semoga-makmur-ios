@@ -176,6 +176,11 @@ struct WebView: UIViewRepresentable {
     (function () {
       if (window.__semogaGeoInstalled) { return; }
       window.__semogaGeoInstalled = true;
+      // Pada HTTPS (https://app.infiapp.my.id), biarkan WKWebView memakai
+      // navigator.geolocation bawaan Apple WebKit (mesin yang sama persis
+      // dengan Safari iOS) agar akurasi GPS identik 100% dengan webapp.
+      // Bridge CLLocationManager hanya dipakai pada HTTP lokal (XAMPP).
+      if (window.isSecureContext && navigator.geolocation) { return; }
       var callbacks = {};
       var nextId = 1;
       function post(msg) {
@@ -2770,6 +2775,7 @@ struct WebView: UIViewRepresentable {
         private var watchStartedAt: [Int: Date] = [:]
         private var watchBestAccuracy: [Int: CLLocationDistance] = [:]
         private var watchBestLocation: [Int: CLLocation] = [:]
+        private var checkedPreciseLocationOnce = false
         /// Timer timeout per id permintaan.
         private var timeoutTimers: [Int: Timer] = [:]
         /// Timer "cukup menunggu perbaikan" per id: sesudah fix pertama
@@ -2898,6 +2904,35 @@ struct WebView: UIViewRepresentable {
             hasLoadedPage = true
             fadeOutSnapshotOverlay()
             onLoadSuccess()
+            checkPreciseLocationIfNeeded()
+        }
+
+        private func checkPreciseLocationIfNeeded() {
+            guard !checkedPreciseLocationOnce else { return }
+            let status = locationManager.authorizationStatus
+            guard status == .authorizedWhenInUse || status == .authorizedAlways else { return }
+            checkedPreciseLocationOnce = true
+            guard locationManager.accuracyAuthorization == .reducedAccuracy else { return }
+            locationManager.requestTemporaryFullAccuracyAuthorization(
+                withPurposeKey: "WatermarkLokasiPresisi") { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self = self,
+                          self.locationManager.accuracyAuthorization == .reducedAccuracy else { return }
+                    self.presentAlert(
+                        title: "Aktifkan Lokasi Akurat",
+                        message: "Lokasi Akurat (Precise Location) untuk Semoga Makmur sedang nonaktif di Pengaturan iPhone, sehingga koordinat bisa melenceng beberapa kilometer. Aktifkan 'Lokasi Akurat' di Pengaturan > Semoga Makmur > Lokasi.",
+                        actions: [
+                            UIAlertAction(title: "Nanti", style: .cancel),
+                            UIAlertAction(title: "Buka Pengaturan", style: .default) { _ in
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }
+                        ],
+                        fallback: {}
+                    )
+                }
+            }
         }
 
         // MARK: Snapshot crossfade antar halaman
