@@ -289,8 +289,8 @@ final class NativePhotoCameraViewController: UIViewController,
                 DispatchQueue.main.async { self.showDenied() }
                 return
             }
-            self.photoOutput.isHighResolutionCaptureEnabled = true
             self.session.addOutput(self.photoOutput)
+            self.applyMaxPhotoDimensions(for: device)
             self.session.commitConfiguration()
 
             DispatchQueue.main.async {
@@ -309,6 +309,41 @@ final class NativePhotoCameraViewController: UIViewController,
             }
             self.session.startRunning()
         }
+    }
+
+    /// Pilihan dimensi tangkapan dari daftar resmi perangkat:
+    /// `activeFormat.supportedMaxPhotoDimensions`. Ambil yang
+    /// terbesar dengan sisi terpanjang <= 2560 px (hasil akhir
+    /// tetap maks 1920 px; sensor penuh 48 MP berat di memori);
+    /// bila semua pilihan lebih besar, ambil yang terkecil; bila
+    /// daftar kosong, nil = jangan set apa pun (default iOS).
+    /// Nilai di luar daftar ini melempar exception
+    /// "maxPhotoDimensions must match one of the
+    /// supportedMaxPhotoDimensions" saat capturePhoto (crash
+    /// v1.1.11 dari skala 2560 px hasil hitungan sendiri).
+    private func chosenMaxPhotoDimensions(
+        for device: AVCaptureDevice) -> CMVideoDimensions? {
+        let supported = device.activeFormat.supportedMaxPhotoDimensions
+            .filter { $0.width > 0 && $0.height > 0 }
+        guard !supported.isEmpty else { return nil }
+        func longest(_ dimensions: CMVideoDimensions) -> Int32 {
+            max(dimensions.width, dimensions.height)
+        }
+        let withinLimit = supported.filter { longest($0) <= 2560 }
+        if let best = withinLimit.max(by: { longest($0) < longest($1) }) {
+            return best
+        }
+        return supported.min(by: { longest($0) < longest($1) })
+    }
+
+    /// Pasang dimensi pilihan ke output. Dipanggil di dalam
+    /// konfigurasi sesi (awal + sesudah ganti kamera) supaya
+    /// output dan settings jepret selalu konsisten dengan
+    /// perangkat aktif. Daftar kosong = output tidak disentuh.
+    private func applyMaxPhotoDimensions(for device: AVCaptureDevice) {
+        guard let dimensions = chosenMaxPhotoDimensions(for: device)
+        else { return }
+        photoOutput.maxPhotoDimensions = dimensions
     }
 
     private func stopSession() {
@@ -338,22 +373,25 @@ final class NativePhotoCameraViewController: UIViewController,
             }
         }
         let settings = AVCapturePhotoSettings()
-        if photoOutput.supportedFlashModes.contains(.auto) {
-            settings.flashMode = torchOn ? .on : .auto
+        // Flash hanya bila mode yang diminta benar-benar didukung
+        // perangkat aktif; mode tak didukung melempar exception.
+        let desiredFlash: AVCaptureDevice.FlashMode = torchOn ? .on : .auto
+        if photoOutput.supportedFlashModes.contains(desiredFlash) {
+            settings.flashMode = desiredFlash
         }
-        settings.isHighResolutionPhotoEnabled = true
-        // Batasi dimensi tangkapan (hasil akhir tetap maks 1920 px):
-        // foto sensor penuh 48 MP yang didekode utuh bisa memicu
-        // jetsam/force close karena memori.
-        let maxDimensions = photoOutput.maxPhotoDimensions
-        if maxDimensions.width > 0, maxDimensions.height > 0 {
-            let longest = max(maxDimensions.width, maxDimensions.height)
-            if longest > 2560 {
-                let scale = 2560.0 / Double(longest)
-                settings.maxPhotoDimensions = CMVideoDimensions(
-                    width: Int32(Double(maxDimensions.width) * scale),
-                    height: Int32(Double(maxDimensions.height) * scale))
-            }
+        // Dimensi tangkapan HANYA dari supportedMaxPhotoDimensions
+        // format aktif perangkat (lihat chosenMaxPhotoDimensions):
+        // nilai hasil hitungan sendiri (mis. skala 2560 px v1.1.10)
+        // melempar exception di capturePhoto. Di sini settings
+        // hanya diisi bila pilihan itu persis sama dengan yang
+        // sudah terpasang di output saat konfigurasi sesi; bila
+        // tidak, settings dibiarkan default dan output yang
+        // menentukan. Codec tidak diatur (default JPEG aman).
+        if let device = captureDevice,
+           let dimensions = chosenMaxPhotoDimensions(for: device),
+           dimensions.width == photoOutput.maxPhotoDimensions.width,
+           dimensions.height == photoOutput.maxPhotoDimensions.height {
+            settings.maxPhotoDimensions = dimensions
         }
         if let connection = photoOutput.connection(with: .video),
            connection.isVideoOrientationSupported {
@@ -468,9 +506,16 @@ final class NativePhotoCameraViewController: UIViewController,
                 self.session.addInput(input)
                 self.currentInput = input
                 self.captureDevice = device
+                // Kamera baru = daftar dimensi resmi baru: pasang
+                // ulang supaya jepret berikutnya tidak memakai
+                // dimensi kamera sebelumnya.
+                self.applyMaxPhotoDimensions(for: device)
             } else if let old = self.currentInput, self.session.canAddInput(old) {
                 // Gagal ganti: kembalikan kamera sebelumnya.
                 self.session.addInput(old)
+                if let oldDevice = self.captureDevice {
+                    self.applyMaxPhotoDimensions(for: oldDevice)
+                }
             }
             self.session.commitConfiguration()
         }
