@@ -531,11 +531,17 @@ struct WebView: UIViewRepresentable {
       if (window.InfiNativeScanner) { return; }
       var pending = null;
       window.__semogaDirectScanResult = function (value) {
+        if (window.__semogaEndScannerVisual) {
+          try { window.__semogaEndScannerVisual(); } catch (e) {}
+        }
         if (!pending) { return; }
         var p = pending; pending = null;
         p.resolve(value || '');
       };
       window.__semogaDirectScanCancel = function () {
+        if (window.__semogaEndScannerVisual) {
+          try { window.__semogaEndScannerVisual(); } catch (e) {}
+        }
         if (!pending) { return; }
         var p = pending; pending = null;
         p.resolve('');
@@ -1110,6 +1116,7 @@ struct WebView: UIViewRepresentable {
           }
         }
       }
+      window.__semogaEndScannerVisual = endVisualSession;
       // Setelah hasil/batal: tutup modal web, tunggu benar-benar
       // tertutup, BARU bersihkan class sesi — supaya modal error tidak
       // berkedip muncul di antara penutupan scanner native dan modal

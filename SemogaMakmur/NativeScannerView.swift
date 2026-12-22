@@ -29,6 +29,7 @@ final class NativeScannerViewController: UIViewController,
     private let aimFrameView = UIView()
     private let hintLabel = UILabel()
     private let torchButton = UIButton(type: .system)
+    private let focusView = UIView()
     private let deniedView = UIView()
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -51,6 +52,9 @@ final class NativeScannerViewController: UIViewController,
         view.backgroundColor = .black
         buildInterface()
         observeSessionNotifications()
+        let tap = UITapGestureRecognizer(target: self, action: #selector(focusTapped(_:)))
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
         checkCameraPermissionAndStart()
     }
 
@@ -88,6 +92,13 @@ final class NativeScannerViewController: UIViewController,
         hintLabel.text = "Arahkan kamera ke barcode / QR"
         hintLabel.textColor = .white
         hintLabel.font = .systemFont(ofSize: 16, weight: .medium)
+
+        focusView.layer.borderColor = UIColor.systemYellow.cgColor
+        focusView.layer.borderWidth = 2
+        focusView.layer.cornerRadius = 8
+        focusView.isHidden = true
+        focusView.isUserInteractionEnabled = false
+        view.addSubview(focusView)
         hintLabel.textAlignment = .center
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hintLabel)
@@ -232,8 +243,21 @@ final class NativeScannerViewController: UIViewController,
             self.session.beginConfiguration()
             self.session.sessionPreset = .high
 
-            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera,
-                                                       for: .video, position: .back)
+            // Pilih virtual multi-cam (Triple/DualWide) lebih dulu agar iPhone
+            // Pro/modern otomatis pindah ke lensa Macro saat barcode didekatkan
+            // (lensa wide tunggal buram pada jarak dekat < 15 cm).
+            let preferredTypes: [AVCaptureDevice.DeviceType] = [
+                .builtInTripleCamera,
+                .builtInDualWideCamera,
+                .builtInDualCamera,
+                .builtInWideAngleCamera
+            ]
+            let discovery = AVCaptureDevice.DiscoverySession(
+                deviceTypes: preferredTypes,
+                mediaType: .video,
+                position: .back
+            )
+            guard let device = discovery.devices.first
                     ?? AVCaptureDevice.default(for: .video),
                   let input = try? AVCaptureDeviceInput(device: device),
                   self.session.canAddInput(input) else {
@@ -243,19 +267,24 @@ final class NativeScannerViewController: UIViewController,
             }
             self.captureDevice = device
             self.session.addInput(input)
-            if device.isFocusModeSupported(.continuousAutoFocus) ||
-               device.isAutoFocusRangeRestrictionSupported {
-                do {
-                    try device.lockForConfiguration()
-                    if device.isFocusModeSupported(.continuousAutoFocus) {
-                        device.focusMode = .continuousAutoFocus
-                    }
-                    if device.isAutoFocusRangeRestrictionSupported {
-                        device.autoFocusRangeRestriction = .near
-                    }
-                    device.unlockForConfiguration()
-                } catch {}
-            }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                if device.isSmoothAutoFocusSupported {
+                    device.isSmoothAutoFocusEnabled = false
+                }
+                if let switchFactor = device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue {
+                    let targetZoom = CGFloat(switchFactor)
+                    device.videoZoomFactor = min(max(targetZoom, device.minAvailableVideoZoomFactor),
+                                                 device.activeFormat.videoMaxZoomFactor)
+                }
+                device.unlockForConfiguration()
+            } catch {}
 
             let output = AVCaptureMetadataOutput()
             guard self.session.canAddOutput(output) else {
@@ -380,11 +409,41 @@ final class NativeScannerViewController: UIViewController,
         guard !finished else { return }
         finished = true
         let callback = onCancel
-        stopSessionThen { [weak self] in
-            self?.dismiss(animated: false) {
-                callback?()
-            }
+        setTorch(on: false)
+        stopSession()
+        dismiss(animated: false) {
+            callback?()
         }
+    }
+
+    @objc private func focusTapped(_ gesture: UITapGestureRecognizer) {
+        guard let preview = previewLayer, let device = captureDevice else { return }
+        let point = gesture.location(in: view)
+        if torchButton.frame.contains(point) { return }
+        let devicePoint = preview.captureDevicePointConverted(fromLayerPoint: point)
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                    device.focusMode = .autoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePoint
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+            } catch {}
+        }
+        focusView.frame = CGRect(x: point.x - 36, y: point.y - 36, width: 72, height: 72)
+        focusView.isHidden = false
+        focusView.alpha = 1
+        view.bringSubviewToFront(focusView)
+        UIView.animate(withDuration: 0.45, delay: 0.35, animations: {
+            self.focusView.alpha = 0
+        }, completion: { _ in
+            self.focusView.isHidden = true
+        })
     }
 
     @objc private func torchTapped() {
