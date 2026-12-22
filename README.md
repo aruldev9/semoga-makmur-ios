@@ -316,3 +316,23 @@ SemogaMakmur/
   jepret berulang dan Ambil Ulang anti-race, close + auto-close
   popup, scanner hanya modul scanner, CCTV Video Packing
   dikecualikan. Geolocation bridge webapp tidak disentuh.
+
+## Perbaikan v1.1.12
+
+- **Crash jepret `maxPhotoDimensions` diperbaiki.** Batas 2560 px
+  hasil hitungan sendiri (skala dari dimensi output) di v1.1.10
+  melempar exception "maxPhotoDimensions must match one of the
+  supportedMaxPhotoDimensions of the video device's active format"
+  saat `capturePhoto`. Sekarang dimensi tangkapan hanya dipilih
+  dari `activeFormat.supportedMaxPhotoDimensions` perangkat aktif:
+  yang terbesar dengan sisi terpanjang <= 2560 px, atau yang
+  terkecil bila semua pilihan lebih besar, dan tidak diset sama
+  sekali (default iOS) bila daftarnya kosong. Pilihan itu dipasang
+  ke output saat konfigurasi sesi dan sesudah ganti kamera
+  depan/belakang; settings jepret hanya diisi bila persis sama
+  dengan output. Flash juga hanya diset bila mode yang diminta
+  (on/auto) benar-benar ada di `supportedFlashModes`, codec
+  dibiarkan default JPEG, dan API high-resolution lama yang
+  deprecated tidak dipakai lagi. Preview polos tanpa live
+  watermark, foto mentah ke webapp, dan
+  Ambil Ulang/Simpan/close tidak berubah.
