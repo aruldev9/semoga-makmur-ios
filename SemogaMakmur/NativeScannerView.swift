@@ -302,7 +302,9 @@ final class NativeScannerViewController: UIViewController,
         stopSession()
         setTorch(on: false)
         let callback = onResult
-        dismiss(animated: true) {
+        // Tanpa animasi (v1.1.3): animasi dismiss memperlihatkan
+        // webview/modal web di sekeliling scanner selama transisi.
+        dismiss(animated: false) {
             callback?(value)
         }
     }
@@ -315,7 +317,7 @@ final class NativeScannerViewController: UIViewController,
         stopSession()
         setTorch(on: false)
         let callback = onCancel
-        dismiss(animated: true) {
+        dismiss(animated: false) {
             callback?()
         }
     }
