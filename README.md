@@ -145,3 +145,26 @@ SemogaMakmur/
   login, dan keamanan per pengguna), jadi rasa "full native"-nya
   diwujudkan dengan webview keep-alive + pemanasan + cache persisten
   bawaan WKWebView. Bug webapp tetap cukup difix sekali di server.
+
+## Transisi anti-kedip (v1.2.1)
+
+- Pindah halaman tidak lagi memakai crossfade snapshot. Snapshot
+  halaman lama diam persis di tempat dan opak sampai halaman baru
+  benar-benar ter-paint (sinyal dari bridge JS setelah
+  DOMContentLoaded + dua frame render + font siap), lalu ditukar
+  seketika tanpa fade. Crossfade lama dilepas sebelum paint pertama
+  dan mencampur dua halaman berbeda — itulah kedip-kedipnya.
+- Header native, strip status bar, dan warna latar tidak berubah di
+  tengah navigasi: perubahan keadaan header/tema ditahan selama
+  transisi dan diteruskan bersamaan halaman baru tampil. Warna tema
+  juga tidak reset ke warna cadangan saat pindah tab.
+- Pindah tab menu bawah tetap tukar seketika tanpa animasi; tab yang
+  baru pertama dibuka ditutup snapshot tab sebelumnya sampai siap,
+  bukan layar kosong. Navigasi back/forward tidak diberi transisi
+  buatan (gesture back native WKWebView yang bekerja).
+- Modal webapp mengikuti mode gelap: kartu modal (termasuk modal
+  custom seperti Antrean Upload Video) jadi navy gelap dengan teks
+  terang dan backdrop gelap tanpa blur pudar; mode terang tidak
+  berubah. Strip status bar mengikuti warna latar halaman
+  sebenarnya, bukan meta theme-color statis putih, jadi tidak putih
+  lagi di halaman gelap seperti Scanout.
