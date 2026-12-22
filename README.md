@@ -1,0 +1,80 @@
+# Semoga Makmur iOS
+
+Aplikasi iOS cangkang (wrapper) untuk webapp CodeIgniter Semoga Makmur.
+Isinya hanya WKWebView full-screen yang membuka webapp yang sudah ada
+**apa adanya** — UI tidak dibangun ulang sama sekali, kode webapp tidak
+disentuh. Semua modul (POS, penjualan, pembelian, laporan, pajak, dsb)
+tampil persis seperti di browser.
+
+- Swift + SwiftUI, iOS 17+, tanpa dependensi eksternal.
+- Bundle ID: `id.semogamakmur.app`, nama aplikasi: **Semoga Makmur**.
+- Cookie/sesi login tersimpan persisten, jadi tidak login ulang tiap buka.
+- Link WhatsApp (`wa.me`), `tel:`, dan `mailto:` dibuka di aplikasi luar.
+- Geser dari tepi kiri untuk kembali (seperti Safari).
+- Pull-to-refresh sengaja tidak ada, supaya tidak mengganggu POS.
+- File unduhan (laporan dsb) tersimpan dan terlihat di aplikasi Files,
+  folder "Semoga Makmur".
+- Izin kamera dan jaringan lokal sudah disiapkan (scan barcode dari
+  webapp dan akses server XAMPP di WiFi toko).
+
+## Alamat server
+
+Default aplikasi membuka **https://app.infiapp.my.id**.
+
+Untuk mengganti ke server XAMPP lokal di toko (atau alamat lain),
+ketuk tombol gerigi kecil di pojok kanan bawah, isi alamatnya
+(mis. `http://192.168.1.10` atau `http://192.168.1.10/semogamakmur`),
+lalu Simpan. Tidak perlu build ulang. HP dan PC server harus berada
+di jaringan WiFi yang sama, dan saat pertama kali mengakses jaringan
+lokal iOS akan meminta izin — pilih **Izinkan**.
+
+Kalau server tidak bisa dibuka, aplikasi menampilkan layar error
+dengan tombol **Coba Lagi** dan **Ubah Alamat Server**.
+
+## Cara build (GitHub Actions)
+
+Proyek ini memakai **XcodeGen**: file `.xcodeproj` tidak disimpan,
+melainkan dibuat dari `project.yml` oleh workflow di runner macOS.
+Cara ini dipilih karena menulis `project.pbxproj` manual sangat rawan
+rusak, sedangkan `project.yml` pendek dan mudah diperiksa.
+
+1. Buat repo GitHub baru (mis. `semoga-makmur-ios`), lalu push isi
+   folder ini ke branch `main`.
+2. Workflow `.github/workflows/ios.yml` otomatis jalan: memasang
+   XcodeGen, membuat proyek Xcode, build unsigned, mengemas
+   `SemogaMakmur-unsigned.ipa`, mengunggahnya sebagai artifact, dan
+   menerbitkannya sebagai **prerelease** bertag unik
+   `v1.0.0-build.<nomor>` pada tiap push ke `main`.
+3. Push tag `v*` (mis. `v1.0.0`) untuk menerbitkan release biasa.
+4. Unduh `.ipa` dari halaman Releases atau tab Actions > artifact.
+
+## Cara pasang di iPhone (Sideloadly)
+
+Aplikasi ini tidak naik ke App Store; dipasang sendiri lewat sideload,
+sama seperti Shisen.
+
+1. Di Mac, buka **Sideloadly**, sambungkan iPhone dengan kabel
+   (atau WiFi bila sudah diatur).
+2. Seret `SemogaMakmur-unsigned.ipa` ke Sideloadly, isi Apple ID,
+   klik **Start**, masukkan kata sandi/2FA bila diminta.
+3. Di iPhone: **Pengaturan > Umum > VPN & Manajemen Perangkat**,
+   percayai profil pengembang Apple ID tersebut.
+4. Buka aplikasi **Semoga Makmur**, login seperti biasa.
+
+Catatan Apple ID gratis: aplikasi hasil sideload hanya berlaku
+**7 hari**, setelah itu harus di-refresh dengan memasang ulang lewat
+Sideloadly (data dan sesi login tidak hilang). Apple ID berbayar
+(Apple Developer Program) berlaku 1 tahun.
+
+## Struktur
+
+```
+project.yml                     Spesifikasi XcodeGen (target, Info.plist, izin)
+SemogaMakmur/
+  SemogaMakmurApp.swift         Titik masuk aplikasi
+  ContentView.swift             Layar utama, tombol pengaturan, layar error
+  WebView.swift                 WKWebView + penanganan link/unduhan/dialog JS
+  AppSettings.swift             Alamat server (UserDefaults)
+  Assets.xcassets/              Ikon aplikasi & warna aksen
+.github/workflows/ios.yml       Build unsigned .ipa + prerelease otomatis
+```

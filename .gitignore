@@ -1,0 +1,6 @@
+# Proyek Xcode dibuat oleh XcodeGen dari project.yml, jangan disimpan.
+*.xcodeproj/
+build/
+Payload/
+*.ipa
+.DS_Store
