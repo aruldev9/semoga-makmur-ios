@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @StateObject private var settings = AppSettings()
@@ -6,13 +7,38 @@ struct ContentView: View {
     @State private var loadError: String?
     /// Diubah untuk memaksa webview memuat ulang alamat yang sama (tombol Coba Lagi).
     @State private var reloadToken = UUID()
+    /// Warna tema halaman webapp (dilaporkan bridge theme-color).
+    /// Strip status bar dan latar di belakang webview dicat warna ini
+    /// supaya menyatu dengan webapp, tanpa garis pemisah hitam vs navy.
+    @State private var themeColor: UIColor?
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    /// Warna latar efektif. Sebelum halaman termuat: navy gelap mengikuti
+    /// dashboard bila sistem gelap, putih bila terang.
+    private var effectiveThemeColor: UIColor {
+        if let themeColor = themeColor { return themeColor }
+        return systemColorScheme == .dark
+            ? UIColor(red: 10 / 255, green: 25 / 255, blue: 48 / 255, alpha: 1)
+            : .white
+    }
+
+    /// Skema warna mengikuti luminansi tema webapp: tema gelap membuat
+    /// ikon status bar terang (light content), tema terang sebaliknya.
+    /// Mengatur environment colorScheme di root adalah cara SwiftUI
+    /// mengendalikan gaya status bar tanpa UIViewController tambahan.
+    private var themeColorScheme: ColorScheme {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        effectiveThemeColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let luminance = 0.299 * r + 0.587 * g + 0.114 * b
+        return luminance < 0.5 ? .dark : .light
+    }
 
     var body: some View {
         ZStack {
             // Latar netral full-screen, termasuk area status bar/notch di atas
             // webview, supaya tidak ada garis/kontras aneh dan ikon status bar
             // tetap terbaca di mode terang maupun gelap.
-            Color(.systemBackground)
+            Color(effectiveThemeColor)
                 .ignoresSafeArea()
 
             if settings.hasConfiguredServer, let url = settings.serverURL {
@@ -22,6 +48,10 @@ struct ContentView: View {
                         },
                         onLoadSuccess: {
                             loadError = nil
+                        },
+                        themeColor: effectiveThemeColor,
+                        onThemeColor: { color in
+                            themeColor = color
                         })
                     .id(reloadToken)
                     // Webview menghormati safe area ATAS saja: header webapp
@@ -67,6 +97,7 @@ struct ContentView: View {
                 reloadToken = UUID()
             }
         }
+        .environment(\.colorScheme, themeColorScheme)
     }
 
     private func errorOverlay(message: String) -> some View {

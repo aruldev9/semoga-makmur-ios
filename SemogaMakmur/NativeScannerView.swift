@@ -1,0 +1,326 @@
+import UIKit
+import AVFoundation
+import AudioToolbox
+
+/// Layar scanner barcode/QR native (AVFoundation).
+///
+/// Ditampilkan full-screen di atas webview saat webapp meminta kamera
+/// lewat getUserMedia (lihat bridge scanner di WebView.swift). Hasil
+/// bacaan dikirim balik ke webapp lewat callback; pengguna tidak
+/// mengetik apa pun. Scanner web di dalam halaman tidak dipakai sama
+/// sekali, jadi buka-tutup kamera terasa seperti aplikasi native dan
+/// pembacaan barcode jauh lebih cepat/akurat daripada kamera web.
+final class NativeScannerViewController: UIViewController,
+                                         AVCaptureMetadataOutputObjectsDelegate {
+
+    /// Dipanggil sekali saat barcode/QR terbaca.
+    var onResult: ((String) -> Void)?
+    /// Dipanggil saat pengguna menutup scanner tanpa hasil.
+    var onCancel: (() -> Void)?
+
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "id.semogamakmur.scanner.session")
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var captureDevice: AVCaptureDevice?
+    /// Menjaga callback hanya terpanggil sekali.
+    private var finished = false
+    private var torchOn = false
+
+    private let aimFrameView = UIView()
+    private let hintLabel = UILabel()
+    private let torchButton = UIButton(type: .system)
+    private let deniedView = UIView()
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        modalPresentationStyle = .fullScreen
+        buildInterface()
+        checkCameraPermissionAndStart()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+        // Bingkai bidik: kotak di tengah, lebar 78% layar, rasio lebar.
+        let width = min(view.bounds.width * 0.78, 340)
+        let height = width * 0.72
+        aimFrameView.frame = CGRect(x: (view.bounds.width - width) / 2,
+                                    y: (view.bounds.height - height) / 2 - 30,
+                                    width: width, height: height)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopSession()
+        setTorch(on: false)
+    }
+
+    // MARK: - Antarmuka
+
+    private func buildInterface() {
+        // Bingkai bidik.
+        aimFrameView.layer.borderColor = UIColor.systemGreen.cgColor
+        aimFrameView.layer.borderWidth = 3
+        aimFrameView.layer.cornerRadius = 16
+        aimFrameView.isUserInteractionEnabled = false
+        view.addSubview(aimFrameView)
+
+        hintLabel.text = "Arahkan kamera ke barcode / QR"
+        hintLabel.textColor = .white
+        hintLabel.font = .systemFont(ofSize: 16, weight: .medium)
+        hintLabel.textAlignment = .center
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(hintLabel)
+
+        // Tombol tutup (kiri atas).
+        let closeButton = makeRoundButton(systemName: "xmark",
+                                          accessibilityLabel: "Tutup scanner")
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        view.addSubview(closeButton)
+
+        // Tombol senter (kanan atas).
+        torchButton.setImage(UIImage(systemName: "bolt.slash.fill"), for: .normal)
+        torchButton.tintColor = .white
+        torchButton.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        torchButton.layer.cornerRadius = 24
+        torchButton.accessibilityLabel = "Senter"
+        torchButton.translatesAutoresizingMaskIntoConstraints = false
+        torchButton.addTarget(self, action: #selector(torchTapped), for: .touchUpInside)
+        view.addSubview(torchButton)
+
+        NSLayoutConstraint.activate([
+            closeButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            closeButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            closeButton.widthAnchor.constraint(equalToConstant: 48),
+            closeButton.heightAnchor.constraint(equalToConstant: 48),
+
+            torchButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            torchButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            torchButton.widthAnchor.constraint(equalToConstant: 48),
+            torchButton.heightAnchor.constraint(equalToConstant: 48),
+
+            hintLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            hintLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -48),
+            hintLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            hintLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24)
+        ])
+
+        buildDeniedView()
+    }
+
+    private func makeRoundButton(systemName: String, accessibilityLabel: String) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: systemName), for: .normal)
+        button.tintColor = .white
+        button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        button.layer.cornerRadius = 24
+        button.accessibilityLabel = accessibilityLabel
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
+    /// Tampilan bila izin kamera ditolak: pesan + tombol ke Pengaturan.
+    private func buildDeniedView() {
+        deniedView.backgroundColor = .black
+        deniedView.isHidden = true
+        deniedView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(deniedView)
+
+        let title = UILabel()
+        title.text = "Izin kamera belum diberikan"
+        title.textColor = .white
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        title.textAlignment = .center
+        title.numberOfLines = 0
+
+        let message = UILabel()
+        message.text = "Semoga Makmur membutuhkan kamera untuk memindai barcode. Aktifkan izin kamera di Pengaturan iPhone > Semoga Makmur > Kamera."
+        message.textColor = UIColor.white.withAlphaComponent(0.8)
+        message.font = .systemFont(ofSize: 15)
+        message.textAlignment = .center
+        message.numberOfLines = 0
+
+        let settingsButton = UIButton(type: .system)
+        settingsButton.setTitle("Buka Pengaturan", for: .normal)
+        settingsButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        settingsButton.backgroundColor = .systemBlue
+        settingsButton.setTitleColor(.white, for: .normal)
+        settingsButton.layer.cornerRadius = 12
+        settingsButton.addTarget(self, action: #selector(openSettingsTapped), for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [title, message, settingsButton])
+        stack.axis = .vertical
+        stack.spacing = 18
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        deniedView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            deniedView.topAnchor.constraint(equalTo: view.topAnchor),
+            deniedView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            deniedView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            deniedView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            stack.centerYAnchor.constraint(equalTo: deniedView.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: deniedView.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(equalTo: deniedView.trailingAnchor, constant: -32),
+            settingsButton.heightAnchor.constraint(equalToConstant: 50)
+        ])
+    }
+
+    // MARK: - Izin & sesi kamera
+
+    private func checkCameraPermissionAndStart() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            configureAndStartSession()
+        case .notDetermined:
+            // Prompt sistem sekali saja; setelah diizinkan tidak ditanya lagi.
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if granted {
+                        self.configureAndStartSession()
+                    } else {
+                        self.showDenied()
+                    }
+                }
+            }
+        case .denied, .restricted:
+            showDenied()
+        @unknown default:
+            showDenied()
+        }
+    }
+
+    private func showDenied() {
+        deniedView.isHidden = false
+        aimFrameView.isHidden = true
+        hintLabel.isHidden = true
+        torchButton.isHidden = true
+        view.bringSubviewToFront(deniedView)
+        // Tombol tutup harus tetap bisa ditekan di atas tampilan penolakan.
+        for subview in view.subviews where subview is UIButton && subview != torchButton {
+            view.bringSubviewToFront(subview)
+        }
+    }
+
+    private func configureAndStartSession() {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.session.beginConfiguration()
+            self.session.sessionPreset = .high
+
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera,
+                                                       for: .video, position: .back)
+                    ?? AVCaptureDevice.default(for: .video),
+                  let input = try? AVCaptureDeviceInput(device: device),
+                  self.session.canAddInput(input) else {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async { self.showDenied() }
+                return
+            }
+            self.captureDevice = device
+            self.session.addInput(input)
+
+            let output = AVCaptureMetadataOutput()
+            guard self.session.canAddOutput(output) else {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async { self.showDenied() }
+                return
+            }
+            self.session.addOutput(output)
+            output.setMetadataObjectsDelegate(self, queue: .main)
+
+            // Format yang relevan untuk resi & barang. Diiris dengan yang
+            // benar-benar didukung perangkat supaya tidak crash.
+            let wanted: [AVMetadataObject.ObjectType] = [
+                .qr, .code128, .code39, .code39Mod43, .code93,
+                .ean13, .ean8, .upce, .pdf417, .aztec, .dataMatrix, .itf14,
+                .interleaved2of5
+            ]
+            output.metadataObjectTypes = wanted.filter {
+                output.availableMetadataObjectTypes.contains($0)
+            }
+            self.session.commitConfiguration()
+
+            DispatchQueue.main.async {
+                let preview = AVCaptureVideoPreviewLayer(session: self.session)
+                preview.videoGravity = .resizeAspectFill
+                preview.frame = self.view.bounds
+                self.view.layer.insertSublayer(preview, at: 0)
+                self.previewLayer = preview
+            }
+            self.session.startRunning()
+        }
+    }
+
+    private func stopSession() {
+        sessionQueue.async { [weak self] in
+            guard let self = self, self.session.isRunning else { return }
+            self.session.stopRunning()
+        }
+    }
+
+    // MARK: - Hasil pindaian
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput,
+                        didOutput metadataObjects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        guard !finished,
+              let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+              let value = object.stringValue, !value.isEmpty else {
+            return
+        }
+        finished = true
+        // Umpan balik: getaran + bunyi bip singkat, seperti scanner kasir.
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        AudioServicesPlaySystemSound(1057)
+        stopSession()
+        setTorch(on: false)
+        let callback = onResult
+        dismiss(animated: true) {
+            callback?(value)
+        }
+    }
+
+    // MARK: - Aksi tombol
+
+    @objc private func closeTapped() {
+        guard !finished else { return }
+        finished = true
+        stopSession()
+        setTorch(on: false)
+        let callback = onCancel
+        dismiss(animated: true) {
+            callback?()
+        }
+    }
+
+    @objc private func torchTapped() {
+        torchOn.toggle()
+        setTorch(on: torchOn)
+        torchButton.setImage(UIImage(systemName: torchOn ? "bolt.fill" : "bolt.slash.fill"),
+                             for: .normal)
+    }
+
+    private func setTorch(on: Bool) {
+        guard let device = captureDevice, device.hasTorch else { return }
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                device.torchMode = on ? .on : .off
+                device.unlockForConfiguration()
+            } catch {
+                // Senter gagal dinyalakan bukan alasan menggagalkan scan.
+            }
+        }
+    }
+
+    @objc private func openSettingsTapped() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+}

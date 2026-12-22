@@ -22,9 +22,15 @@ struct WebView: UIViewRepresentable {
     var onLoadFailure: (Error) -> Void
     /// Dipanggil saat halaman berhasil dimuat, untuk menyembunyikan layar error.
     var onLoadSuccess: () -> Void
+    /// Warna tema halaman webapp saat ini (dari bridge theme-color).
+    /// Dipakai menyamakan latar webview supaya tidak ada kedip warna lain.
+    var themeColor: UIColor
+    /// Dipanggil saat warna tema halaman berubah (terang/gelap, pindah halaman).
+    var onThemeColor: (UIColor) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onLoadFailure: onLoadFailure, onLoadSuccess: onLoadSuccess)
+        Coordinator(onLoadFailure: onLoadFailure, onLoadSuccess: onLoadSuccess,
+                    onThemeColor: onThemeColor)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -46,12 +52,25 @@ struct WebView: UIViewRepresentable {
         // Bridge geolocation native + penjaga meta viewport.
         let userContentController = WKUserContentController()
         userContentController.add(context.coordinator, name: "geolocation")
+        userContentController.add(context.coordinator, name: "scanner")
+        userContentController.add(context.coordinator, name: "theme")
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(
             source: Self.viewportGuardScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+        // Bridge scanner native: getUserMedia video dialihkan ke scanner
+        // AVFoundation native (lihat scannerBridgeScript).
+        userContentController.addUserScript(WKUserScript(
+            source: Self.scannerBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+        // Bridge warna tema: strip status bar mengikuti tema webapp.
+        userContentController.addUserScript(WKUserScript(
+            source: Self.themeBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         config.userContentController = userContentController
@@ -71,6 +90,10 @@ struct WebView: UIViewRepresentable {
         webView.scrollView.contentInset = .zero
         webView.scrollView.scrollIndicatorInsets = .zero
 
+        // Latar webview disamakan dengan warna tema webapp supaya jeda
+        // muat halaman tidak berkedip putih/warna lain.
+        applyThemeColor(themeColor, to: webView)
+
         // Pull-to-refresh sengaja TIDAK diaktifkan: mengganggu POS.
         context.coordinator.webView = webView
         webView.load(URLRequest(url: url))
@@ -78,11 +101,19 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        applyThemeColor(themeColor, to: uiView)
         // Muat ulang hanya bila alamat server berubah (dari layar pengaturan).
         if context.coordinator.loadedURL != url {
             context.coordinator.loadedURL = url
             uiView.load(URLRequest(url: url))
         }
+    }
+
+    private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
+        webView.isOpaque = true
+        webView.backgroundColor = color
+        webView.underPageBackgroundColor = color
+        webView.scrollView.backgroundColor = color
     }
 
     // MARK: - Skrip yang disuntikkan
@@ -189,6 +220,246 @@ struct WebView: UIViewRepresentable {
     })();
     """
 
+    /// Bridge scanner native. Membungkus navigator.mediaDevices.getUserMedia:
+    /// permintaan video TIDAK membuka kamera web, melainkan menampilkan
+    /// scanner native AVFoundation (pesan "scanner" ke native). Promise
+    /// getUserMedia ditahan selama scanner native tampil.
+    ///
+    /// Urutan saat barcode terbaca (penting): hasil disuntikkan ke textbox
+    /// manual modal scanner + tombol OK diklik TERLEBIH DAHULU, baru promise
+    /// getUserMedia di-reject AbortError setelah jeda singkat. Alasannya:
+    /// bila promise di-reject dulu, handler error scanner web bisa menutup
+    /// modal/menghapus textbox sebelum hasil sempat dimasukkan. Dengan
+    /// urutan ini handler OK webapp memproses hasil persis seperti ketik
+    /// manual (modal tertutup oleh handler-nya sendiri), dan penolakan
+    /// sesudahnya hanya membersihkan penantian stream yang memang tidak
+    /// pernah ada. Bila pengguna membatalkan scanner native, promise
+    /// di-reject NotAllowedError supaya modal web menampilkan keadaan
+    /// manualnya (tetap bisa ketik manual / Tutup).
+    /// getUserMedia tanpa video diteruskan ke implementasi asli.
+    private static let scannerBridgeScript = """
+    (function () {
+      if (window.__semogaScannerInstalled) { return; }
+      window.__semogaScannerInstalled = true;
+      if (!navigator.mediaDevices) {
+        try { navigator.mediaDevices = {}; } catch (e) { return; }
+      }
+      var original = navigator.mediaDevices.getUserMedia
+        ? navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+        : null;
+      var pending = [];
+
+      function makeError(name, message) {
+        try { return new DOMException(message, name); }
+        catch (e) { var err = new Error(message); err.name = name; return err; }
+      }
+      function rejectAll(name, message) {
+        var list = pending; pending = [];
+        list.forEach(function (p) { p.reject(makeError(name, message)); });
+      }
+      function isVisible(el) {
+        if (!el) { return false; }
+        var style = window.getComputedStyle ? getComputedStyle(el) : null;
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) { return false; }
+        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+      }
+      function setValue(el, value) {
+        var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
+        var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) { desc.set.call(el, value); } else { el.value = value; }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      function pressEnter(el) {
+        ['keydown', 'keypress', 'keyup'].forEach(function (type) {
+          var ev = new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+          try { Object.defineProperty(ev, 'keyCode', { value: 13 }); } catch (e) {}
+          try { Object.defineProperty(ev, 'which', { value: 13 }); } catch (e) {}
+          el.dispatchEvent(ev);
+        });
+      }
+      function findManualTextbox() {
+        var needles = ['Ketik nomor resi', 'Ketik barcode'];
+        var inputs = document.querySelectorAll('input');
+        for (var i = 0; i < inputs.length; i++) {
+          var ph = inputs[i].getAttribute('placeholder') || '';
+          for (var j = 0; j < needles.length; j++) {
+            if (ph.indexOf(needles[j]) !== -1 && isVisible(inputs[i])) { return inputs[i]; }
+          }
+        }
+        return null;
+      }
+      function findOkButton(nearEl) {
+        var scope = nearEl;
+        while (scope && scope !== document.body) {
+          if (scope.classList && (scope.classList.contains('modal') ||
+              scope.getAttribute('role') === 'dialog')) { break; }
+          scope = scope.parentElement;
+        }
+        var roots = scope && scope !== document.body ? [scope, document] : [document];
+        for (var r = 0; r < roots.length; r++) {
+          var buttons = roots[r].querySelectorAll('button, input[type="button"], input[type="submit"]');
+          for (var i = 0; i < buttons.length; i++) {
+            var label = (buttons[i].textContent || buttons[i].value || '').trim();
+            if (label === 'OK' && isVisible(buttons[i])) { return buttons[i]; }
+          }
+        }
+        return null;
+      }
+      function injectResult(value) {
+        var manual = findManualTextbox();
+        if (manual) {
+          manual.focus();
+          setValue(manual, value);
+          var ok = findOkButton(manual);
+          if (ok) { ok.click(); } else { pressEnter(manual); }
+          return true;
+        }
+        // Fallback: textbox readonly "Arahkan pemindai..." (picking) atau
+        // input pencarian barcode yang terlihat.
+        var inputs = document.querySelectorAll('input');
+        for (var i = 0; i < inputs.length; i++) {
+          var ph = inputs[i].getAttribute('placeholder') || '';
+          if ((ph.indexOf('Arahkan pemindai') !== -1 ||
+               ph.toLowerCase().indexOf('barcode') !== -1) && isVisible(inputs[i])) {
+            var wasReadonly = inputs[i].readOnly;
+            inputs[i].readOnly = false;
+            inputs[i].focus();
+            setValue(inputs[i], value);
+            pressEnter(inputs[i]);
+            inputs[i].readOnly = wasReadonly;
+            return true;
+          }
+        }
+        return false;
+      }
+
+      window.__semogaScanResult = function (value) {
+        var done = injectResult(value);
+        if (!done) {
+          // Modal mungkin belum selesai dirender; coba sekali lagi sebentar.
+          setTimeout(function () { injectResult(value); }, 300);
+        }
+        // Reject SETELAH injeksi + klik OK berjalan (lihat catatan di atas).
+        setTimeout(function () {
+          rejectAll('AbortError', 'Scanner native selesai, stream web tidak dipakai.');
+        }, done ? 450 : 800);
+      };
+      window.__semogaScanCancel = function () {
+        rejectAll('NotAllowedError', 'Scanner native ditutup pengguna.');
+      };
+
+      navigator.mediaDevices.getUserMedia = function (constraints) {
+        var wantsVideo = !!(constraints && constraints.video);
+        if (!wantsVideo) {
+          if (original) { return original(constraints); }
+          return Promise.reject(makeError('NotSupportedError', 'getUserMedia tidak tersedia.'));
+        }
+        return new Promise(function (resolve, reject) {
+          pending.push({ resolve: resolve, reject: reject });
+          try {
+            window.webkit.messageHandlers.scanner.postMessage({ action: 'open' });
+          } catch (e) {
+            rejectAll('AbortError', 'Bridge scanner native tidak tersedia.');
+          }
+        });
+      };
+    })();
+    """
+
+    /// Bridge warna tema: melaporkan warna tema halaman (meta theme-color,
+    /// atau latar body/header) ke native supaya strip status bar dan latar
+    /// webview menyatu dengan webapp, tidak ada garis pemisah hitam vs navy
+    /// di mode gelap. Berjalan saat halaman termuat dan setiap tema
+    /// terang/gelap berubah (class/style di html/body, meta berubah).
+    private static let themeBridgeScript = """
+    (function () {
+      if (window.__semogaThemeInstalled) { return; }
+      window.__semogaThemeInstalled = true;
+      var lastSent = '';
+
+      function parseColor(text) {
+        if (!text) { return null; }
+        text = String(text).trim().toLowerCase();
+        var m = text.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+        if (m) {
+          var hex = m[1];
+          if (hex.length === 3) {
+            hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+          }
+          return {
+            r: parseInt(hex.substring(0, 2), 16),
+            g: parseInt(hex.substring(2, 4), 16),
+            b: parseInt(hex.substring(4, 6), 16)
+          };
+        }
+        m = text.match(/^rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([0-9.]+)\\s*)?\\)$/);
+        if (m) {
+          var alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
+          if (alpha < 0.5) { return null; }
+          return { r: +m[1], g: +m[2], b: +m[3] };
+        }
+        return null;
+      }
+      function metaThemeColor() {
+        var metas = document.querySelectorAll('meta[name="theme-color"]');
+        var fallback = null;
+        for (var i = 0; i < metas.length; i++) {
+          var color = parseColor(metas[i].getAttribute('content'));
+          if (!color) { continue; }
+          var media = metas[i].getAttribute('media');
+          if (!media) { fallback = fallback || color; continue; }
+          try {
+            if (window.matchMedia(media).matches) { return color; }
+          } catch (e) {}
+        }
+        return fallback;
+      }
+      function backgroundOf(el) {
+        if (!el || !window.getComputedStyle) { return null; }
+        return parseColor(getComputedStyle(el).backgroundColor);
+      }
+      function pickColor() {
+        return metaThemeColor() ||
+          backgroundOf(document.body) ||
+          backgroundOf(document.querySelector('header, nav, .navbar, .app-header')) ||
+          backgroundOf(document.documentElement);
+      }
+      function send() {
+        var color = pickColor();
+        if (!color) { return; }
+        var key = color.r + ',' + color.g + ',' + color.b;
+        if (key === lastSent) { return; }
+        lastSent = key;
+        try {
+          window.webkit.messageHandlers.theme.postMessage(color);
+        } catch (e) {}
+      }
+      function start() {
+        send();
+        try {
+          var observer = new MutationObserver(send);
+          var opts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'content'] };
+          observer.observe(document.documentElement, opts);
+          if (document.body) { observer.observe(document.body, opts); }
+          if (document.head) {
+            observer.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+          }
+        } catch (e) {}
+        try {
+          var mq = window.matchMedia('(prefers-color-scheme: dark)');
+          if (mq.addEventListener) { mq.addEventListener('change', send); }
+        } catch (e) {}
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+      } else {
+        start();
+      }
+      window.addEventListener('load', send);
+    })();
+    """
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                              WKDownloadDelegate, WKScriptMessageHandler,
                              CLLocationManagerDelegate {
@@ -196,6 +467,18 @@ struct WebView: UIViewRepresentable {
         var loadedURL: URL?
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
+        private let onThemeColor: (UIColor) -> Void
+
+        // MARK: Transisi halaman (snapshot crossfade)
+        /// Overlay snapshot halaman sebelumnya selama halaman baru dimuat,
+        /// supaya tidak ada flash putih/lompatan seperti di browser.
+        private var snapshotOverlay: UIView?
+        private var snapshotTimeout: DispatchWorkItem?
+        private var hasLoadedPage = false
+        private var shouldSnapshotNextNavigation = false
+
+        // MARK: Scanner native
+        private var scannerPresented = false
 
         // MARK: Geolocation native
         private lazy var locationManager: CLLocationManager = {
@@ -215,9 +498,11 @@ struct WebView: UIViewRepresentable {
         private var timeoutTimers: [Int: Timer] = [:]
 
         init(onLoadFailure: @escaping (Error) -> Void,
-             onLoadSuccess: @escaping () -> Void) {
+             onLoadSuccess: @escaping () -> Void,
+             onThemeColor: @escaping (UIColor) -> Void) {
             self.onLoadFailure = onLoadFailure
             self.onLoadSuccess = onLoadSuccess
+            self.onThemeColor = onThemeColor
         }
 
         // MARK: - Navigasi
@@ -252,6 +537,21 @@ struct WebView: UIViewRepresentable {
                 return
             }
 
+            // Tandai navigasi halaman utama (link/form/reload) untuk
+            // snapshot crossfade. Back/forward dilewati karena gesture
+            // back native sudah punya animasi snapshot sendiri; iframe
+            // dan muat pertama juga tidak di-snapshot.
+            if hasLoadedPage,
+               navigationAction.targetFrame?.isMainFrame == true,
+               scheme == "http" || scheme == "https" {
+                switch navigationAction.navigationType {
+                case .linkActivated, .formSubmitted, .formResubmitted, .reload:
+                    shouldSnapshotNextNavigation = true
+                default:
+                    break
+                }
+            }
+
             decisionHandler(.allow)
         }
 
@@ -274,19 +574,71 @@ struct WebView: UIViewRepresentable {
             resetGeolocationState()
         }
 
+        func webView(_ webView: WKWebView,
+                     didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard shouldSnapshotNextNavigation else { return }
+            shouldSnapshotNextNavigation = false
+            showSnapshotOverlay(of: webView)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            hasLoadedPage = true
+            fadeOutSnapshotOverlay()
             onLoadSuccess()
+        }
+
+        // MARK: Snapshot crossfade antar halaman
+
+        private func showSnapshotOverlay(of webView: WKWebView) {
+            removeSnapshotOverlay(animated: false)
+            guard let snapshot = webView.snapshotView(afterScreenUpdates: false),
+                  let superview = webView.superview else { return }
+            snapshot.frame = webView.frame
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            // Overlay tidak boleh memblokir sentuhan.
+            snapshot.isUserInteractionEnabled = false
+            superview.addSubview(snapshot)
+            snapshotOverlay = snapshot
+            // Pengaman: overlay tidak pernah menggantung lebih dari 3 detik,
+            // misalnya halaman baru sangat lambat atau didFinish tidak datang.
+            let timeout = DispatchWorkItem { [weak self] in
+                self?.fadeOutSnapshotOverlay()
+            }
+            snapshotTimeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
+        }
+
+        private func fadeOutSnapshotOverlay() {
+            snapshotTimeout?.cancel()
+            snapshotTimeout = nil
+            guard let overlay = snapshotOverlay else { return }
+            snapshotOverlay = nil
+            UIView.animate(withDuration: 0.25, animations: {
+                overlay.alpha = 0
+            }, completion: { _ in
+                overlay.removeFromSuperview()
+            })
+        }
+
+        private func removeSnapshotOverlay(animated: Bool) {
+            snapshotTimeout?.cancel()
+            snapshotTimeout = nil
+            snapshotOverlay?.removeFromSuperview()
+            snapshotOverlay = nil
         }
 
         func webView(_ webView: WKWebView,
                      didFailProvisionalNavigation navigation: WKNavigation!,
                      withError error: Error) {
+            // Navigasi gagal: overlay langsung dibuang supaya layar error tampil.
+            removeSnapshotOverlay(animated: false)
             reportFailure(error)
         }
 
         func webView(_ webView: WKWebView,
                      didFail navigation: WKNavigation!,
                      withError error: Error) {
+            removeSnapshotOverlay(animated: false)
             reportFailure(error)
         }
 
@@ -377,19 +729,74 @@ struct WebView: UIViewRepresentable {
             present(alert, fallback: fallback)
         }
 
-        private func present(_ alert: UIAlertController, fallback: @escaping () -> Void) {
+        private func topViewController() -> UIViewController? {
             guard let root = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene })
                 .flatMap({ $0.windows })
                 .first(where: { $0.isKeyWindow })?.rootViewController else {
-                fallback()
-                return
+                return nil
             }
             var top = root
             while let presented = top.presentedViewController {
                 top = presented
             }
+            return top
+        }
+
+        private func present(_ alert: UIAlertController, fallback: @escaping () -> Void) {
+            guard let top = topViewController() else {
+                fallback()
+                return
+            }
             top.present(alert, animated: true)
+        }
+
+        // MARK: - Scanner native & warna tema: pesan dari JS
+
+        private func handleScannerMessage() {
+            guard !scannerPresented, let top = topViewController() else {
+                // Scanner sudah tampil atau tidak ada tempat menampilkan:
+                // batalkan penantian getUserMedia di halaman.
+                evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
+                return
+            }
+            scannerPresented = true
+            let scanner = NativeScannerViewController()
+            scanner.onResult = { [weak self] value in
+                guard let self = self else { return }
+                self.scannerPresented = false
+                // Kirim hasil ke halaman; skrip bridge mengisi textbox
+                // manual + klik OK dulu, baru me-reject getUserMedia.
+                guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+                      let jsonArray = String(data: data, encoding: .utf8) else { return }
+                let literal = String(jsonArray.dropFirst().dropLast())
+                self.evaluateScannerJS("window.__semogaScanResult && window.__semogaScanResult(\(literal));")
+            }
+            scanner.onCancel = { [weak self] in
+                guard let self = self else { return }
+                self.scannerPresented = false
+                self.evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
+            }
+            top.present(scanner, animated: true)
+        }
+
+        private func evaluateScannerJS(_ script: String) {
+            DispatchQueue.main.async { [weak self] in
+                self?.webView?.evaluateJavaScript(script, completionHandler: nil)
+            }
+        }
+
+        private func handleThemeMessage(_ body: [String: Any]) {
+            guard let r = (body["r"] as? NSNumber)?.doubleValue,
+                  let g = (body["g"] as? NSNumber)?.doubleValue,
+                  let b = (body["b"] as? NSNumber)?.doubleValue else { return }
+            let color = UIColor(red: CGFloat(r) / 255,
+                                green: CGFloat(g) / 255,
+                                blue: CGFloat(b) / 255,
+                                alpha: 1)
+            DispatchQueue.main.async { [weak self] in
+                self?.onThemeColor(color)
+            }
         }
 
         // MARK: - Unduhan
@@ -439,6 +846,16 @@ struct WebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
+            if message.name == "scanner" {
+                handleScannerMessage()
+                return
+            }
+            if message.name == "theme" {
+                if let body = message.body as? [String: Any] {
+                    handleThemeMessage(body)
+                }
+                return
+            }
             guard message.name == "geolocation",
                   let body = message.body as? [String: Any],
                   let action = body["action"] as? String,
