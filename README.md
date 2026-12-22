@@ -77,8 +77,19 @@ project.yml                     Spesifikasi XcodeGen (target, Info.plist, izin)
 SemogaMakmur/
   SemogaMakmurApp.swift         Titik masuk aplikasi
   ContentView.swift             Layar utama, tombol pengaturan, layar error
-  WebView.swift                 WKWebView + penanganan link/unduhan/dialog JS
+  WebView.swift                 WKWebView + bridge lokasi/scanner/tema, transisi halaman
+  NativeScannerView.swift       Scanner barcode/QR native (AVFoundation)
   AppSettings.swift             Alamat server (UserDefaults)
   Assets.xcassets/              Ikon aplikasi & warna aksen
 .github/workflows/ios.yml       Build unsigned .ipa + prerelease otomatis
 ```
+
+## Scanner, tema, dan transisi (v1.0.4)
+
+- Menekan **Scan Resi**/**Scanner** di webapp membuka scanner barcode/QR
+  native iPhone (bukan kamera web); hasil bacaan otomatis masuk ke kolom
+  manual modal scanner dan tombol OK ditekan untuk Anda. Menutup scanner
+  native mengembalikan modal web ke keadaan manual (bisa ketik sendiri).
+- Warna strip status bar mengikuti warna tema webapp (mode gelap navy,
+  mode terang putih), tanpa garis pemisah.
+- Pindah halaman memakai snapshot crossfade, tanpa flash putih.
