@@ -2457,21 +2457,35 @@ struct WebView: UIViewRepresentable {
         private var photoCameraPresented = false
 
         // MARK: Geolocation native
+        /// Satu permintaan getCurrentPosition yang sedang menunggu fix.
+        private struct GeoRequest {
+            let highAccuracy: Bool
+            /// Fix terbaik sejauh ini (akurasi horizontal terkecil, segar).
+            var best: CLLocation?
+        }
         private lazy var locationManager: CLLocationManager = {
             let manager = CLLocationManager()
             manager.delegate = self
-            manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+            // Presisi penuh selalu: watermark dropship/kunjungan butuh
+            // koordinat setepat GPS, bukan perkiraan 100 meter.
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            manager.distanceFilter = kCLDistanceFilterNone
+            manager.pausesLocationUpdatesAutomatically = false
             return manager
         }()
-        /// Lokasi terakhir yang diketahui, untuk menjawab panggilan
-        /// berulang tanpa memicu proses/prompt baru.
+        /// Fix terakhir yang valid, hanya dipakai bila masih sangat segar
+        /// DAN akurat; selain itu permintaan menunggu fix baru.
         private var cachedLocation: CLLocation?
-        /// Id getCurrentPosition yang menunggu hasil.
-        private var pendingOneShotIds: [Int] = []
+        /// Permintaan getCurrentPosition yang menunggu, per id.
+        private var pendingOneShots: [Int: GeoRequest] = [:]
         /// Id watchPosition yang aktif.
         private var watchIds: Set<Int> = []
         /// Timer timeout per id permintaan.
         private var timeoutTimers: [Int: Timer] = [:]
+        /// Timer "cukup menunggu perbaikan" per id: sesudah fix pertama
+        /// yang belum cukup akurat, beri waktu singkat mencari fix lebih
+        /// baik, lalu jawab dengan fix terbaik yang ada.
+        private var settleTimers: [Int: Timer] = [:]
 
         init(onLoadFailure: @escaping (Error) -> Void,
              onLoadSuccess: @escaping () -> Void,
@@ -2972,48 +2986,66 @@ struct WebView: UIViewRepresentable {
             case "clearWatch":
                 watchIds.remove(id)
                 cancelTimeout(id: id)
+                cancelSettle(id: id)
                 stopLocationUpdatesIfIdle()
             default:
                 break
             }
         }
 
+        /// Ambang akurasi (meter) untuk langsung menerima sebuah fix.
+        /// enableHighAccuracy menuntut fix GPS yang rapat; tanpa itu pun
+        /// tetap jauh lebih ketat dari perkiraan kasar lama.
+        private func acceptableAccuracy(highAccuracy: Bool) -> CLLocationDistance {
+            highAccuracy ? 25 : 50
+        }
+
+        private func isUsable(_ location: CLLocation) -> Bool {
+            location.horizontalAccuracy >= 0
+                && CLLocationCoordinate2DIsValid(location.coordinate)
+        }
+
+        /// Cache hanya boleh menjawab seketika bila umurnya di dalam
+        /// maximumAge webapp (tanpa maximumAge: maks 5 detik) DAN
+        /// akurasinya memenuhi ambang. Cache basi/kasar tidak pernah
+        /// dikembalikan sebagai hasil akhir.
+        private func freshAccurateCache(options: [String: Any],
+                                        highAccuracy: Bool) -> CLLocation? {
+            guard let cached = cachedLocation, isUsable(cached) else { return nil }
+            let age = Date().timeIntervalSince(cached.timestamp)
+            let maximumAge = (options["maximumAge"] as? NSNumber)
+                .map { $0.doubleValue / 1000.0 } ?? 5
+            guard age <= maximumAge,
+                  cached.horizontalAccuracy <= acceptableAccuracy(highAccuracy: highAccuracy)
+            else { return nil }
+            return cached
+        }
+
         private func handleGetCurrentPosition(id: Int, options: [String: Any]) {
-            // Jawab dari cache bila masih cukup segar: hormati maximumAge
-            // dari webapp bila diberikan; tanpa maximumAge, cache < 10 detik
-            // dianggap segar supaya panggilan beruntun tidak memicu proses baru.
-            if let cached = cachedLocation {
-                let ageSeconds = Date().timeIntervalSince(cached.timestamp)
-                let maximumAgeSeconds = (options["maximumAge"] as? NSNumber)
-                    .map { $0.doubleValue / 1000.0 }
-                let allowedAge = maximumAgeSeconds ?? 10
-                if ageSeconds <= allowedAge {
-                    resolveGeolocation(id: id, location: cached)
-                    return
-                }
+            let highAccuracy =
+                (options["enableHighAccuracy"] as? NSNumber)?.boolValue == true
+            if let cached = freshAccurateCache(options: options,
+                                               highAccuracy: highAccuracy) {
+                resolveGeolocation(id: id, location: cached)
+                return
             }
-            pendingOneShotIds.append(id)
+            pendingOneShots[id] = GeoRequest(highAccuracy: highAccuracy, best: nil)
             scheduleTimeout(id: id, options: options)
-            applyAccuracy(options: options)
             ensureLocationAuthorizationAndStart()
         }
 
         private func handleWatchPosition(id: Int, options: [String: Any]) {
             watchIds.insert(id)
             scheduleTimeout(id: id, options: options)
-            applyAccuracy(options: options)
-            // Kirim cache dulu bila ada supaya watch langsung dapat posisi,
-            // pembaruan berikutnya menyusul dari CLLocationManager.
-            if let cached = cachedLocation {
+            // Hanya kirim cache yang segar+akurat; posisi kasar pertama
+            // tidak dikirim, pembaruan segar menyusul dari GPS.
+            let highAccuracy =
+                (options["enableHighAccuracy"] as? NSNumber)?.boolValue == true
+            if let cached = freshAccurateCache(options: options,
+                                               highAccuracy: highAccuracy) {
                 resolveGeolocation(id: id, location: cached)
             }
             ensureLocationAuthorizationAndStart()
-        }
-
-        private func applyAccuracy(options: [String: Any]) {
-            if (options["enableHighAccuracy"] as? NSNumber)?.boolValue == true {
-                locationManager.desiredAccuracy = kCLLocationAccuracyBest
-            }
         }
 
         /// Minta izin sekali (bila belum ditentukan), tolak dengan kode 1
@@ -3035,25 +3067,46 @@ struct WebView: UIViewRepresentable {
         }
 
         private func startLocationUpdates() {
-            // startUpdatingLocation melayani watch sekaligus permintaan
-            // sekali-jalan yang sedang menunggu; dihentikan saat tidak ada
-            // lagi yang membutuhkan.
+            locationManager.desiredAccuracy = kCLLocationAccuracyBest
+            locationManager.distanceFilter = kCLDistanceFilterNone
             locationManager.startUpdatingLocation()
         }
 
         private func stopLocationUpdatesIfIdle() {
-            if watchIds.isEmpty && pendingOneShotIds.isEmpty {
+            if watchIds.isEmpty && pendingOneShots.isEmpty {
                 locationManager.stopUpdatingLocation()
             }
         }
 
         private func resetGeolocationState() {
-            pendingOneShotIds.removeAll()
+            pendingOneShots.removeAll()
             watchIds.removeAll()
             timeoutTimers.values.forEach { $0.invalidate() }
             timeoutTimers.removeAll()
+            settleTimers.values.forEach { $0.invalidate() }
+            settleTimers.removeAll()
             locationManager.stopUpdatingLocation()
-            // cachedLocation sengaja dipertahankan antar halaman.
+            // cachedLocation sengaja dipertahankan antar halaman, tetapi
+            // hanya dipakai lagi bila masih segar dan akurat.
+        }
+
+        private func cancelSettle(id: Int) {
+            settleTimers[id]?.invalidate()
+            settleTimers[id] = nil
+        }
+
+        /// Selesaikan permintaan sekali-jalan dengan fix terbaiknya.
+        private func finishOneShot(id: Int) {
+            guard let request = pendingOneShots.removeValue(forKey: id) else { return }
+            cancelTimeout(id: id)
+            cancelSettle(id: id)
+            if let best = request.best {
+                resolveGeolocation(id: id, location: best)
+            } else {
+                rejectGeolocation(id: id, code: 3,
+                                  message: "Waktu permintaan lokasi habis.")
+            }
+            stopLocationUpdatesIfIdle()
         }
 
         // MARK: Timeout permintaan lokasi
@@ -3065,11 +3118,11 @@ struct WebView: UIViewRepresentable {
             let timeoutMs = (options["timeout"] as? NSNumber)?.doubleValue
             let seconds = timeoutMs.map { $0 / 1000.0 } ?? 20
             guard seconds > 0 else {
-                // timeout 0 menurut spesifikasi: hanya boleh menjawab dari cache.
-                if pendingOneShotIds.contains(id) {
-                    pendingOneShotIds.removeAll { $0 == id }
-                    rejectGeolocation(id: id, code: 3, message: "Waktu permintaan lokasi habis.")
-                    stopLocationUpdatesIfIdle()
+                // timeout 0 menurut spesifikasi: hanya boleh menjawab dari
+                // cache, dan cache di sini sudah diperiksa segar+akurat di
+                // handleGetCurrentPosition, jadi ini timeout standar.
+                if pendingOneShots[id] != nil {
+                    finishOneShot(id: id)
                 }
                 return
             }
@@ -3077,13 +3130,11 @@ struct WebView: UIViewRepresentable {
                                                      repeats: false) { [weak self] _ in
                 guard let self = self else { return }
                 self.timeoutTimers[id] = nil
-                if self.pendingOneShotIds.contains(id) {
-                    self.pendingOneShotIds.removeAll { $0 == id }
-                    self.rejectGeolocation(id: id, code: 3,
-                                           message: "Waktu permintaan lokasi habis.")
+                if self.pendingOneShots[id] != nil {
+                    // Fix akurat tidak datang dalam timeout: jawab fix
+                    // terbaik yang ada, error hanya bila tidak ada sama sekali.
+                    self.finishOneShot(id: id)
                 } else if self.watchIds.contains(id), self.cachedLocation == nil {
-                    // Watch yang belum pernah dapat posisi: laporkan timeout
-                    // sekali, watch tetap berjalan untuk pembaruan berikutnya.
                     self.rejectGeolocation(id: id, code: 3,
                                            message: "Waktu permintaan lokasi habis.")
                 }
@@ -3099,7 +3150,7 @@ struct WebView: UIViewRepresentable {
         // MARK: CLLocationManagerDelegate
 
         func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-            guard !pendingOneShotIds.isEmpty || !watchIds.isEmpty else { return }
+            guard !pendingOneShots.isEmpty || !watchIds.isEmpty else { return }
             switch manager.authorizationStatus {
             case .authorizedWhenInUse, .authorizedAlways:
                 startLocationUpdates()
@@ -3115,17 +3166,44 @@ struct WebView: UIViewRepresentable {
 
         func locationManager(_ manager: CLLocationManager,
                              didUpdateLocations locations: [CLLocation]) {
-            guard let location = locations.last else { return }
-            cachedLocation = location
-
-            // Semua permintaan sekali-jalan yang menunggu dijawab sekali.
-            let oneShotIds = pendingOneShotIds
-            pendingOneShotIds.removeAll()
-            for id in oneShotIds {
-                cancelTimeout(id: id)
-                resolveGeolocation(id: id, location: location)
+            // Buang fix tidak valid/basi (timestamp lama dari cache sistem).
+            let fresh = locations.filter {
+                isUsable($0) && Date().timeIntervalSince($0.timestamp) < 30
             }
-            // Watch menerima setiap pembaruan.
+            guard let location = fresh.min(by: {
+                $0.horizontalAccuracy < $1.horizontalAccuracy
+            }) else { return }
+            if let cached = cachedLocation,
+               cached.timestamp > location.timestamp,
+               cached.horizontalAccuracy <= location.horizontalAccuracy {
+                // Cache lama lebih baru dan lebih akurat: pertahankan.
+            } else {
+                cachedLocation = location
+            }
+
+            // Permintaan sekali-jalan: simpan fix terbaik; jawab seketika
+            // bila sudah cukup akurat, selain itu tunggu perbaikan
+            // singkat (maks 5 detik sejak fix pertama) sebelum menjawab
+            // dengan yang terbaik.
+            for id in Array(pendingOneShots.keys) {
+                guard var request = pendingOneShots[id] else { continue }
+                if request.best == nil
+                    || location.horizontalAccuracy < request.best!.horizontalAccuracy {
+                    request.best = location
+                    pendingOneShots[id] = request
+                }
+                if location.horizontalAccuracy
+                    <= acceptableAccuracy(highAccuracy: request.highAccuracy) {
+                    finishOneShot(id: id)
+                } else if settleTimers[id] == nil {
+                    settleTimers[id] = Timer.scheduledTimer(
+                        withTimeInterval: 5, repeats: false) { [weak self] _ in
+                        self?.settleTimers[id] = nil
+                        self?.finishOneShot(id: id)
+                    }
+                }
+            }
+            // Watch menerima setiap fix segar yang valid.
             for id in watchIds {
                 cancelTimeout(id: id)
                 resolveGeolocation(id: id, location: location)
@@ -3141,31 +3219,21 @@ struct WebView: UIViewRepresentable {
                                      message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Lokasi.")
                 return
             }
-            // Error sementara (mis. lokasi belum diketahui): bila ada cache,
-            // jawab permintaan sekali-jalan dari cache; bila tidak, kode 2.
-            // Watch dibiarkan berjalan, pembaruan berikutnya bisa berhasil.
-            let oneShotIds = pendingOneShotIds
-            pendingOneShotIds.removeAll()
-            for id in oneShotIds {
-                cancelTimeout(id: id)
-                if let cached = cachedLocation {
-                    resolveGeolocation(id: id, location: cached)
-                } else {
-                    rejectGeolocation(id: id, code: 2,
-                                      message: "Lokasi tidak tersedia saat ini.")
-                }
-            }
-            stopLocationUpdatesIfIdle()
+            // Error sementara (mis. lokasi belum diketahui): jangan
+            // langsung menyerah — fix segar biasanya menyusul. Permintaan
+            // tetap menunggu sampai settle/timeout menjawab fix terbaik
+            // atau error standar. Watch tetap berjalan.
         }
 
         // MARK: Mengirim hasil ke JS
 
         private func rejectAllGeolocation(code: Int, message: String) {
-            let ids = pendingOneShotIds + Array(watchIds)
-            pendingOneShotIds.removeAll()
+            let ids = Array(pendingOneShots.keys) + Array(watchIds)
+            pendingOneShots.removeAll()
             watchIds.removeAll()
             for id in ids {
                 cancelTimeout(id: id)
+                cancelSettle(id: id)
                 rejectGeolocation(id: id, code: code, message: message)
             }
             locationManager.stopUpdatingLocation()
