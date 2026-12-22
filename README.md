@@ -452,3 +452,25 @@ SemogaMakmur/
   (native mengambil alih sejak ketukan "Scan Barcode"), dan klik
   programatik bridge (tutup modal/OK) tidak lagi tercatat sebagai
   ketukan pengguna yang bisa meloloskan pemicu ulang otomatis.
+
+## Perbaikan v1.1.16
+
+- **Fix scanner macet diratakan ke semua modul scanner.** Audit
+  jalur scanner memastikan perbaikan v1.1.15 (cleanup batal X
+  seketika, suppress tidak menelan buka-ulang eksplisit, dismiss
+  native tidak menunggu stop kamera, sapuan observer dibatasi
+  maks tiap 100 ms) memang generik — satu bridge untuk scanout,
+  picking/mobile_scan, Daftar Barang, Wave Picking, Tugas
+  Packing, Susun & Pindah Rak, POS, dan modul lain berkomponen
+  modal "Scanner Barcode"/"Scanner Scan Out" (deteksi modal +
+  tombol Scan, bukan hanya daftar path). Satu celah generik
+  ditemukan dan diperbaiki: cleanup tertunda sesudah hasil scan
+  (700/1100 ms) menangkap generasi sesi saat timer-nya jalan,
+  jadi membuka scanner lagi dengan cepat membuat cleanup lama
+  mengklik tombol X modal sesi baru dan menutup modal webnya di
+  tengah sesi. Sekarang generasi ditangkap saat cleanup
+  dijadwalkan; bila sesi sudah berganti/aktif lagi, cleanup lama
+  berhenti total tanpa menyentuh apa pun. Sapuan tertunda awal
+  sesi dijaga generasi yang sama. CCTV Video Packing dan
+  WhatsApp Scan QR tetap kamera web asli, modul foto/selfie
+  tetap kamera foto native.
