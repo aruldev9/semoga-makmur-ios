@@ -48,7 +48,7 @@ rusak, sedangkan `project.yml` pendek dan mudah diperiksa.
    XcodeGen, membuat proyek Xcode, build unsigned, mengemas
    `SemogaMakmur-unsigned.ipa`, mengunggahnya sebagai artifact, dan
    menerbitkannya sebagai **prerelease** bertag unik
-   `v1.0.0-build.<nomor>` pada tiap push ke `main`.
+   `v<versi>-build.<nomor>` pada tiap push ke `main`.
 3. Push tag `v*` (mis. `v1.0.0`) untuk menerbitkan release biasa.
 4. Unduh `.ipa` dari halaman Releases atau tab Actions > artifact.
 
@@ -76,8 +76,9 @@ Sideloadly (data dan sesi login tidak hilang). Apple ID berbayar
 project.yml                     Spesifikasi XcodeGen (target, Info.plist, izin)
 SemogaMakmur/
   SemogaMakmurApp.swift         Titik masuk aplikasi
-  ContentView.swift             Layar utama, tombol pengaturan, layar error
-  WebView.swift                 WKWebView + bridge lokasi/scanner/tema, transisi halaman
+  ContentView.swift             Layar utama, header native, layar error
+  WebView.swift                 WKWebView + bridge lokasi/scanner/tema/header, transisi halaman
+  NativeHeaderView.swift        Header native (logo, lonceng, avatar)
   NativeScannerView.swift       Scanner barcode/QR native (AVFoundation)
   AppSettings.swift             Alamat server (UserDefaults)
   Assets.xcassets/              Ikon aplikasi & warna aksen
@@ -93,3 +94,18 @@ SemogaMakmur/
 - Warna strip status bar mengikuti warna tema webapp (mode gelap navy,
   mode terang putih), tanpa garis pemisah.
 - Pindah halaman memakai snapshot crossfade, tanpa flash putih.
+
+## Header native (v1.1.0)
+
+- Di halaman layout utama (dashboard dll), header atas digambar
+  **native** oleh aplikasi — logo toko, nama toko, lonceng notifikasi,
+  dan avatar — dan diam di tempat saat pindah halaman, jadi tidak
+  kedip-kedip seperti di browser. Header web aslinya disembunyikan.
+- Ketuk lonceng/avatar/logo native diteruskan ke webapp, jadi panel
+  notifikasi dan menu profil tetap yang bawaan webapp.
+- Halaman mobile khusus (Scanout, picking) dan halaman login tetap
+  memakai header web-nya sendiri karena isinya tombol aksi halaman itu.
+- Warna header native dan strip status bar mengikuti tema webapp
+  (putih di mode terang, slate/navy di mode gelap).
+- Tekan lama 3 detik untuk ganti server kini areanya tepat di bawah
+  header native di pojok kiri atas.
