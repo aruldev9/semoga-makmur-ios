@@ -515,6 +515,56 @@ struct WebView: UIViewRepresentable {
         return false;
       }
 
+      // Paksa sembunyi modal + backdrop-nya (v1.1.5, bug blank hitam
+      // setelah batal): backdrop adalah elemen terpisah dari modal dan
+      // selama sesi hanya disembunyikan CSS blanket class sesi. Begitu
+      // class sesi dibersihkan, backdrop yang masih di DOM muncul lagi
+      // sebagai lapisan gelap menutupi halaman (blank hitam, tidak bisa
+      // diketuk). Jadi backdrop + modal bandel disembunyikan inline
+      // display:none !important sebelum class sesi dilepas.
+      function restoreBodyScroll() {
+        if (document.body) {
+          document.body.classList.remove('modal-open');
+          document.body.style.removeProperty('overflow');
+          document.body.style.removeProperty('padding-right');
+        }
+        document.documentElement.style.removeProperty('overflow');
+      }
+      function visibleNonScannerModal() {
+        var modals = document.querySelectorAll('.modal, [role="dialog"]');
+        for (var i = 0; i < modals.length; i++) {
+          var m = modals[i];
+          if (m.classList.contains('semoga-scanner-hidden')) { continue; }
+          if (hasScannerText(m) || manualInputIn(m)) { continue; }
+          var style = window.getComputedStyle ? getComputedStyle(m) : null;
+          if (style && style.display !== 'none' &&
+              style.visibility !== 'hidden' && modalStillOpen(m)) {
+            return m;
+          }
+        }
+        return null;
+      }
+      function hideStrayBackdrops() {
+        // Jangan sentuh backdrop bila modal non-scanner (mis. konfirmasi
+        // hasil scan) sedang tampil sah.
+        if (visibleNonScannerModal()) { return; }
+        var backs = document.querySelectorAll(
+          '.modal-backdrop, [class*="backdrop" i]');
+        for (var i = 0; i < backs.length; i++) {
+          backs[i].style.setProperty('display', 'none', 'important');
+          backs[i].style.setProperty('pointer-events', 'none', 'important');
+        }
+      }
+      function forceHideModal(modal) {
+        if (modal) {
+          tagHidden(modal);
+          modal.style.setProperty('display', 'none', 'important');
+          modal.style.setProperty('pointer-events', 'none', 'important');
+        }
+        hideStrayBackdrops();
+        restoreBodyScroll();
+      }
+
       // --- Siklus visual sesi ---
       function beginVisualSession() {
         installScannerHideStyle();
@@ -552,6 +602,17 @@ struct WebView: UIViewRepresentable {
       }
       function endVisualSession() {
         visualSession = false;
+        // Sebelum class sesi dilepas: backdrop sisa dan modal yang
+        // masih terbuka dipaksa display:none inline, supaya tidak ada
+        // lapisan hitam tersisa setelah batal/hasil (v1.1.5).
+        var stillTagged = document.querySelectorAll('.semoga-scanner-hidden');
+        for (var t = 0; t < stillTagged.length; t++) {
+          if (modalStillOpen(stillTagged[t])) {
+            forceHideModal(stillTagged[t]);
+          }
+        }
+        hideStrayBackdrops();
+        restoreBodyScroll();
         if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
         if (modalObserver) { modalObserver.disconnect(); modalObserver = null; }
         document.documentElement.classList.remove('semoga-native-scanning');
@@ -559,10 +620,9 @@ struct WebView: UIViewRepresentable {
           document.body.classList.remove('semoga-native-scanning');
         }
         // Lepas tanda sembunyi hanya dari modal yang sudah tertutup.
-        // Modal yang terpaksa tetap terbuka (handler tutup webapp tidak
-        // bekerja) dibiarkan bertanda sembunyi + pointer-events none
-        // supaya tidak pernah muncul menutupi halaman; sesi berikutnya
-        // memakainya lagi sebagai jalur injeksi.
+        // Modal bandel sudah dipaksa display:none di atas; tanda
+        // sembunyinya dipertahankan supaya sesi berikutnya tetap
+        // mengenalinya sebagai jalur injeksi.
         var tagged = document.querySelectorAll('.semoga-scanner-hidden');
         for (var i = 0; i < tagged.length; i++) {
           if (!modalStillOpen(tagged[i])) {
@@ -582,17 +642,19 @@ struct WebView: UIViewRepresentable {
         var attempts = 0;
         function check() {
           attempts++;
+          hideStrayBackdrops();
           var current = findScannerModal();
           if (!current || !modalStillOpen(current)) {
             endVisualSession();
             return;
           }
           if (attempts === 3) { clickCloseButton(current); }
-          if (attempts >= 8) {
-            // Handler tutup webapp tidak bekerja: modal dibiarkan
-            // bertanda sembunyi (tidak terlihat, tidak mengganjal
-            // sentuhan) dan class sesi tetap dibersihkan.
-            tagHidden(current);
+          if (attempts >= 5) {
+            // Handler tutup webapp tidak bekerja: modal + backdrop
+            // dipaksa display:none inline (bukan hanya visibility),
+            // scroll body dipulihkan, class sesi dibersihkan. Tidak
+            // ada lapisan hitam tersisa (v1.1.5).
+            forceHideModal(current);
             endVisualSession();
             return;
           }
@@ -1393,9 +1455,9 @@ struct WebView: UIViewRepresentable {
       }
       function schedule() {
         if (window.requestIdleCallback) {
-          window.requestIdleCallback(run, { timeout: 3000 });
+          window.requestIdleCallback(run, { timeout: 1500 });
         } else {
-          setTimeout(run, 2000);
+          setTimeout(run, 800);
         }
       }
       if (document.readyState === 'complete') { schedule(); }
@@ -1536,20 +1598,18 @@ struct WebView: UIViewRepresentable {
             // sudah tidak ada dan id-nya mulai lagi dari 1 di halaman baru,
             // jadi keadaan bridge lama dibersihkan supaya tidak bentrok.
             resetGeolocationState()
-            // Lepas overlay snapshot lebih awal (v1.1.3): dulu overlay
-            // menunggu didFinish (muat penuh termasuk semua aset), jadi
-            // pindah menu terasa tertahan/lambat walau isi halaman sudah
-            // tampil. Sekarang crossfade dimulai sesaat setelah commit
-            // (konten pertama ter-render); latar webview sudah sewarna
-            // tema, jadi tidak ada flash. didFinish tetap mem-fade bila
-            // datang lebih dulu.
+            // Lepas overlay snapshot secepat mungkin (v1.1.5): crossfade
+            // dimulai 0,08 detik setelah commit dengan fade 0,12 detik,
+            // supaya halaman baru terasa muncul nyaris seketika. Latar
+            // webview sudah sewarna palette tema, jadi tidak ada flash
+            // putih. didFinish tetap mem-fade bila datang lebih dulu.
             if snapshotOverlay != nil {
                 snapshotTimeout?.cancel()
                 let fade = DispatchWorkItem { [weak self] in
                     self?.fadeOutSnapshotOverlay()
                 }
                 snapshotTimeout = fade
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: fade)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: fade)
             }
         }
 
@@ -1579,13 +1639,12 @@ struct WebView: UIViewRepresentable {
             superview.addSubview(snapshot)
             snapshotOverlay = snapshot
             // Pengaman: overlay tidak pernah menggantung lebih dari
-            // 1,2 detik (v1.1.3, dulu 3 detik — terlalu lama menahan
-            // halaman baru), misalnya commit tidak kunjung datang.
+            // 0,9 detik, misalnya commit tidak kunjung datang.
             let timeout = DispatchWorkItem { [weak self] in
                 self?.fadeOutSnapshotOverlay()
             }
             snapshotTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: timeout)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: timeout)
         }
 
         private func fadeOutSnapshotOverlay() {
@@ -1593,7 +1652,7 @@ struct WebView: UIViewRepresentable {
             snapshotTimeout = nil
             guard let overlay = snapshotOverlay else { return }
             snapshotOverlay = nil
-            UIView.animate(withDuration: 0.25, animations: {
+            UIView.animate(withDuration: 0.12, animations: {
                 overlay.alpha = 0
             }, completion: { _ in
                 overlay.removeFromSuperview()
