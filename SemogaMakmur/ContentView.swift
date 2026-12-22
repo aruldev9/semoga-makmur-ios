@@ -8,14 +8,14 @@ struct ContentView: View {
     @State private var reloadToken = UUID()
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack {
             // Latar netral full-screen, termasuk area status bar/notch di atas
             // webview, supaya tidak ada garis/kontras aneh dan ikon status bar
             // tetap terbaca di mode terang maupun gelap.
             Color(.systemBackground)
                 .ignoresSafeArea()
 
-            if let url = settings.serverURL {
+            if settings.hasConfiguredServer, let url = settings.serverURL {
                 WebView(url: url,
                         onLoadFailure: { error in
                             loadError = error.localizedDescription
@@ -32,27 +32,34 @@ struct ContentView: View {
                     // .never di WebView.swift, jadi tidak ada inset ganda
                     // yang membuat navbar loncat/kedip.
                     .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
-            }
 
-            if let loadError = loadError {
-                errorOverlay(message: loadError)
+                if let loadError = loadError {
+                    errorOverlay(message: loadError)
+                }
+            } else {
+                // Pertama kali dibuka: atur alamat server dulu, setelah
+                // disimpan langsung masuk webapp dan layar ini tidak
+                // muncul lagi.
+                SettingsView(settings: settings, isFirstRun: true) {
+                    loadError = nil
+                    reloadToken = UUID()
+                }
             }
-
-            // Tombol pengaturan kecil mengambang di pojok kanan bawah.
-            // Sengaja kecil dan tembus pandang supaya tidak mengganggu UI webapp.
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15))
-                    .foregroundColor(.white)
-                    .padding(9)
-                    .background(Color.black.opacity(0.35))
-                    .clipShape(Circle())
+        }
+        // Jalan keluar tersembunyi untuk ganti server tanpa build ulang:
+        // tekan lama 3 detik di pojok kiri atas (di bawah status bar).
+        // Areanya kecil (44x44) dan tidak terlihat; hanya tap biasa di
+        // pojok itu yang tertelan, selebihnya UI webapp tidak terganggu.
+        .overlay(alignment: .topLeading) {
+            if settings.hasConfiguredServer {
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 3) {
+                        showSettings = true
+                    }
+                    .accessibilityHidden(true)
             }
-            .padding(.trailing, 12)
-            .padding(.bottom, 12)
-            .accessibilityLabel("Pengaturan alamat server")
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(settings: settings) {
@@ -97,6 +104,9 @@ struct ContentView: View {
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
+    /// True saat ditampilkan sebagai layar pertama kali: tanpa tombol
+    /// Batal, tombol konfirmasinya "Mulai".
+    var isFirstRun = false
     var onSave: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
@@ -117,15 +127,27 @@ struct SettingsView: View {
                         draft = AppSettings.defaultServerURL
                     }
                 }
+
+                if !isFirstRun {
+                    Section(footer: Text("Layar ini tersembunyi. Untuk membukanya lagi, tekan lama 3 detik di pojok kiri atas layar.")) {
+                        EmptyView()
+                    }
+                }
             }
-            .navigationTitle("Pengaturan")
+            .navigationTitle(isFirstRun ? "Atur Alamat Server" : "Pengaturan")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Batal") { dismiss() }
+                if !isFirstRun {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Batal") { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Simpan") {
-                        settings.serverURLString = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button(isFirstRun ? "Mulai" : "Simpan") {
+                        let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        settings.serverURLString = cleaned.isEmpty
+                            ? AppSettings.defaultServerURL
+                            : cleaned
+                        settings.markConfigured()
                         onSave()
                         dismiss()
                     }
@@ -133,5 +155,8 @@ struct SettingsView: View {
             }
             .onAppear { draft = settings.serverURLString }
         }
+        // Layar pertama kali tidak bisa ditutup dengan geser ke bawah;
+        // pengguna harus menekan Mulai.
+        .interactiveDismissDisabled(isFirstRun)
     }
 }
