@@ -379,8 +379,22 @@ struct WebView: UIViewRepresentable {
       }
       function closeDropshipPopups() {
         var closed = false;
+        if (typeof window.closeGlobalDropship === 'function') {
+          try { window.closeGlobalDropship(); closed = true; } catch (e) {}
+        }
+        var preview = document.getElementById('gd_step_preview');
+        if (preview && getComputedStyle(preview).display !== 'none') {
+          preview.style.display = 'none';
+          closed = true;
+        }
+        var gdModal = document.getElementById('global_dropship_modal');
+        if (gdModal && getComputedStyle(gdModal).display !== 'none') {
+          gdModal.style.display = 'none';
+          gdModal.classList.remove('show', 'open', 'active');
+          closed = true;
+        }
         var candidates = document.querySelectorAll(
-          '.modal, [role="dialog"], .popup, .sheet');
+          '.modal, [role="dialog"], .popup, .sheet, #gd_step_preview, #global_dropship_modal');
         candidates.forEach(function (node) {
           var text = node.textContent || '';
           if (/Hasil Foto|Data Dropship|Ambil Ulang/.test(text) &&
@@ -2717,6 +2731,7 @@ struct WebView: UIViewRepresentable {
         private var watchIds: Set<Int> = []
         private var watchStartedAt: [Int: Date] = [:]
         private var watchBestAccuracy: [Int: CLLocationDistance] = [:]
+        private var watchBestLocation: [Int: CLLocation] = [:]
         /// Timer timeout per id permintaan.
         private var timeoutTimers: [Int: Timer] = [:]
         /// Timer "cukup menunggu perbaikan" per id: sesudah fix pertama
@@ -3319,6 +3334,9 @@ struct WebView: UIViewRepresentable {
                 handleWatchPosition(id: id, options: options)
             case "clearWatch":
                 watchIds.remove(id)
+                watchStartedAt.removeValue(forKey: id)
+                watchBestAccuracy.removeValue(forKey: id)
+                watchBestLocation.removeValue(forKey: id)
                 cancelTimeout(id: id)
                 cancelSettle(id: id)
                 stopLocationUpdatesIfIdle()
@@ -3376,6 +3394,7 @@ struct WebView: UIViewRepresentable {
             watchIds.insert(id)
             watchStartedAt[id] = Date()
             watchBestAccuracy.removeValue(forKey: id)
+            watchBestLocation.removeValue(forKey: id)
             scheduleTimeout(id: id, options: options)
             // Hanya kirim cache yang segar+akurat; posisi kasar pertama
             // tidak dikirim, pembaruan segar menyusul dari GPS.
@@ -3439,6 +3458,7 @@ struct WebView: UIViewRepresentable {
             watchIds.removeAll()
             watchStartedAt.removeAll()
             watchBestAccuracy.removeAll()
+            watchBestLocation.removeAll()
             timeoutTimers.values.forEach { $0.invalidate() }
             timeoutTimers.removeAll()
             settleTimers.values.forEach { $0.invalidate() }
@@ -3576,11 +3596,32 @@ struct WebView: UIViewRepresentable {
                     }
                 }
             }
-            // Watch: tahan fix seluler/Wi-Fi kasar (> 80m) selama 4 detik pertama
-            // agar koordinat pertama yang diterima webapp adalah fix GPS presisi.
+            // Watch: tahan fix seluler/Wi-Fi kasar (> 80m) maksimal 3 detik
+            // pertama untuk memberi kesempatan GPS presisi masuk; jika setelah
+            // 3 detik belum ada yang lebih tajam, tetap kirim fix terbaik
+            // agar webapp tidak pernah stuck di "GPS Off".
             for id in watchIds {
                 let elapsed = Date().timeIntervalSince(watchStartedAt[id] ?? Date())
-                if location.horizontalAccuracy > 80 && elapsed < 4.0 && watchBestAccuracy[id] == nil {
+                if location.horizontalAccuracy > 80 && elapsed < 3.0 && watchBestAccuracy[id] == nil {
+                    if let prev = watchBestLocation[id] {
+                        if location.horizontalAccuracy < prev.horizontalAccuracy {
+                            watchBestLocation[id] = location
+                        }
+                    } else {
+                        watchBestLocation[id] = location
+                    }
+                    if settleTimers[id] == nil {
+                        let wait = max(0.2, 3.0 - elapsed)
+                        settleTimers[id] = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+                            guard let self = self, self.watchIds.contains(id) else { return }
+                            self.settleTimers[id] = nil
+                            if self.watchBestAccuracy[id] == nil, let fallback = self.watchBestLocation[id] {
+                                self.watchBestAccuracy[id] = fallback.horizontalAccuracy
+                                self.cancelTimeout(id: id)
+                                self.resolveGeolocation(id: id, location: fallback)
+                            }
+                        }
+                    }
                     continue
                 }
                 if let prevBest = watchBestAccuracy[id],
@@ -3589,7 +3630,9 @@ struct WebView: UIViewRepresentable {
                 }
                 if watchBestAccuracy[id] == nil || location.horizontalAccuracy < watchBestAccuracy[id]! {
                     watchBestAccuracy[id] = location.horizontalAccuracy
+                    watchBestLocation[id] = location
                 }
+                cancelSettle(id: id)
                 cancelTimeout(id: id)
                 resolveGeolocation(id: id, location: location)
             }
