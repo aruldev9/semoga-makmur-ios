@@ -140,3 +140,17 @@ SemogaMakmur/
   (Home/Absen/Scan/Dropship/Resi), termasuk turunan /scanout.
 - Transisi halaman dan cache persisten sama seperti v1.1.3,
   tanpa pemanasan tab dan tanpa overlay transisi baru.
+
+## Perbaikan v1.1.5
+
+- **Blank hitam setelah membatalkan scanner native diperbaiki.**
+  Backdrop modal scanner web adalah elemen terpisah yang selama sesi
+  hanya disembunyikan CSS class sesi; setelah batal dan class sesi
+  dibersihkan, backdrop yang masih di DOM muncul lagi sebagai lapisan
+  gelap menutupi halaman. Sekarang modal bandel + backdrop sisa
+  dipaksa `display:none` inline sebelum class sesi dilepas, dan scroll
+  body dipulihkan, jadi batal selalu kembali bersih ke halaman.
+- **Transisi pindah halaman dipercepat** dengan tipe yang sama:
+  snapshot dilepas 0,08 detik setelah commit (sebelumnya 0,35) dengan
+  fade 0,12 detik (sebelumnya 0,25), pengaman overlay 0,9 detik, dan
+  prefetch menu bawah dimulai lebih awal saat idle.
