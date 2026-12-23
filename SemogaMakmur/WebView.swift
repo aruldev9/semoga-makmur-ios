@@ -75,12 +75,18 @@ struct WebView: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "photoCamera")
         userContentController.add(context.coordinator, name: "theme")
         userContentController.add(context.coordinator, name: "header")
+        userContentController.add(context.coordinator, name: "bluetooth")
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(
             source: Self.viewportGuardScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+        // Polyfill Web Bluetooth untuk printer thermal kasir (v1.1.23).
+        userContentController.addUserScript(WKUserScript(
+            source: Self.bluetoothBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge scanner native: getUserMedia video dialihkan ke scanner
@@ -542,6 +548,371 @@ struct WebView: UIViewRepresentable {
     /// di-reject NotAllowedError supaya modal web menampilkan keadaan
     /// manualnya (tetap bisa ketik manual / Tutup).
     /// getUserMedia tanpa video diteruskan ke implementasi asli.
+    /// Polyfill Web Bluetooth (v1.1.23): WKWebView tidak punya
+    /// navigator.bluetooth, jadi POS tidak bisa menyambung printer
+    /// thermal Bluetooth (RPP02N) dari iOS. Polyfill ini meniru
+    /// requestDevice/getDevices/gatt.connect/getPrimaryService(s)/
+    /// getCharacteristic(s)/readValue/writeValue(+With/Without
+    /// Response)/startNotifications dan meneruskannya ke bridge
+    /// CoreBluetooth native (NativeBluetoothPrinter.swift) lewat
+    /// WKScriptMessageHandler "bluetooth". Filter service/nama dari
+    /// webapp diteruskan apa adanya (generik, tidak menghardcode
+    /// UUID printer tertentu).
+    private static let bluetoothBridgeScript = """
+(function () {
+  if (window.__semogaBluetoothInstalled) { return; }
+  window.__semogaBluetoothInstalled = true;
+  var nextId = 1;
+  var pending = {};
+  var devicesById = {};
+
+  function post(msg) {
+    window.webkit.messageHandlers.bluetooth.postMessage(msg);
+  }
+  function callNative(action, fields) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      pending[id] = { resolve: resolve, reject: reject };
+      var msg = { action: action, id: id };
+      if (fields) {
+        for (var key in fields) { msg[key] = fields[key]; }
+      }
+      try { post(msg); } catch (e) {
+        delete pending[id];
+        reject(makeError('NotSupportedError',
+          'Bridge Bluetooth native tidak tersedia.'));
+      }
+    });
+  }
+  function makeError(name, message) {
+    var error = new Error(message || name);
+    error.name = name;
+    return error;
+  }
+  window.__semogaBtResolve = function (id, result) {
+    var entry = pending[id];
+    if (!entry) { return; }
+    delete pending[id];
+    entry.resolve(result || {});
+  };
+  window.__semogaBtReject = function (id, payload) {
+    var entry = pending[id];
+    if (!entry) { return; }
+    delete pending[id];
+    entry.reject(makeError(
+      (payload && payload.name) || 'NetworkError',
+      (payload && payload.message) || 'Bluetooth gagal.'));
+  };
+  window.__semogaBtDisconnected = function (payload) {
+    var device = payload && devicesById[payload.id];
+    if (!device) { return; }
+    device.gatt.connected = false;
+    device.gatt._services = null;
+    device.dispatchEvent(new Event('gattserverdisconnected'));
+  };
+  window.__semogaBtNotify = function (payload) {
+    var device = payload && devicesById[payload.id];
+    if (!device || !device.gatt._services) { return; }
+    var service = findService(device, payload.service);
+    var characteristic = service &&
+      findCharacteristic(service, payload.characteristic);
+    if (!characteristic) { return; }
+    characteristic.value = base64ToDataView(payload.data || '');
+    characteristic.dispatchEvent(
+      new Event('characteristicvaluechanged'));
+  };
+
+  // UUID Web Bluetooth: angka 16/32-bit, string pendek, nama
+  // standar, atau UUID penuh -> UUID penuh huruf kecil.
+  var STANDARD_NAMES = {
+    'generic_access': '00001800-0000-1000-8000-00805f9b34fb',
+    'generic_attribute': '00001801-0000-1000-8000-00805f9b34fb',
+    'device_information': '0000180a-0000-1000-8000-00805f9b34fb',
+    'battery_service': '0000180f-0000-1000-8000-00805f9b34fb'
+  };
+  function normalizeUUID(value) {
+    if (typeof value === 'number') {
+      var hex = value.toString(16);
+      while (hex.length < 8) { hex = '0' + hex; }
+      return hex + '-0000-1000-8000-00805f9b34fb';
+    }
+    var text = String(value).toLowerCase();
+    if (STANDARD_NAMES[text]) { return STANDARD_NAMES[text]; }
+    if (text.length === 4 || text.length === 8) {
+      var padded = text;
+      while (padded.length < 8) { padded = '0' + padded; }
+      return padded + '-0000-1000-8000-00805f9b34fb';
+    }
+    return text;
+  }
+  function bytesToBase64(bytes) {
+    var binary = '';
+    var chunk = 8192;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null,
+        bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+    }
+    return btoa(binary);
+  }
+  function dataToBase64(data) {
+    var bytes;
+    if (data instanceof ArrayBuffer) {
+      bytes = new Uint8Array(data);
+    } else if (ArrayBuffer.isView(data)) {
+      bytes = new Uint8Array(data.buffer, data.byteOffset,
+        data.byteLength);
+    } else {
+      throw makeError('TypeError', 'Data tulis Bluetooth tidak valid.');
+    }
+    return bytesToBase64(bytes);
+  }
+  function base64ToDataView(base64) {
+    var binary = atob(base64 || '');
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new DataView(bytes.buffer);
+  }
+
+  function findService(device, uuid) {
+    var services = device.gatt._services || [];
+    for (var i = 0; i < services.length; i++) {
+      if (services[i].uuid === normalizeUUID(uuid)) {
+        return services[i];
+      }
+    }
+    return null;
+  }
+  function findCharacteristic(service, uuid) {
+    var characteristics = service._characteristics || [];
+    for (var i = 0; i < characteristics.length; i++) {
+      if (characteristics[i].uuid === normalizeUUID(uuid)) {
+        return characteristics[i];
+      }
+    }
+    return null;
+  }
+
+  class BluetoothRemoteGATTCharacteristic extends EventTarget {
+    constructor(device, service, info) {
+      super();
+      this.device = device;
+      this.service = service;
+      this.uuid = info.uuid;
+      this.properties = info.properties || {};
+      this.value = null;
+    }
+  }
+  BluetoothRemoteGATTCharacteristic.prototype.readValue = function () {
+    var self = this;
+    return callNative('readValue', {
+      deviceId: this.device.id,
+      service: this.service.uuid,
+      characteristic: this.uuid
+    }).then(function (result) {
+      self.value = base64ToDataView(result.data || '');
+      return self.value;
+    });
+  };
+  BluetoothRemoteGATTCharacteristic.prototype._write =
+    function (data, withoutResponse) {
+      return callNative('writeValue', {
+        deviceId: this.device.id,
+        service: this.service.uuid,
+        characteristic: this.uuid,
+        data: dataToBase64(data),
+        withoutResponse: !!withoutResponse
+      }).then(function () { return undefined; });
+    };
+  BluetoothRemoteGATTCharacteristic.prototype.writeValue =
+    function (data) {
+      // writeValue lama: dengan respons bila didukung, selain itu
+      // tanpa respons (printer thermal umumnya hanya yang kedua).
+      var without = !this.properties.write &&
+        !!this.properties.writeWithoutResponse;
+      return this._write(data, without);
+    };
+  BluetoothRemoteGATTCharacteristic.prototype.writeValueWithResponse =
+    function (data) { return this._write(data, false); };
+  BluetoothRemoteGATTCharacteristic.prototype.writeValueWithoutResponse =
+    function (data) { return this._write(data, true); };
+  BluetoothRemoteGATTCharacteristic.prototype.startNotifications =
+    function () {
+      var self = this;
+      return callNative('startNotifications', {
+        deviceId: this.device.id,
+        service: this.service.uuid,
+        characteristic: this.uuid
+      }).then(function () { return self; });
+    };
+  BluetoothRemoteGATTCharacteristic.prototype.stopNotifications =
+    function () {
+      var self = this;
+      return callNative('stopNotifications', {
+        deviceId: this.device.id,
+        service: this.service.uuid,
+        characteristic: this.uuid
+      }).then(function () { return self; });
+    };
+
+  class BluetoothRemoteGATTService extends EventTarget {
+    constructor(device, info) {
+      super();
+      this.device = device;
+      this.uuid = info.uuid;
+      this.isPrimary = true;
+      var self = this;
+      this._characteristics = (info.characteristics || []).map(
+        function (charInfo) {
+          return new BluetoothRemoteGATTCharacteristic(
+            device, self, charInfo);
+        });
+    }
+  }
+  BluetoothRemoteGATTService.prototype.getCharacteristic =
+    function (uuid) {
+      var characteristic = findCharacteristic(this, uuid);
+      if (!characteristic) {
+        return Promise.reject(makeError('NotFoundError',
+          'Karakteristik tidak ditemukan: ' + uuid));
+      }
+      return Promise.resolve(characteristic);
+    };
+  BluetoothRemoteGATTService.prototype.getCharacteristics =
+    function (uuid) {
+      if (uuid === undefined) {
+        return Promise.resolve(this._characteristics.slice());
+      }
+      var characteristic = findCharacteristic(this, uuid);
+      return Promise.resolve(
+        characteristic ? [characteristic] : []);
+    };
+
+  function BluetoothRemoteGATTServer(device) {
+    this.device = device;
+    this.connected = false;
+    this._services = null;
+  }
+  BluetoothRemoteGATTServer.prototype.connect = function () {
+    var self = this;
+    if (this.connected && this._services) {
+      return Promise.resolve(this);
+    }
+    return callNative('connect', { deviceId: this.device.id })
+      .then(function (result) {
+        self.connected = true;
+        if (result.name) { self.device.name = result.name; }
+        self._services = (result.services || []).map(
+          function (info) {
+            return new BluetoothRemoteGATTService(self.device, info);
+          });
+        return self;
+      });
+  };
+  BluetoothRemoteGATTServer.prototype.disconnect = function () {
+    this.connected = false;
+    this._services = null;
+    callNative('disconnect', { deviceId: this.device.id })
+      .catch(function () {});
+  };
+  BluetoothRemoteGATTServer.prototype.getPrimaryService =
+    function (uuid) {
+      var service = findService(this.device, uuid);
+      if (!service) {
+        return Promise.reject(makeError('NotFoundError',
+          'Service tidak ditemukan: ' + uuid));
+      }
+      return Promise.resolve(service);
+    };
+  BluetoothRemoteGATTServer.prototype.getPrimaryServices =
+    function (uuid) {
+      if (uuid === undefined) {
+        return Promise.resolve((this._services || []).slice());
+      }
+      var service = findService(this.device, uuid);
+      return Promise.resolve(service ? [service] : []);
+    };
+
+  class BluetoothDevice extends EventTarget {
+    constructor(id, name) {
+      super();
+      this.id = id;
+      this.name = name || '';
+      this.gatt = new BluetoothRemoteGATTServer(this);
+      devicesById[id] = this;
+    }
+  }
+  BluetoothDevice.prototype.watchAdvertisements = function () {
+    return Promise.resolve();
+  };
+  BluetoothDevice.prototype.unwatchAdvertisements = function () {};
+  BluetoothDevice.prototype.forget = function () {
+    return Promise.resolve();
+  };
+
+  function deviceFor(id, name) {
+    var existing = devicesById[id];
+    if (existing) {
+      if (name) { existing.name = name; }
+      return existing;
+    }
+    return new BluetoothDevice(id, name);
+  }
+
+  var bluetooth = {
+    getAvailability: function () {
+      return callNative('getAvailability', {}).then(function (result) {
+        return !!result.available;
+      });
+    },
+    getDevices: function () {
+      return callNative('getDevices', {}).then(function (result) {
+        return (result.devices || []).map(function (info) {
+          return deviceFor(info.id, info.name);
+        });
+      });
+    },
+    requestDevice: function (options) {
+      options = options || {};
+      var services = [];
+      var names = [];
+      var namePrefixes = [];
+      function collect(list) {
+        (list || []).forEach(function (uuid) {
+          var normalized = normalizeUUID(uuid);
+          if (services.indexOf(normalized) === -1) {
+            services.push(normalized);
+          }
+        });
+      }
+      (options.filters || []).forEach(function (filter) {
+        collect(filter.services);
+        if (filter.name) { names.push(filter.name); }
+        if (filter.namePrefix) { namePrefixes.push(filter.namePrefix); }
+      });
+      collect(options.optionalServices);
+      return callNative('requestDevice', {
+        services: services,
+        names: names,
+        namePrefixes: namePrefixes,
+        acceptAllDevices: !!options.acceptAllDevices
+      }).then(function (result) {
+        return deviceFor(result.id, result.name);
+      });
+    }
+  };
+
+  try {
+    Object.defineProperty(navigator, 'bluetooth', {
+      value: bluetooth, configurable: true
+    });
+  } catch (e) {
+    try { navigator.bluetooth = bluetooth; } catch (e2) {}
+  }
+})();
+    """
+
     private static let scannerBridgeScript = """
     (function () {
       if (window.__semogaScannerInstalled) { return; }
@@ -2480,6 +2851,17 @@ struct WebView: UIViewRepresentable {
                      (el.id || '')).toLowerCase();
         var inner = '';
         try { inner = (el.innerHTML || '').toLowerCase(); } catch (e) {}
+        // Tombol printer/pengaturan printer/Bluetooth di POS bukan
+        // tombol scan (v1.1.23): membuka Pengaturan Printer Kasir
+        // malah membuka kamera. Ikon printer (fa-print) di toolbar/
+        // header POS lolos heuristik ikon/barcode di bawah, jadi
+        // saring eksplisit dari label/title/class/ikon sebelum
+        // cabang mana pun. Tombol "Scan Barang" tidak memuat kata
+        // ini dan tetap membuka scanner + denyutan.
+        if (/(printer|fa-print|bluetooth|pengaturan printer)/.test(
+              label + ' ' + titleAttr + ' ' + clsId + ' ' + inner)) {
+          return false;
+        }
         if (chromeAncestor(el)) {
           // Di header hanya tombol scan eksplisit yang membuka
           // native (mis. "Scan Resi" di header scanout); ikon
@@ -2536,6 +2918,18 @@ struct WebView: UIViewRepresentable {
         if (isWhatsAppScanPage()) { return; }
         var el = event.target && event.target.closest
           ? event.target.closest('button, a, [role="button"]') : null;
+        // Ketukan printer/pengaturan printer/Bluetooth (v1.1.23):
+        // bukan ketukan scan sama sekali, termasuk bila ikonnya
+        // bukan <button> — jangan sampai penyelamatan overlay di
+        // bawah mengubahnya jadi ketukan tombol scan.
+        if (event.target && event.target.closest &&
+            event.target.closest(
+              '[class*="printer"], [id*="printer"], ' +
+              '[class*="bluetooth"], [id*="bluetooth"], ' +
+              '[title*="Printer"], [aria-label*="Printer"], ' +
+              '[title*="printer"], [aria-label*="printer"]')) {
+          return;
+        }
         // Jepret ulang / coba lagi setelah foto terpasang atau kamera
         // dibatalkan: ketukan tombol jepret atau area preview video
         // membuka kamera foto native lagi, bukan handler jepret web
@@ -3524,6 +3918,21 @@ struct WebView: UIViewRepresentable {
         // MARK: Kamera foto native
         private var photoCameraPresented = false
 
+        // MARK: Printer Bluetooth native (v1.1.23)
+        private lazy var bluetoothBridge: BluetoothPrinterBridge = {
+            let bridge = BluetoothPrinterBridge()
+            bridge.evaluateJS = { [weak self] script in
+                DispatchQueue.main.async {
+                    self?.webView?.evaluateJavaScript(
+                        script, completionHandler: nil)
+                }
+            }
+            bridge.presenter = { [weak self] in
+                self?.topViewController()
+            }
+            return bridge
+        }()
+
         // MARK: Geolocation native
         /// Satu permintaan getCurrentPosition yang sedang menunggu fix.
         private struct GeoRequest {
@@ -4095,6 +4504,11 @@ struct WebView: UIViewRepresentable {
                 } else {
                     handleScannerMessage()
                 }
+                return
+            }
+            if message.name == "bluetooth" {
+                bluetoothBridge.handle(
+                    body: message.body as? [String: Any] ?? [:])
                 return
             }
             if message.name == "photoCamera" {
