@@ -327,11 +327,14 @@ final class NativeScannerViewController: UIViewController,
         setTorch(on: false)
         stopSessionAndWait()
         let callback = onResult
+        // Callback SEBELUM dismiss (v1.1.19): bridge JS membersihkan
+        // modal/backdrop web di belakang scanner native yang masih
+        // menutupi layar, jadi saat dismiss selesai halaman sudah
+        // bersih dan ketukan berikutnya langsung sampai ke tombol.
+        callback?(value)
         // Tanpa animasi (v1.1.3): animasi dismiss memperlihatkan
         // webview/modal web di sekeliling scanner selama transisi.
-        dismiss(animated: false) {
-            callback?(value)
-        }
+        dismiss(animated: false)
     }
 
     // MARK: - Aksi tombol
@@ -342,9 +345,10 @@ final class NativeScannerViewController: UIViewController,
         setTorch(on: false)
         stopSessionAndWait()
         let callback = onCancel
-        dismiss(animated: false) {
-            callback?()
-        }
+        // Callback sebelum dismiss, sama seperti jalur hasil:
+        // cleanup modal web selesai di belakang scanner native.
+        callback?()
+        dismiss(animated: false)
     }
 
     @objc private func torchTapped() {
