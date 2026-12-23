@@ -538,3 +538,33 @@ SemogaMakmur/
   native diakui balik ke bridge supaya sesi tidak menggantung.
   Cleanup modal web juga berjalan sebelum scanner native dismiss,
   jadi halaman sudah bersih saat scanner tertutup.
+
+## Perbaikan v1.1.20
+
+- **Tombol header tidak lagi kadang membuka kamera.** Di menu
+  Susun Rak buka-ulang scanner sudah ngebut, tapi ketukan tombol
+  di header kadang membuka scanner. Penyebabnya di deteksi
+  ketukan: heuristik ikon-saja menganggap tombol ikon apa pun di
+  halaman scanner sebagai tombol scan (tombol kembali/menu di
+  header mobile ikut), penyelamatan ketukan tertelan overlay
+  mencari tombol scan di bawah titik ketuk walau yang diketuk
+  tombol header yang sah, dan ketukan header native yang
+  diteruskan programatik tidak ditandai. Sekarang chrome
+  header/nav/drawer/sidebar/navigasi bawah dikenali dari struktur
+  (termasuk header mobile fixed/sticky), di header hanya tombol
+  scan eksplisit berlabel pendek yang membuka native, link
+  navigasi ke halaman lain tidak dihitung tombol scan,
+  penyelamatan overlay hanya berjalan bila ketukan tidak mengenai
+  elemen interaktif yang sah, dan klik programatik header ditandai
+  supaya tidak diperlakukan sebagai ketukan scan. Buka-ulang
+  scanner sesudah X tetap seketika seperti v1.1.19.
+- **Header Susun Rak & Stock Opname tidak kedip saat scanner
+  dibuka** (Daftar Barang sudah oke). Header mobile dua menu itu
+  memuat tombol scan, sehingga sapuan penyembunyi modal scanner
+  ikut menandai header/wrapper-nya sebagai overlay scanner dan
+  cleanup memaksanya `display:none` — header kedip/error dan
+  ketukan header bisa jatuh ke tombol scan di bawahnya. Sekarang
+  chrome header/nav dikenali struktural dan dikecualikan total
+  dari penandaan/blanket/paksa-sembunyi sesi scanner, wrapper
+  yang memuat header tidak ditandai, dan Stock Opname masuk pola
+  halaman scanner. Buka-ulang tetap seketika.
