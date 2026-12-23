@@ -704,9 +704,22 @@ struct WebView: UIViewRepresentable {
           // ikut menyembunyikan header -> header kedip saat scanner
           // dibuka dan ketukan header jatuh ke tombol scan di
           // bawahnya (kamera kebuka sendiri).
+          'html.semoga-native-scanning .semoga-chrome-exempt, ' +
+          'html.semoga-native-scanning .semoga-chrome-exempt *, ' +
           '.semoga-chrome-exempt, .semoga-chrome-exempt * ' +
           '{ visibility: visible !important; opacity: 1 !important; ' +
-          'pointer-events: auto !important; }';
+          'pointer-events: auto !important; }' +
+          // TAPI pengecualian chrome tidak pernah berlaku di dalam
+          // modal scanner (v1.1.22): header modal "Scanner Daftar
+          // Barang" adalah <header>/top-bar di dalam modal, dulu
+          // ikut ditandai chrome-exempt sehingga aturan visible di
+          // atas mengalahkan penyembunyian modal dan modal web
+          // tampil lagi ("Menghubungkan kamera..."). Aturan ini
+          // paling akhir + paling spesifik: apa pun di dalam
+          // elemen bertanda scanner-hidden selalu sembunyi.
+          'html.semoga-native-scanning .semoga-scanner-hidden, ' +
+          'html.semoga-native-scanning .semoga-scanner-hidden *, ' +
+          '.semoga-scanner-hidden, .semoga-scanner-hidden * ' + hide;
         (document.head || document.documentElement).appendChild(style);
       }
       // Pasang sedini mungkin supaya CSS siap sebelum modal dibuat.
@@ -830,6 +843,57 @@ struct WebView: UIViewRepresentable {
         // penanda ini, jadi scanner biasa sesudahnya tetap native.
         return !!(lastCctvTapAt && Date.now() - lastCctvTapAt < 10000);
       }
+      // Akar modal scanner (v1.1.22): modal custom fullscreen
+      // "Scanner Daftar Barang" memuat <header>/top-bar sendiri
+      // (judul + ikon ganti kamera + X). Sejak pengecualian chrome
+      // v1.1.20, header di dalam modal itu ikut dianggap chrome
+      // halaman: containsChrome(modal) true sehingga tagHidden/
+      // forceHideModal menolak menyembunyikan modal custom (bukan
+      // class .modal), overlayOf berhenti sebelum akar modal, dan
+      // markChromeExempt menandai header modal sebagai
+      // chrome-exempt (visible !important). Hasilnya modal web
+      // tampil lagi di 1.1.21. Header DI DALAM modal scanner
+      // bukan chrome halaman; yang dilindungi dari kedip hanya
+      // header halaman (Susun Rak/Stock Opname).
+      function isScannerModalRoot(el) {
+        if (!el || el === document.body ||
+            el === document.documentElement) { return false; }
+        if (isCctvElement(el)) { return false; }
+        var text = el.textContent || '';
+        var scannerLike = hasScannerTitleText(text) ||
+          !!manualInputIn(el);
+        if (!scannerLike) { return false; }
+        if (isModalElement(el)) { return true; }
+        var clsId = ((el.className && String(el.className)) + ' ' +
+          (el.id || '')).toLowerCase();
+        if (clsId.indexOf('scanner') !== -1 ||
+            clsId.indexOf('scan-modal') !== -1 ||
+            clsId.indexOf('camera-modal') !== -1 ||
+            clsId.indexOf('modal') !== -1 ||
+            clsId.indexOf('overlay') !== -1) { return true; }
+        // Modal custom tanpa ciri class: overlay fixed/absolute
+        // yang memuat judul Scanner + textbox manual/video.
+        try {
+          var style = window.getComputedStyle
+            ? getComputedStyle(el) : null;
+          if (style && (style.position === 'fixed' ||
+                        style.position === 'absolute') &&
+              hasScannerTitleText(text) &&
+              (manualInputIn(el) ||
+               (el.querySelector && el.querySelector('video')))) {
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+      function scannerModalAncestor(el) {
+        var node = el;
+        for (var depth = 0; node && depth < 12; depth++) {
+          if (isScannerModalRoot(node)) { return node; }
+          node = node.parentElement;
+        }
+        return null;
+      }
       function isChromeElement(el) {
         // Navigasi bawah, header, drawer/sidebar tidak boleh ditandai
         // sembunyi: bukan modal scanner. Dikenali struktural
@@ -840,12 +904,22 @@ struct WebView: UIViewRepresentable {
         return !!chromeAncestor(el);
       }
       function containsChrome(el) {
-        return !!(el && el.querySelector && el.querySelector(
+        // Hanya chrome HALAMAN yang dihitung (v1.1.22): header/
+        // top-bar di dalam modal scanner sendiri bukan chrome,
+        // jadi modal "Scanner Daftar Barang" tidak lagi lolos
+        // penandaan sembunyi hanya karena memuat header modal.
+        if (!el || !el.querySelectorAll) { return false; }
+        if (isScannerModalRoot(el)) { return false; }
+        var found = el.querySelectorAll(
           'header, nav, [role="banner"], .main-header, .navbar, ' +
           '.topbar, .top-bar, .app-header, .mobile-header, .app-bar, ' +
           '.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav, ' +
           '.nav-bottom, .main-sidebar, .sidebar, .drawer, ' +
-          '.semoga-chrome-exempt'));
+          '.semoga-chrome-exempt');
+        for (var i = 0; i < found.length; i++) {
+          if (!scannerModalAncestor(found[i])) { return true; }
+        }
+        return false;
       }
       function isModalElement(el) {
         return !!(el && el.classList &&
@@ -862,17 +936,30 @@ struct WebView: UIViewRepresentable {
           '.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav, ' +
           '.nav-bottom, .main-sidebar, .sidebar, .drawer');
         for (var i = 0; i < roots.length; i++) {
-          if (!isModalElement(roots[i]) && roots[i].classList) {
-            roots[i].classList.add('semoga-chrome-exempt');
+          if (!roots[i].classList) { continue; }
+          // Header/top-bar DI DALAM modal scanner bukan chrome
+          // halaman (v1.1.22): jangan ditandai exempt, dan cabut
+          // tanda yang terlanjur nempel dari sesi sebelumnya,
+          // supaya modal web tidak tampil lagi.
+          if (isModalElement(roots[i]) ||
+              scannerModalAncestor(roots[i])) {
+            roots[i].classList.remove('semoga-chrome-exempt');
+            continue;
           }
+          roots[i].classList.add('semoga-chrome-exempt');
         }
         if (!document.body) { return; }
         var pool = document.body.querySelectorAll('div, section');
         for (var j = 0; j < pool.length; j++) {
           var el = pool[j];
           if (isModalElement(el) || el.querySelector('video') ||
-              manualInputIn(el) ||
-              hasScannerTitleText(el.textContent || '')) { continue; }
+              manualInputIn(el) || scannerModalAncestor(el) ||
+              hasScannerTitleText(el.textContent || '')) {
+            if (el.classList && scannerModalAncestor(el)) {
+              el.classList.remove('semoga-chrome-exempt');
+            }
+            continue;
+          }
           try {
             var style = window.getComputedStyle
               ? getComputedStyle(el) : null;
@@ -2246,6 +2333,10 @@ struct WebView: UIViewRepresentable {
       // leluhur fixed/sticky yang menempel di tepi atas viewport.
       function chromeAncestor(el) {
         if (!el || !el.closest) { return null; }
+        // Di dalam modal scanner, <header>/top-bar modal bukan
+        // chrome halaman (v1.1.22) — menganggapnya chrome membuat
+        // modal web lolos penyembunyian dan tampil lagi.
+        if (scannerModalAncestor(el)) { return null; }
         var hit = el.closest(
           'header, nav, [role="banner"], [role="navigation"], ' +
           '.main-header, .navbar, .topbar, .top-bar, .app-header, ' +
@@ -2385,17 +2476,26 @@ struct WebView: UIViewRepresentable {
            /(^|[^a-z])scan(ner)?([^a-z]|$)/.test(label)) ||
           (titleAttr.length <= 40 &&
            /(^|[^a-z])(scan(ner)?|barcode)([^a-z]|$)/.test(titleAttr));
-        if (chromeAncestor(el)) {
-          // Di header hanya tombol scan eksplisit yang membuka
-          // native (mis. "Scan Resi" di header scanout); ikon
-          // kembali/menu/lonceng/avatar dan judul selalu normal.
-          return explicitText;
-        }
-        if (explicitText) { return true; }
         var clsId = ((el.className && String(el.className)) + ' ' +
                      (el.id || '')).toLowerCase();
         var inner = '';
         try { inner = (el.innerHTML || '').toLowerCase(); } catch (e) {}
+        if (chromeAncestor(el)) {
+          // Di header hanya tombol scan eksplisit yang membuka
+          // native (mis. "Scan Resi" di header scanout); ikon
+          // kembali/menu/lonceng/avatar dan judul selalu normal.
+          // Tombol scan ikon-saja berclass/berikon barcode yang
+          // jelas juga sah (v1.1.22): toolbar pencarian sticky di
+          // Daftar Barang terbaca sebagai chrome struktural,
+          // sehingga ketukan ikon scan-nya tidak lagi membuka
+          // native dan modal web tampil sendiri.
+          return explicitText ||
+            clsId.indexOf('scan') !== -1 ||
+            clsId.indexOf('barcode') !== -1 ||
+            inner.indexOf('fa-barcode') !== -1 ||
+            inner.indexOf('fa-qrcode') !== -1;
+        }
+        if (explicitText) { return true; }
         return clsId.indexOf('scan') !== -1 ||
           clsId.indexOf('barcode') !== -1 ||
           inner.indexOf('fa-barcode') !== -1 ||
@@ -2635,7 +2735,23 @@ struct WebView: UIViewRepresentable {
           return Promise.reject(makeError('NotSupportedError',
             'getUserMedia tidak tersedia.'));
         }
+        if (sessionActive && !sessionAcked && sessionOpenedAt &&
+            Date.now() - sessionOpenedAt > 2500) {
+          // Sesi lama tidak pernah terkonfirmasi tampil: reset,
+          // jangan biarkan modal web menunggu kamera selamanya
+          // ("Menghubungkan kamera...", v1.1.22).
+          sessionActive = false;
+          sessionOpenedAt = 0;
+          rejectAll('AbortError',
+            'Sesi scanner lama tidak terkonfirmasi tampil.');
+        }
         if (sessionActive) {
+          // Gabung sesi yang jalan, tapi modal web tetap wajib
+          // sembunyi: dulu cabang ini langsung menahan promise
+          // tanpa memulai sesi visual, jadi bila ketukan tidak
+          // terdeteksi modal tampil apa adanya.
+          if (!visualSession) { beginVisualSession(); }
+          else { sweepScannerOverlays(); }
           return new Promise(function (resolve, reject) {
             pending.push({ resolve: resolve, reject: reject });
           });
