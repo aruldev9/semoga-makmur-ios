@@ -516,3 +516,25 @@ SemogaMakmur/
   menyusul bergabung ke sesi yang sama), dan penjaga cleanup
   batal berhenti begitu ada ketukan scan baru supaya tidak
   menyembunyikan modal sesi berikutnya.
+
+## Perbaikan v1.1.19
+
+- **Buka-ulang scanner sesudah X tidak lagi delay/macet di modul
+  bermodal web.** Audit kode menemukan penahannya: modal/backdrop
+  scanner yang dipaksa `display:none !important` saat cleanup
+  kehilangan tandanya, sehingga tidak pernah dipulihkan — handler
+  buka scanner webapp macet karena modalnya tidak bisa ditampilkan
+  lagi dan kamera tidak pernah dipanggil. Sekarang elemen
+  paksa-sembunyi ditandai dan dipulihkan sebelum handler webapp
+  membuka modal lagi, wrapper overlay fixed pembungkus modal
+  dinetralkan total saat X, dan ketukan yang tertelan sisa overlay
+  tak terlihat diselamatkan (tombol scan di bawah titik ketuk
+  dicari dan overlay di atasnya dibersihkan).
+- **Ketukan tombol scan membuka scanner native seketika**, tanpa
+  menunggu webapp memanggil kamera (fallback 300 ms v1.1.18
+  diganti). Klik tetap diteruskan ke webapp supaya modalnya
+  terbuka tersembunyi sebagai jalur injeksi hasil. Flag sesi yang
+  nyangkut direset bila ketukan sampai ke webview, dan presentasi
+  native diakui balik ke bridge supaya sesi tidak menggantung.
+  Cleanup modal web juga berjalan sebelum scanner native dismiss,
+  jadi halaman sudah bersih saat scanner tertutup.
