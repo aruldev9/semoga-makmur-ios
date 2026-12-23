@@ -2,6 +2,8 @@ import SwiftUI
 import WebKit
 import UIKit
 import CoreLocation
+import AVFoundation
+import MediaPlayer
 
 /// Cangkang WKWebView full-screen. UI webapp CodeIgniter ditampilkan
 /// apa adanya — tidak ada yang dibangun ulang di sisi native.
@@ -59,6 +61,9 @@ struct WebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         // Izinkan video inline (kalau webapp memakainya) tanpa memaksa fullscreen.
         config.allowsInlineMediaPlayback = true
+        // Suara pendek webapp (beep POS/scan) tidak boleh memunculkan
+        // kartu Now Playing di notch/Dynamic Island (v1.1.25).
+        Self.quietNowPlaying()
 
         // User agent menyerupai Safari iPhone. UA default WKWebView tidak
         // mengandung token "Safari", sehingga pendeteksi iOS di webapp
@@ -87,6 +92,15 @@ struct WebView: UIViewRepresentable {
         // Polyfill Web Bluetooth untuk printer thermal kasir (v1.1.23).
         userContentController.addUserScript(WKUserScript(
             source: Self.bluetoothBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+        // Suara senyap Now Playing (v1.1.25): audioSession ambient +
+        // mediaSession dinetralkan. WAJIB sebelum scannerBridgeScript
+        // supaya getUserMedia asli yang ditangkap scanner bridge
+        // adalah pembungkus mikrofon di skrip ini (CCTV bermikrofon
+        // beralih ke play-and-record, lalu kembali ambient).
+        userContentController.addUserScript(WKUserScript(
+            source: Self.quietAudioBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge scanner native: getUserMedia video dialihkan ke scanner
@@ -165,6 +179,42 @@ struct WebView: UIViewRepresentable {
         webView.backgroundColor = color
         webView.underPageBackgroundColor = color
         webView.scrollView.backgroundColor = color
+    }
+
+    /// Beep pendek webapp (scan/transaksi POS) memunculkan kartu
+    /// Now Playing "Pusat Penjualan" lengkap dengan kontrol
+    /// play/±10 detik di notch/Dynamic Island (laporan v1.1.24).
+    /// Suara harus tetap bunyi, hanya tampilannya yang hilang.
+    /// Sisi native: kategori sesi audio ambient (suara nonprimer,
+    /// bercampur dengan audio aplikasi lain, tidak mengklaim slot
+    /// Now Playing), info Now Playing dibersihkan, dan perintah
+    /// remote dimatikan. Sisi web: quietAudioBridgeScript memasang
+    /// navigator.audioSession.type = "ambient" — itulah yang
+    /// mengatur kategori sesi proses web WKWebView. Sesi tidak
+    /// diaktifkan paksa di sini; WebKit yang mengaktifkan saat
+    /// suara benar-benar diputar, dan getUserMedia bermikrofon
+    /// (CCTV Video Packing) beralih ke play-and-record lewat
+    /// pembungkus di skrip tersebut.
+    private static func quietNowPlaying() {
+        try? AVAudioSession.sharedInstance().setCategory(
+            .ambient, mode: .default, options: [.mixWithOthers])
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        let commands = MPRemoteCommandCenter.shared()
+        let allCommands: [MPRemoteCommand] = [
+            commands.playCommand,
+            commands.pauseCommand,
+            commands.togglePlayPauseCommand,
+            commands.nextTrackCommand,
+            commands.previousTrackCommand,
+            commands.seekForwardCommand,
+            commands.seekBackwardCommand,
+            commands.skipForwardCommand,
+            commands.skipBackwardCommand,
+            commands.changePlaybackPositionCommand
+        ]
+        for command in allCommands {
+            command.isEnabled = false
+        }
     }
 
     // MARK: - Skrip yang disuntikkan
@@ -268,6 +318,135 @@ struct WebView: UIViewRepresentable {
       } else {
         fix();
       }
+    })();
+    """
+
+    /// Suara webapp tanpa kartu Now Playing (v1.1.25). Beep pendek
+    /// POS/scan lewat elemen <audio> membuat WebKit mendaftarkan
+    /// halaman sebagai pemutar media: kartu Now Playing judul
+    /// halaman ("Pusat Penjualan") + kontrol play/±10 detik muncul
+    /// di notch/Dynamic Island dan tertinggal sesudah beep selesai.
+    /// iOS memutuskan itu per sesi audio halaman, bukan per elemen:
+    /// tipe sesi bawaan elemen media adalah "playback" (kelas
+    /// musik/podcast, dapat slot Now Playing). Audio Session API
+    /// (Safari 16.4+) menyatakan tipe sebenarnya: "ambient" untuk
+    /// efek/beep — tetap bunyi, bercampur audio lain, tidak
+    /// mengklaim Now Playing. Konsekuensi ambient: tunduk saklar
+    /// senyap iPhone, sama seperti bunyi efek aplikasi lain.
+    /// navigator.mediaSession sekalian dinetralkan (metadata null,
+    /// handler kosong, playbackState "none", setter dijaga) supaya
+    /// webapp tidak bisa memasang kartu lewat jalur itu.
+    /// Pengecualian mikrofon: tipe ambient/output-saja membuat
+    /// capture mikrofon ditolak/dihentikan, jadi getUserMedia yang
+    /// meminta audio (CCTV Video Packing) beralih ke
+    /// "play-and-record" selama track mikrofon hidup dan kembali
+    /// ambient sesudah track berhenti/berakhir. Video pratinjau
+    /// CCTV memakai srcObject dan tidak disentuh pembungkus play().
+    /// Skrip ini disuntikkan SEBELUM scannerBridgeScript supaya
+    /// getUserMedia asli yang ditangkap scanner bridge adalah
+    /// pembungkus mikrofon ini.
+    private static let quietAudioBridgeScript = """
+    (function () {
+      if (window.__semogaQuietAudioInstalled) { return; }
+      window.__semogaQuietAudioInstalled = true;
+      var micActive = 0;
+      function setType(type) {
+        try {
+          if (navigator.audioSession) { navigator.audioSession.type = type; }
+        } catch (e) {}
+      }
+      function ambient() {
+        if (!micActive) { setType('ambient'); }
+      }
+      ambient();
+      try {
+        var ms = navigator.mediaSession;
+        if (ms) {
+          var actions = ['play', 'pause', 'seekbackward', 'seekforward',
+            'previoustrack', 'nexttrack', 'skipad', 'stop', 'seekto',
+            'togglemicrophone', 'togglecamera', 'hangup',
+            'previousslide', 'nextslide', 'enterpictureinpicture'];
+          actions.forEach(function (action) {
+            try { ms.setActionHandler(action, null); } catch (e) {}
+          });
+          try { ms.metadata = null; } catch (e) {}
+          try { ms.playbackState = 'none'; } catch (e) {}
+          try {
+            Object.defineProperty(ms, 'metadata', {
+              configurable: true,
+              get: function () { return null; },
+              set: function () {}
+            });
+          } catch (e) {}
+          try {
+            Object.defineProperty(ms, 'playbackState', {
+              configurable: true,
+              get: function () { return 'none'; },
+              set: function () {}
+            });
+          } catch (e) {}
+          try { ms.setActionHandler = function () {}; } catch (e) {}
+        }
+      } catch (e) {}
+      try {
+        var proto = window.HTMLMediaElement && HTMLMediaElement.prototype;
+        if (proto && proto.play && !proto.__semogaQuietPlay) {
+          var originalPlay = proto.play;
+          proto.play = function () {
+            if (!this.srcObject) { ambient(); }
+            return originalPlay.apply(this, arguments);
+          };
+          proto.__semogaQuietPlay = true;
+        }
+      } catch (e) {}
+      try {
+        var md = navigator.mediaDevices;
+        if (md && md.getUserMedia && !md.__semogaQuietGum) {
+          var originalGum = md.getUserMedia.bind(md);
+          md.getUserMedia = function (constraints) {
+            var wantsAudio = !!(constraints && constraints.audio);
+            if (!wantsAudio) { return originalGum(constraints); }
+            micActive += 1;
+            setType('play-and-record');
+            var released = false;
+            function release() {
+              if (released) { return; }
+              released = true;
+              micActive = Math.max(0, micActive - 1);
+              ambient();
+            }
+            return originalGum(constraints).then(function (stream) {
+              try {
+                var tracks = stream.getAudioTracks
+                  ? stream.getAudioTracks() : [];
+                if (!tracks.length) { release(); return stream; }
+                var remaining = tracks.length;
+                tracks.forEach(function (track) {
+                  var done = false;
+                  function onEnd() {
+                    if (done) { return; }
+                    done = true;
+                    remaining -= 1;
+                    if (remaining <= 0) { release(); }
+                  }
+                  try { track.addEventListener('ended', onEnd); } catch (e) {}
+                  try {
+                    var originalStop = track.stop.bind(track);
+                    track.stop = function () {
+                      try { originalStop(); } finally { onEnd(); }
+                    };
+                  } catch (e) {}
+                });
+              } catch (e) { release(); }
+              return stream;
+            }, function (err) {
+              release();
+              throw err;
+            });
+          };
+          md.__semogaQuietGum = true;
+        }
+      } catch (e) {}
     })();
     """
 
