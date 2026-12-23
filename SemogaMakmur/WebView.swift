@@ -696,6 +696,16 @@ struct WebView: UIViewRepresentable {
           // pernah disembunyikan blanket sesi mana pun.
           '.semoga-cctv-exempt, .semoga-cctv-exempt * ' +
           '{ visibility: visible !important; opacity: 1 !important; ' +
+          'pointer-events: auto !important; }' +
+          // Pengecualian chrome halaman (v1.1.20): header/nav tidak
+          // pernah disembunyikan blanket sesi scanner. Di Susun Rak
+          // dan Stock Opname header mobile memuat tombol scan,
+          // sehingga blanket [class*="scanner"] dan penandaan JS
+          // ikut menyembunyikan header -> header kedip saat scanner
+          // dibuka dan ketukan header jatuh ke tombol scan di
+          // bawahnya (kamera kebuka sendiri).
+          '.semoga-chrome-exempt, .semoga-chrome-exempt * ' +
+          '{ visibility: visible !important; opacity: 1 !important; ' +
           'pointer-events: auto !important; }';
         (document.head || document.documentElement).appendChild(style);
       }
@@ -815,14 +825,58 @@ struct WebView: UIViewRepresentable {
       }
       function isChromeElement(el) {
         // Navigasi bawah, header, drawer/sidebar tidak boleh ditandai
-        // sembunyi: bukan modal scanner.
-        var cls = (el.className && String(el.className).toLowerCase()) || '';
-        return cls.indexOf('bottom-nav') !== -1 ||
-               cls.indexOf('main-header') !== -1 ||
-               cls.indexOf('main-sidebar') !== -1 ||
-               cls.indexOf('sidebar') !== -1 ||
-               cls.indexOf('drawer') !== -1 ||
-               cls.indexOf('navbar') !== -1;
+        // sembunyi: bukan modal scanner. Dikenali struktural
+        // (chromeAncestor, v1.1.20), bukan hanya class AdminLTE:
+        // header mobile Susun Rak/Stock Opname class-nya beda dan
+        // dulu lolos, lalu ikut tertandai sembunyi karena memuat
+        // tombol scan -> header kedip/error saat scanner dibuka.
+        return !!chromeAncestor(el);
+      }
+      function containsChrome(el) {
+        return !!(el && el.querySelector && el.querySelector(
+          'header, nav, [role="banner"], .main-header, .navbar, ' +
+          '.topbar, .app-header, .mobile-header, .app-bar, ' +
+          '.bottom-nav, .main-sidebar, .sidebar, .drawer, ' +
+          '.semoga-chrome-exempt'));
+      }
+      function isModalElement(el) {
+        return !!(el && el.classList &&
+          (el.classList.contains('modal') ||
+           el.getAttribute('role') === 'dialog'));
+      }
+      // Tandai akar chrome halaman sebagai pengecualian blanket
+      // sesi scanner, termasuk header mobile div fixed/sticky
+      // menempel di tepi atas dengan class apa pun.
+      function markChromeExempt() {
+        var roots = document.querySelectorAll(
+          'header, nav, [role="banner"], .main-header, .navbar, ' +
+          '.topbar, .app-header, .mobile-header, .app-bar, ' +
+          '.bottom-nav, .main-sidebar, .sidebar, .drawer');
+        for (var i = 0; i < roots.length; i++) {
+          if (!isModalElement(roots[i]) && roots[i].classList) {
+            roots[i].classList.add('semoga-chrome-exempt');
+          }
+        }
+        if (!document.body) { return; }
+        var pool = document.body.querySelectorAll('div, section');
+        for (var j = 0; j < pool.length; j++) {
+          var el = pool[j];
+          if (isModalElement(el) || el.querySelector('video') ||
+              manualInputIn(el)) { continue; }
+          try {
+            var style = window.getComputedStyle
+              ? getComputedStyle(el) : null;
+            if (!style || (style.position !== 'fixed' &&
+                           style.position !== 'sticky')) { continue; }
+            var rect = el.getBoundingClientRect
+              ? el.getBoundingClientRect() : null;
+            if (rect && rect.top <= 8 && rect.height > 0 &&
+                rect.height <= 140 &&
+                rect.width >= (window.innerWidth || 0) * 0.6) {
+              el.classList.add('semoga-chrome-exempt');
+            }
+          } catch (e) {}
+        }
       }
       // Naik dari elemen berciri scanner ke container overlay-nya:
       // .modal/[role=dialog], atau leluhur fixed ber-z-index tinggi,
@@ -830,12 +884,21 @@ struct WebView: UIViewRepresentable {
       // container modalnya custom.
       function overlayOf(el) {
         if (!el) { return null; }
+        // Elemen di dalam header/chrome (tombol scan di header
+        // Susun Rak/Stock Opname) bukan modal: jangan naik ke
+        // header fixed-nya lalu menandai header sebagai overlay
+        // scanner — itulah header kedip saat scanner dibuka.
+        if (chromeAncestor(el) && !isModalElement(el)) { return null; }
         var node = el;
         var best = null;
         while (node && node !== document.body && node !== document.documentElement) {
-          if (node.classList && (node.classList.contains('modal') ||
-              node.getAttribute('role') === 'dialog')) {
+          if (isModalElement(node)) {
             return node;
+          }
+          if (containsChrome(node)) {
+            // Wrapper halaman yang memuat header: berhenti, jangan
+            // tandai wrapper/header sebagai modal scanner.
+            return (best && !containsChrome(best)) ? best : null;
           }
           var style = window.getComputedStyle ? getComputedStyle(node) : null;
           if (style && (style.position === 'fixed' || style.position === 'absolute')) {
@@ -852,7 +915,13 @@ struct WebView: UIViewRepresentable {
         return best;
       }
       function tagHidden(el) {
-        if (el && el.classList && !el.classList.contains('semoga-scanner-hidden')) {
+        if (!el || !el.classList) { return; }
+        // Header/chrome dan wrapper yang memuatnya tidak pernah
+        // ditandai sembunyi (v1.1.20, kedip header Susun Rak &
+        // Stock Opname), kecuali elemen modal itu sendiri.
+        if (!isModalElement(el) &&
+            (chromeAncestor(el) || containsChrome(el))) { return; }
+        if (!el.classList.contains('semoga-scanner-hidden')) {
           el.classList.add('semoga-scanner-hidden');
         }
       }
@@ -864,6 +933,7 @@ struct WebView: UIViewRepresentable {
       // tertangkap tanpa menunggu textbox manual ada.
       function sweepScannerOverlays() {
         installScannerHideStyle();
+        markChromeExempt();
         var candidates = document.querySelectorAll(
           '.modal, [role="dialog"], [class*="scanner" i], [id*="scanner" i], ' +
           '[class*="scan-modal" i], [id*="scan-modal" i], video');
@@ -890,7 +960,7 @@ struct WebView: UIViewRepresentable {
           var children = document.body.children;
           for (i = 0; i < children.length; i++) {
             el = children[i];
-            if (isChromeElement(el)) { continue; }
+            if (isChromeElement(el) || containsChrome(el)) { continue; }
             if (isCctvElement(el)) { continue; }
             var style = window.getComputedStyle ? getComputedStyle(el) : null;
             if (style && style.position === 'fixed' &&
@@ -1077,6 +1147,14 @@ struct WebView: UIViewRepresentable {
         }
       }
       function forceHideModal(modal) {
+        // Jangan pernah memaksa sembunyi header/chrome atau wrapper
+        // yang memuatnya (v1.1.20): header yang dipaksa display:none
+        // saat cleanup membuat header kedip/hilang dan ketukan
+        // header jatuh ke tombol scan di bawahnya.
+        if (modal && !isModalElement(modal) &&
+            (chromeAncestor(modal) || containsChrome(modal))) {
+          modal = null;
+        }
         if (modal) {
           tagHidden(modal);
           neutralizeScannerWrappers(modal);
@@ -1144,6 +1222,7 @@ struct WebView: UIViewRepresentable {
         // supaya modal berfungsi lagi sebagai jalur injeksi hasil.
         // Selama sesi ini modal tetap tersembunyi oleh class sesi.
         restoreForceHidden();
+        markChromeExempt();
         sweepScannerErrorToasts();
         if (!document.documentElement.classList.contains('semoga-native-scanning')) {
           document.documentElement.classList.add('semoga-native-scanning');
@@ -1188,7 +1267,19 @@ struct WebView: UIViewRepresentable {
         // lapisan hitam tersisa setelah batal/hasil (v1.1.5).
         var stillTagged = document.querySelectorAll('.semoga-scanner-hidden');
         for (var t = 0; t < stillTagged.length; t++) {
-          if (modalStillOpen(stillTagged[t])) {
+          if (!isModalElement(stillTagged[t]) &&
+              (chromeAncestor(stillTagged[t]) ||
+               containsChrome(stillTagged[t]))) {
+            // Chrome yang terlanjur tertandai: pulihkan penuh,
+            // jangan dipaksa sembunyi (kedip header v1.1.20).
+            stillTagged[t].style.removeProperty('display');
+            stillTagged[t].style.removeProperty('pointer-events');
+            try {
+              stillTagged[t].removeAttribute(
+                'data-semoga-force-hidden');
+            } catch (e) {}
+            stillTagged[t].classList.remove('semoga-scanner-hidden');
+          } else if (modalStillOpen(stillTagged[t])) {
             forceHideModal(stillTagged[t]);
           }
         }
@@ -1412,7 +1503,7 @@ struct WebView: UIViewRepresentable {
         if (/dropship|sales_visits|attendance|absen|presensi|courier_trips/.test(path)) {
           return false;
         }
-        return /(^|\\/)(items?|products?|daftar[-_]barang|customer[-_]item[-_]check|wave[-_]?picking|tugas[-_]?packing|packing[-_]?task|susun|pindah[-_]?rak|rak)(\\/|$)/.test(path);
+        return /(^|\\/)(items?|products?|daftar[-_]barang|customer[-_]item[-_]check|wave[-_]?picking|tugas[-_]?packing|packing[-_]?task|susun|pindah[-_]?rak|rak|opname)(\\/|$)/.test(path);
       }
       function scannerModalPresent() {
         // Deteksi murni tanpa efek samping (tidak menandai sembunyi):
@@ -2127,8 +2218,73 @@ struct WebView: UIViewRepresentable {
         sweepScannerErrorsBriefly();
       };
 
+      // Chrome halaman (v1.1.20): header/nav/drawer/sidebar/navigasi
+      // bawah. Tombol di sini (kembali, menu, lonceng, avatar, judul)
+      // BUKAN tombol scan — dulu heuristik ikon-saja di halaman
+      // scanner menganggap tombol ikon apa pun sebagai tombol scan,
+      // jadi ketukan tombol header kadang membuka kamera (Susun
+      // Rak). Header mobile bisa div fixed/sticky tanpa class
+      // main-header, jadi dikenali juga dari struktur: leluhur
+      // header/nav/banner, class header/navbar/topbar/appbar, atau
+      // leluhur fixed/sticky yang menempel di tepi atas viewport.
+      function chromeAncestor(el) {
+        if (!el || !el.closest) { return null; }
+        var hit = el.closest(
+          'header, nav, [role="banner"], [role="navigation"], ' +
+          '.main-header, .navbar, .topbar, .app-header, ' +
+          '.mobile-header, .app-bar, .bottom-nav, .main-sidebar, ' +
+          '.sidebar, .drawer');
+        if (hit) { return hit; }
+        var node = el;
+        for (var depth = 0; node && depth < 5; depth++) {
+          var cls = ((node.className && String(node.className)) || '')
+            .toLowerCase();
+          if (/(^|[-_ ])(header|navbar|topbar|appbar|app-bar)([-_ ]|$)/.test(cls)) {
+            return node;
+          }
+          try {
+            var style = window.getComputedStyle
+              ? getComputedStyle(node) : null;
+            if (style && (style.position === 'fixed' ||
+                          style.position === 'sticky') &&
+                node.getBoundingClientRect) {
+              var rect = node.getBoundingClientRect();
+              // Bilah atas kecil saja: modal scanner fullscreen
+              // juga fixed di tepi atas, tapi tingginya sepenuh
+              // layar dan bukan chrome header.
+              if (rect.top <= 8 && rect.height > 0 &&
+                  rect.height <= 140 &&
+                  rect.width >= (window.innerWidth || 0) * 0.6) {
+                return node;
+              }
+            }
+          } catch (e) {}
+          node = node.parentElement;
+        }
+        return null;
+      }
+      function isNavChrome(el) {
+        // Navigasi bawah/drawer/sidebar murni menu pindah halaman:
+        // item "Scan" di sana membuka halaman scanout, bukan kamera.
+        return !!(el && el.closest && el.closest(
+          '.bottom-nav, .main-sidebar, .sidebar, .drawer, ' +
+          '[class*="bottom-nav"], [class*="drawer"]'));
+      }
+      function isNavigationLink(el) {
+        // Anchor ke halaman lain = navigasi, bukan pemicu scanner,
+        // walau labelnya mengandung scan (mis. menu "Scan Out").
+        if (!el || el.tagName !== 'A') { return false; }
+        var href = (el.getAttribute && el.getAttribute('href')) || '';
+        if (!href || href.charAt(0) === '#' ||
+            /^javascript:/i.test(href)) { return false; }
+        try {
+          var url = new URL(href, window.location.href);
+          return url.pathname !== window.location.pathname;
+        } catch (e) { return false; }
+      }
       function isScanButtonElement(el) {
         if (!el) { return false; }
+        if (isNavChrome(el) || isNavigationLink(el)) { return false; }
         var label = (el.textContent || '').replace(/\\s+/g, ' ')
           .trim().toLowerCase();
         if (label.indexOf('cctv') !== -1 ||
@@ -2139,34 +2295,61 @@ struct WebView: UIViewRepresentable {
         var titleAttr = (((el.getAttribute && el.getAttribute('title')) || '') +
           ' ' + ((el.getAttribute && el.getAttribute('aria-label')) || ''))
           .toLowerCase();
+        if (titleAttr.indexOf('cctv') !== -1 ||
+            titleAttr.indexOf('video packing') !== -1 ||
+            /selfie|keberangkatan|kepulangan/.test(titleAttr)) {
+          return false;
+        }
+        // Teks scan eksplisit dan pendek: "Scan Barang", "Scan
+        // Barcode", "Scan Resi", "Scanner ...". Label panjang
+        // (judul header/container yang memuat kata scan di tengah
+        // teks lain) bukan tombol scan.
+        var explicitText =
+          (label.length <= 40 &&
+           /(^|[^a-z])scan(ner)?([^a-z]|$)/.test(label)) ||
+          (titleAttr.length <= 40 &&
+           /(^|[^a-z])(scan(ner)?|barcode)([^a-z]|$)/.test(titleAttr));
+        if (chromeAncestor(el)) {
+          // Di header hanya tombol scan eksplisit yang membuka
+          // native (mis. "Scan Resi" di header scanout); ikon
+          // kembali/menu/lonceng/avatar dan judul selalu normal.
+          return explicitText;
+        }
+        if (explicitText) { return true; }
         var clsId = ((el.className && String(el.className)) + ' ' +
                      (el.id || '')).toLowerCase();
         var inner = '';
         try { inner = (el.innerHTML || '').toLowerCase(); } catch (e) {}
-        return label.indexOf('scan') !== -1 ||
-          titleAttr.indexOf('scan') !== -1 ||
-          titleAttr.indexOf('barcode') !== -1 ||
-          clsId.indexOf('scan') !== -1 ||
+        return clsId.indexOf('scan') !== -1 ||
           clsId.indexOf('barcode') !== -1 ||
           inner.indexOf('fa-barcode') !== -1 ||
           inner.indexOf('fa-qrcode') !== -1 ||
+          (isScannerPage() && inner.indexOf('barcode') !== -1) ||
+          // Ikon-saja di samping kotak pencarian (Daftar Barang):
+          // label kosong, isinya SVG/ikon, bukan tombol cari, dan
+          // BUKAN chrome header (sudah disaring chromeAncestor di
+          // atas — inilah yang dulu membuat tombol header membuka
+          // kamera di halaman scanner).
           (isScannerPage() && label === '' &&
            (inner.indexOf('<svg') !== -1 ||
             inner.indexOf('<i') !== -1 ||
             inner.indexOf('icon') !== -1) &&
            inner.indexOf('fa-search') === -1 &&
            inner.indexOf('magnif') === -1 &&
-           clsId.indexOf('search') === -1 &&
-           !isChromeElement(el) &&
-           !(el.closest && el.closest(
-             '.bottom-nav, .main-header, .main-sidebar, .sidebar, ' +
-             '.drawer, .navbar, nav')));
+           clsId.indexOf('search') === -1);
       }
       // Sembunyikan modal sedini mungkin: saat tombol scan diketuk
       // (capture, sebelum modal dibuat). Label dicocokkan longgar
       // karena tombol bisa memuat ikon + teks.
       document.addEventListener('click', function (event) {
         if (bridgeProgrammaticClick) { return; }
+        // Ketukan header native (lonceng/avatar/brand) diteruskan
+        // programatik oleh bridge header (v1.1.20): jangan pernah
+        // diperlakukan sebagai ketukan tombol scan.
+        if (window.__semogaSuppressScanTapUntil &&
+            Date.now() < window.__semogaSuppressScanTapUntil) {
+          return;
+        }
         lastUserTapAt = Date.now();
         // WhatsApp Scan QR: tidak disentuh sama sekali.
         if (isWhatsAppScanPage()) { return; }
@@ -2196,7 +2379,21 @@ struct WebView: UIViewRepresentable {
         // (handler webapp dipicu programatik di bawah supaya
         // modalnya tetap terbuka sebagai jalur injeksi hasil).
         var rescuedScanButton = null;
-        if (!isScanButtonElement(el) && document.elementsFromPoint &&
+        // Penyelamatan hanya bila ketukan TIDAK mengenai elemen
+        // interaktif sungguhan (target = sisa overlay tak terlihat)
+        // atau mengenai sisa modal paksa-sembunyi. Bila pengguna
+        // mengetuk tombol lain yang sah — tombol header kembali/
+        // menu/lonceng/avatar — ketukan itu milik tombol tersebut;
+        // mencari tombol scan di bawah titik ketuk (v1.1.19) membuat
+        // ketukan header kadang membuka kamera bila tombol scan
+        // kebetulan berada di bawah header pada koordinat itu.
+        var tapOnLeftover = !!(event.target && event.target.closest &&
+          event.target.closest(
+            '[data-semoga-force-hidden], .semoga-scanner-hidden, ' +
+            '[data-semoga-overlay-neutralized]'));
+        if ((!el || tapOnLeftover) && !isScanButtonElement(el) &&
+            !(event.target && chromeAncestor(event.target)) &&
+            document.elementsFromPoint &&
             typeof event.clientX === 'number') {
           try {
             var stack = document.elementsFromPoint(
@@ -2206,6 +2403,24 @@ struct WebView: UIViewRepresentable {
                 ? stack[si].closest('button, a, [role="button"]')
                 : null;
               if (cand && isScanButtonElement(cand)) {
+                // Ada elemen interaktif lain yang sah di atas tombol
+                // scan pada titik ini: ketukan milik elemen itu.
+                var blockedByInteractive = false;
+                for (var sk = 0; sk < si; sk++) {
+                  var above = stack[sk].closest
+                    ? stack[sk].closest(
+                        'button, a, [role="button"], input, select, ' +
+                        'textarea, label')
+                    : null;
+                  if (above && above !== cand &&
+                      !above.closest(
+                        '[data-semoga-force-hidden], ' +
+                        '.semoga-scanner-hidden')) {
+                    blockedByInteractive = true;
+                    break;
+                  }
+                }
+                if (blockedByInteractive) { break; }
                 rescuedScanButton = cand;
                 for (var sj = 0; sj < si; sj++) {
                   var over = stack[sj];
@@ -2258,47 +2473,13 @@ struct WebView: UIViewRepresentable {
           if (visualSession) { endVisualSession(); }
           return;
         }
-        var clsId = ((el.className && String(el.className)) + ' ' +
-                     (el.id || '')).toLowerCase();
-        // Tombol scan bisa ikon-saja di samping kotak pencarian
-        // (Daftar Barang): label kosong, cirinya di title/aria-label,
-        // class/id, atau ikon barcode/QR di dalamnya.
-        var inner = '';
-        try { inner = (el.innerHTML || '').toLowerCase(); } catch (e) {}
-        var isScanButton =
-          label === 'scan' ||
-          label.indexOf('scan resi') !== -1 ||
-          label.indexOf('scanner') !== -1 ||
-          label.indexOf('scan barcode') !== -1 ||
-          // Tombol POS berlabel "Scan Barang" (v1.1.18): tidak cocok
-          // pola di atas, jadi ketukannya tidak tercatat sebagai
-          // ketukan scan — tidak ada denyutan dan suppress tidak
-          // dibersihkan. Label mengandung kata scan apa pun dihitung
-          // tombol scan (CCTV/selfie/WhatsApp sudah ditangani di atas).
-          label.indexOf('scan') !== -1 ||
-          titleAttr.indexOf('scan') !== -1 ||
-          titleAttr.indexOf('barcode') !== -1 ||
-          clsId.indexOf('scan') !== -1 ||
-          clsId.indexOf('barcode') !== -1 ||
-          inner.indexOf('fa-barcode') !== -1 ||
-          inner.indexOf('fa-qrcode') !== -1 ||
-          (isScannerPage() && inner.indexOf('barcode') !== -1) ||
-          // Ikon-saja di samping kotak pencarian Daftar Barang:
-          // label kosong, isinya SVG/ikon, bukan tombol cari
-          // (magnifier/submit), bukan chrome navigasi. Tanpa ini
-          // ketukannya tidak membersihkan suppress dan buka-ulang
-          // sesudah batal tertelan jendela suppress (macet).
-          (isScannerPage() && label === '' &&
-           (inner.indexOf('<svg') !== -1 ||
-            inner.indexOf('<i') !== -1 ||
-            inner.indexOf('icon') !== -1) &&
-           inner.indexOf('fa-search') === -1 &&
-           inner.indexOf('magnif') === -1 &&
-           clsId.indexOf('search') === -1 &&
-           !isChromeElement(el) &&
-           !(el.closest && el.closest(
-             '.bottom-nav, .main-header, .main-sidebar, .sidebar, ' +
-             '.drawer, .navbar, nav')));
+        // Satu-satunya penentu tombol scan (v1.1.20): fungsi yang
+        // sama dengan penyelamatan overlay, sudah menyaring chrome
+        // header/nav/drawer dan link navigasi. Dulu handler ini
+        // punya daftar pola sendiri yang lebih longgar (label/class
+        // mengandung scan apa pun, ikon apa pun di halaman scanner)
+        // sehingga tombol header ikut membuka kamera.
+        var isScanButton = isScanButtonElement(el);
         if (isScanButton) {
           lastScanTapAt = Date.now();
           lastCctvTapAt = 0;
@@ -2809,7 +2990,12 @@ struct WebView: UIViewRepresentable {
           el = findBrandLink();
           if (!el) { window.location.href = '/dashboard'; return; }
         }
-        if (el) { el.click(); }
+        if (el) {
+          // Tandai supaya bridge scanner tidak memperlakukan klik
+          // programatik header ini sebagai ketukan tombol scan.
+          window.__semogaSuppressScanTapUntil = Date.now() + 500;
+          el.click();
+        }
       };
 
       // Deteksi dini saat DOM masih di-parse: begitu header utama muncul,
