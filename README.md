@@ -679,3 +679,31 @@ SemogaMakmur/
   logika JS tidak berubah (Swift memotong indentasi
   delimiter penutup). Semua string multilini lain diaudit:
   tidak ada yang indentasinya kurang.
+
+## Perbaikan v1.1.25
+
+- **Beep POS tidak lagi memunculkan pemutar suara di notch**:
+  suara pendek webapp (beep scan/transaksi) lewat elemen
+  `<audio>` membuat kartu Now Playing judul halaman
+  ("Pusat Penjualan") + kontrol play/±10 detik muncul di
+  notch/Dynamic Island dan tertinggal sesudah beep selesai.
+  Suara tetap bunyi, tampilannya yang dihilangkan:
+  `quietAudioBridgeScript` (WebView.swift, disuntikkan sebelum
+  scanner bridge) memasang `navigator.audioSession.type =
+  "ambient"` (Audio Session API, Safari 16.4+) — tipe sesi
+  untuk efek/beep yang tidak mengklaim slot Now Playing —
+  dan menetralkan `navigator.mediaSession` (metadata null,
+  handler kosong, `playbackState` "none", setter dijaga).
+  Sisi native: `AVAudioSession` kategori ambient +
+  `mixWithOthers`, `MPNowPlayingInfoCenter` dibersihkan,
+  perintah remote `MPRemoteCommandCenter` dimatikan.
+- **Mikrofon/CCTV tidak diganggu**: tipe ambient bersifat
+  output-saja dan bisa membuat capture mikrofon ditolak,
+  jadi `getUserMedia` yang meminta audio (CCTV Video
+  Packing) beralih ke `play-and-record` selama track
+  mikrofon hidup dan kembali ambient sesudah track
+  berhenti/berakhir. Video pratinjau CCTV (`srcObject`)
+  tidak disentuh.
+- **Konsekuensi ambient**: beep tunduk saklar senyap
+  iPhone, sama seperti bunyi efek aplikasi lain; dengan
+  saklar senyap aktif beep tidak terdengar.
