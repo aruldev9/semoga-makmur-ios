@@ -668,3 +668,14 @@ SemogaMakmur/
   penyelamatan overlay menjadi ketukan scan. Tombol
   "Scan Barang" tetap membuka scanner native + denyutan.
   Perilaku scanner/kamera/header lain tidak diubah.
+
+## Perbaikan v1.1.24
+
+- **Build gagal v1.1.23 diperbaiki**: skrip polyfill
+  Bluetooth (`bluetoothBridgeScript` di WebView.swift)
+  indentasinya kurang dari delimiter penutup string multilini
+  Swift (`insufficient indentation of line in multi-line
+  string literal`). Seluruh isi string digeser 4 spasi;
+  logika JS tidak berubah (Swift memotong indentasi
+  delimiter penutup). Semua string multilini lain diaudit:
+  tidak ada yang indentasinya kurang.
