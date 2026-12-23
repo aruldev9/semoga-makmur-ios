@@ -717,7 +717,13 @@ struct WebView: UIViewRepresentable {
         'Aktifkan Kamera', 'Izinkan & Mulai Scanner',
         'Kamera barcode tidak dapat dibuka',
         'Kamera tidak dapat dibuka', 'Kamera Nonaktif'];
-      var MANUAL_PLACEHOLDERS = ['Ketik nomor resi', 'Ketik barcode'];
+      // Placeholder textbox manual berbeda per modul (audit
+      // v1.1.21): penerimaan/retur/transfer memakai redaksi lain
+      // dari Daftar Barang/scanout. Pencocokan tidak peka huruf
+      // besar/kecil supaya varian redaksi tetap tertangkap.
+      var MANUAL_PLACEHOLDERS = ['ketik nomor resi', 'ketik barcode',
+        'ketik kode barang', 'masukkan barcode', 'scan / ketik',
+        'ketik sku', 'ketik no. resi', 'ketik no resi'];
       // Judul modal scanner berbeda per modul (v1.1.17): Daftar
       // Barang memakai "Scanner Daftar Barang", bukan "Scanner
       // Barcode"/"Scanner Scan Out", dan menu lain kemungkinan
@@ -750,7 +756,8 @@ struct WebView: UIViewRepresentable {
         if (!root || !root.querySelectorAll) { return null; }
         var inputs = root.querySelectorAll('input');
         for (var i = 0; i < inputs.length; i++) {
-          var ph = inputs[i].getAttribute('placeholder') || '';
+          var ph = (inputs[i].getAttribute('placeholder') || '')
+            .toLowerCase();
           for (var j = 0; j < MANUAL_PLACEHOLDERS.length; j++) {
             if (ph.indexOf(MANUAL_PLACEHOLDERS[j]) !== -1) { return inputs[i]; }
           }
@@ -835,8 +842,9 @@ struct WebView: UIViewRepresentable {
       function containsChrome(el) {
         return !!(el && el.querySelector && el.querySelector(
           'header, nav, [role="banner"], .main-header, .navbar, ' +
-          '.topbar, .app-header, .mobile-header, .app-bar, ' +
-          '.bottom-nav, .main-sidebar, .sidebar, .drawer, ' +
+          '.topbar, .top-bar, .app-header, .mobile-header, .app-bar, ' +
+          '.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav, ' +
+          '.nav-bottom, .main-sidebar, .sidebar, .drawer, ' +
           '.semoga-chrome-exempt'));
       }
       function isModalElement(el) {
@@ -850,8 +858,9 @@ struct WebView: UIViewRepresentable {
       function markChromeExempt() {
         var roots = document.querySelectorAll(
           'header, nav, [role="banner"], .main-header, .navbar, ' +
-          '.topbar, .app-header, .mobile-header, .app-bar, ' +
-          '.bottom-nav, .main-sidebar, .sidebar, .drawer');
+          '.topbar, .top-bar, .app-header, .mobile-header, .app-bar, ' +
+          '.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav, ' +
+          '.nav-bottom, .main-sidebar, .sidebar, .drawer');
         for (var i = 0; i < roots.length; i++) {
           if (!isModalElement(roots[i]) && roots[i].classList) {
             roots[i].classList.add('semoga-chrome-exempt');
@@ -862,7 +871,8 @@ struct WebView: UIViewRepresentable {
         for (var j = 0; j < pool.length; j++) {
           var el = pool[j];
           if (isModalElement(el) || el.querySelector('video') ||
-              manualInputIn(el)) { continue; }
+              manualInputIn(el) ||
+              hasScannerTitleText(el.textContent || '')) { continue; }
           try {
             var style = window.getComputedStyle
               ? getComputedStyle(el) : null;
@@ -870,9 +880,16 @@ struct WebView: UIViewRepresentable {
                            style.position !== 'sticky')) { continue; }
             var rect = el.getBoundingClientRect
               ? el.getBoundingClientRect() : null;
-            if (rect && rect.top <= 8 && rect.height > 0 &&
-                rect.height <= 140 &&
-                rect.width >= (window.innerWidth || 0) * 0.6) {
+            // Bilah atas dua baris (judul + pencarian/scan) bisa
+            // setinggi ~200px di modul wave/packing/opname; bilah
+            // bawah navigasi/aksi juga chrome yang tidak boleh
+            // ikut tersembunyi blanket sesi scanner (v1.1.21).
+            var vh = window.innerHeight || 0;
+            if (rect && rect.width >= (window.innerWidth || 0) * 0.6 &&
+                ((rect.top <= 8 && rect.height > 0 &&
+                  rect.height <= 200) ||
+                 (vh && rect.bottom >= vh - 8 && rect.height > 0 &&
+                  rect.height <= 120))) {
               el.classList.add('semoga-chrome-exempt');
             }
           } catch (e) {}
@@ -2231,15 +2248,16 @@ struct WebView: UIViewRepresentable {
         if (!el || !el.closest) { return null; }
         var hit = el.closest(
           'header, nav, [role="banner"], [role="navigation"], ' +
-          '.main-header, .navbar, .topbar, .app-header, ' +
-          '.mobile-header, .app-bar, .bottom-nav, .main-sidebar, ' +
+          '.main-header, .navbar, .topbar, .top-bar, .app-header, ' +
+          '.mobile-header, .app-bar, .bottom-nav, .bottom-bar, ' +
+          '.tab-bar, .mobile-nav, .nav-bottom, .main-sidebar, ' +
           '.sidebar, .drawer');
         if (hit) { return hit; }
         var node = el;
-        for (var depth = 0; node && depth < 5; depth++) {
+        for (var depth = 0; node && depth < 8; depth++) {
           var cls = ((node.className && String(node.className)) || '')
             .toLowerCase();
-          if (/(^|[-_ ])(header|navbar|topbar|appbar|app-bar)([-_ ]|$)/.test(cls)) {
+          if (/(^|[-_ ])(header|navbar|topbar|top-bar|appbar|app-bar|tabbar|tab-bar|bottom-bar|mobile-nav|nav-bottom)([-_ ]|$)/.test(cls)) {
             return node;
           }
           try {
@@ -2252,9 +2270,16 @@ struct WebView: UIViewRepresentable {
               // Bilah atas kecil saja: modal scanner fullscreen
               // juga fixed di tepi atas, tapi tingginya sepenuh
               // layar dan bukan chrome header.
+              // Header dua baris sampai ~200px tetap chrome;
+              // modal scanner (video/textbox manual/judul Scanner)
+              // tidak pernah chrome walau fixed di tepi atas.
               if (rect.top <= 8 && rect.height > 0 &&
-                  rect.height <= 140 &&
-                  rect.width >= (window.innerWidth || 0) * 0.6) {
+                  rect.height <= 200 &&
+                  rect.width >= (window.innerWidth || 0) * 0.6 &&
+                  !(node.querySelector &&
+                    (node.querySelector('video') ||
+                     manualInputIn(node))) &&
+                  !hasScannerTitleText(node.textContent || '')) {
                 return node;
               }
             }
@@ -2266,9 +2291,47 @@ struct WebView: UIViewRepresentable {
       function isNavChrome(el) {
         // Navigasi bawah/drawer/sidebar murni menu pindah halaman:
         // item "Scan" di sana membuka halaman scanout, bukan kamera.
-        return !!(el && el.closest && el.closest(
-          '.bottom-nav, .main-sidebar, .sidebar, .drawer, ' +
-          '[class*="bottom-nav"], [class*="drawer"]'));
+        // Varian class lain (tab-bar/bottom-bar/mobile-nav/offcanvas)
+        // dan bilah bawah fixed berisi tautan scanout + menu lain
+        // juga navigasi, walau itemnya button bukan anchor
+        // (audit v1.1.21). Bilah aksi bawah berisi tombol Scan
+        // Barcode tanpa tautan menu tidak ikut tersaring.
+        if (!el || !el.closest) { return false; }
+        if (el.closest(
+            '.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav, ' +
+            '.nav-bottom, .main-sidebar, .sidebar, .drawer, ' +
+            '.offcanvas, .side-menu, .mobile-menu, ' +
+            '[class*="bottom-nav"], [class*="tab-bar"], ' +
+            '[class*="drawer"], [class*="offcanvas"]')) {
+          return true;
+        }
+        var node = el.parentElement;
+        for (var depth = 0; node && depth < 5; depth++) {
+          try {
+            var style = window.getComputedStyle
+              ? getComputedStyle(node) : null;
+            if (style && style.position === 'fixed' &&
+                node.getBoundingClientRect) {
+              var rect = node.getBoundingClientRect();
+              var vh = window.innerHeight || 0;
+              if (vh && rect.bottom >= vh - 8 && rect.height > 0 &&
+                  rect.height <= 120 &&
+                  rect.width >= (window.innerWidth || 0) * 0.6) {
+                var links = node.querySelectorAll('a[href]');
+                var hasScanout = false;
+                for (var i = 0; i < links.length; i++) {
+                  var href = links[i].getAttribute('href') || '';
+                  if (href.indexOf('scanout') !== -1) {
+                    hasScanout = true;
+                  }
+                }
+                return hasScanout && links.length >= 3;
+              }
+            }
+          } catch (e) {}
+          node = node.parentElement;
+        }
+        return false;
       }
       function isNavigationLink(el) {
         // Anchor ke halaman lain = navigasi, bukan pemicu scanner,
@@ -2295,6 +2358,19 @@ struct WebView: UIViewRepresentable {
         var titleAttr = (((el.getAttribute && el.getAttribute('title')) || '') +
           ' ' + ((el.getAttribute && el.getAttribute('aria-label')) || ''))
           .toLowerCase();
+        // Tombol bukan pemicu scanner walau memuat kata scan/barcode
+        // (audit v1.1.21, semua menu): riwayat/hasil/rekap/laporan
+        // scan membuka halaman data, cetak/print/label barcode
+        // mencetak label — bukan membuka kamera.
+        var nonScanWords = ['riwayat', 'history', 'hasil scan',
+          'rekap', 'laporan', 'log scan', 'cetak', 'print',
+          'label barcode'];
+        for (var nw = 0; nw < nonScanWords.length; nw++) {
+          if (label.indexOf(nonScanWords[nw]) !== -1 ||
+              titleAttr.indexOf(nonScanWords[nw]) !== -1) {
+            return false;
+          }
+        }
         if (titleAttr.indexOf('cctv') !== -1 ||
             titleAttr.indexOf('video packing') !== -1 ||
             /selfie|keberangkatan|kepulangan/.test(titleAttr)) {
@@ -2336,7 +2412,12 @@ struct WebView: UIViewRepresentable {
             inner.indexOf('icon') !== -1) &&
            inner.indexOf('fa-search') === -1 &&
            inner.indexOf('magnif') === -1 &&
-           clsId.indexOf('search') === -1);
+           clsId.indexOf('search') === -1 &&
+           // Ikon aksi lain di halaman scanner (edit/hapus/filter/
+           // cetak/lonceng/menu/dll di baris tabel atau toolbar
+           // modul mana pun) bukan tombol scan (v1.1.21).
+           !/(fa-(edit|trash|filter|sort|print|bell|bars|eye|plus|download|upload|refresh|ellipsis|cog|times|arrow|chevron)|edit|hapus|delete|filter|cetak|print|setting|bell|menu|kembali|tutup|tambah|lihat|detail|download|upload)/.test(
+             clsId + ' ' + titleAttr + ' ' + inner));
       }
       // Sembunyikan modal sedini mungkin: saat tombol scan diketuk
       // (capture, sebelum modal dibuat). Label dicocokkan longgar
