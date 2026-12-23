@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.22"
+    MARKETING_VERSION: "1.1.23"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -57,6 +57,10 @@ targets:
         NSLocationTemporaryUsageDescriptionDictionary:
           WatermarkLokasiPresisi: "Semoga Makmur membutuhkan lokasi presisi untuk watermark foto dropship dan kunjungan."
         NSPhotoLibraryUsageDescription: "Semoga Makmur perlu memilih foto dari galeri untuk diunggah."
+        # Izin Bluetooth untuk printer thermal kasir (POS) lewat
+        # bridge CoreBluetooth native (v1.1.23).
+        NSBluetoothAlwaysUsageDescription: "Semoga Makmur memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
+        NSBluetoothPeripheralUsageDescription: "Semoga Makmur memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
         # File unduhan terlihat di aplikasi Files.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

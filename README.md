@@ -628,3 +628,43 @@ SemogaMakmur/
   memulai sesi visual penyembunyi modal, dan sesi lama yang
   tidak terkonfirmasi tampil direset — modal web tidak lagi
   menunggu kamera selamanya.
+
+## Perbaikan v1.1.23
+
+- **Printer Bluetooth thermal dari iOS**: WKWebView tidak punya
+  Web Bluetooth, jadi `navigator.bluetooth` dipolyfill
+  (`bluetoothBridgeScript` di WebView.swift) dan diteruskan ke
+  bridge CoreBluetooth native baru
+  (`SemogaMakmur/NativeBluetoothPrinter.swift`). Yang ditiru:
+  `requestDevice` (filter `services`/`name`/`namePrefix`/
+  `acceptAllDevices`, `optionalServices` — diteruskan generik,
+  tidak menghardcode UUID printer tertentu; service umum
+  18F0/FF00/49535343… semua lewat filter webapp),
+  `getDevices` (perangkat terakhir tersimpan, supaya tombol
+  Sambungkan di Pengaturan Printer Kasir cepat menyambung ulang
+  RPP02N), `gatt.connect`/`disconnect`,
+  `getPrimaryService(s)`, `getCharacteristic(s)`, `readValue`,
+  `writeValue`/`writeValueWithResponse`/
+  `writeValueWithoutResponse` (data dipotong per MTU, maks
+  200 byte per potongan), `startNotifications`/
+  `stopNotifications`, event `gattserverdisconnected` dan
+  `characteristicvaluechanged`. Pemilih perangkat native
+  sederhana: daftar perangkat BLE terdekat (nama + sinyal RSSI),
+  Batal membatalkan dengan `NotFoundError` seperti Web Bluetooth.
+  Izin `NSBluetoothAlwaysUsageDescription` ditambahkan di
+  project.yml; prompt izin muncul saat Bluetooth pertama dipakai.
+- **Batasan iOS**: hanya Bluetooth Low Energy (BLE) yang bisa
+  diakses aplikasi iOS. Printer Bluetooth Classic (SPP) tidak
+  bisa dipakai dari iOS — printer harus mendukung BLE
+  (RPP02N dan printer thermal ESC/POS BLE umum mendukungnya).
+  Identifier perangkat di iOS adalah UUID per-aplikasi, bukan
+  MAC address, jadi perangkat tersimpan di webapp dari Android/
+  Chrome mungkin perlu dipilih ulang sekali lewat Ganti Printer.
+- **Tombol printer POS tidak lagi membuka kamera**: membuka
+  Pengaturan Printer Kasir ketika diklik malah membuka kamera.
+  Tombol/ikon printer, pengaturan printer, dan Bluetooth kini
+  disaring eksplisit dari deteksi tombol scan (label/title/
+  class/ikon `fa-print`) dan ketukannya tidak diubah
+  penyelamatan overlay menjadi ketukan scan. Tombol
+  "Scan Barang" tetap membuka scanner native + denyutan.
+  Perilaku scanner/kamera/header lain tidak diubah.
