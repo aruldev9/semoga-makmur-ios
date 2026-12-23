@@ -598,3 +598,33 @@ SemogaMakmur/
   Packing dan WhatsApp Scan QR tetap kamera asli, modul
   foto/selfie tetap kamera foto native, buka-ulang sesudah X
   tetap seketika.
+
+## Perbaikan v1.1.22
+
+- **Regresi modal scanner web tampil lagi** (screenshot pengguna
+  2026-12-23 09.03 WIB: modal "Scanner Daftar Barang" tampil
+  dengan "Menghubungkan kamera...", native tidak membuka).
+  Penyebabnya pengecualian chrome v1.1.20/1.1.21: modal scanner
+  custom memuat header/top-bar sendiri (judul + ikon ganti
+  kamera + X), dan header di dalam modal itu ikut dianggap
+  chrome halaman — `containsChrome(modal)` true sehingga
+  penandaan/paksa-sembunyi modal custom ditolak, `overlayOf`
+  berhenti sebelum akar modal, dan header modal ditandai
+  `semoga-chrome-exempt` (visible !important) yang mengalahkan
+  penyembunyian modal. Sekarang header di dalam modal scanner
+  bukan chrome halaman: akar modal scanner dikenali
+  (judul "Scanner <modul>"/textbox manual + modal/overlay/fixed),
+  `containsChrome` hanya menghitung chrome halaman,
+  `chromeAncestor` berhenti di dalam modal, tanda chrome-exempt
+  di dalam modal dicabut, dan CSS `semoga-scanner-hidden`
+  mengalahkan pengecualian chrome di dalam modal. Header
+  halaman Susun Rak/Stock Opname tetap dilindungi dari kedip
+  dan ketukan header tetap tidak membuka kamera.
+- Tombol scan ikon-saja berclass/berikon barcode di toolbar
+  pencarian sticky (terbaca chrome struktural) kembali membuka
+  native seketika; ikon kembali/menu/lonceng/avatar tetap
+  normal.
+- `getUserMedia` yang bergabung ke sesi aktif kini tetap
+  memulai sesi visual penyembunyi modal, dan sesi lama yang
+  tidak terkonfirmasi tampil direset — modal web tidak lagi
+  menunggu kamera selamanya.
