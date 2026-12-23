@@ -568,3 +568,33 @@ SemogaMakmur/
   dari penandaan/blanket/paksa-sembunyi sesi scanner, wrapper
   yang memuat header tidak ditandai, dan Stock Opname masuk pola
   halaman scanner. Buka-ulang tetap seketika.
+
+## Perbaikan v1.1.21
+
+- **Audit semua menu scanner lain** (Daftar Barang sudah oke,
+  Susun Rak & Stock Opname difix v1.1.20): scanout, picking,
+  Wave Picking, Tugas Packing, penerimaan, retur, transfer, POS,
+  dan modul "Scanner <nama modul>" lain diperiksa untuk bug
+  kelas yang sama — header kedip saat scanner dibuka, ketukan
+  header membuka kamera, buka-ulang sesudah X lambat. Jalur
+  generiknya (judul modal "Scanner <modul>", tombol scan
+  eksplisit membuka native seketika, pemulihan paksa-sembunyi
+  sebelum handler webapp, pengecualian chrome) sudah mencakup
+  semua menu; yang masih bisa kena dan diperbaiki:
+  header dua baris sampai ~200px dan varian class
+  top-bar/tab-bar/bottom-bar/mobile-nav/nav-bottom kini dikenali
+  chrome (sebelumnya hanya bilah atas ≤140px dan class tertentu,
+  jadi header modul lain bisa ikut tertandai sembunyi/kedip dan
+  tombol ikonnya membuka kamera); bilah bawah navigasi dikenali
+  juga dari struktur (fixed di bawah berisi tautan scanout + menu
+  lain) walau item "Scan"-nya button, bukan anchor; tombol
+  riwayat/hasil/rekap/laporan scan dan cetak/label barcode tidak
+  lagi dianggap tombol scan; ikon aksi lain (edit/hapus/filter/
+  cetak/lonceng/menu/dll) di halaman scanner tidak membuka
+  kamera; placeholder textbox manual varian modul lain
+  ("Ketik kode barang", "Masukkan barcode", "Scan / ketik",
+  "Ketik SKU", "Ketik no. resi") dikenali tanpa peka huruf
+  besar/kecil supaya hasil scan tetap terinjeksi. CCTV Video
+  Packing dan WhatsApp Scan QR tetap kamera asli, modul
+  foto/selfie tetap kamera foto native, buka-ulang sesudah X
+  tetap seketika.
