@@ -13,16 +13,12 @@ import AudioToolbox
 final class NativeScannerViewController: UIViewController,
                                          AVCaptureMetadataOutputObjectsDelegate {
 
-    /// Dipanggil sekali saat barcode/QR terbaca (mode sekali).
+    /// Dipanggil sekali saat barcode/QR terbaca (fallback).
     var onResult: ((String) -> Void)?
-    /// Dipanggil berulang tanpa menutup kamera (mode kontinu).
+    /// Dipanggil berulang tanpa menutup kamera (selalu kontinu).
     var onContinuousResult: ((String) -> Void)?
-    /// Mode kontinu: kamera tetap terbuka setelah scan berhasil.
-    var continuousMode: Bool = false {
-        didSet {
-            if isViewLoaded { updateModeButton() }
-        }
-    }
+    /// Mode kontinu selalu aktif secara default (manual close dengan tombol X).
+    var continuousMode: Bool = true
     /// Dipanggil saat pengguna menutup scanner tanpa hasil.
     var onCancel: (() -> Void)?
 
@@ -47,8 +43,11 @@ final class NativeScannerViewController: UIViewController,
     private let focusIndicatorView = UIView()
     private var pinchStartZoom: CGFloat = 1
     private let hintLabel = UILabel()
-    private let statusPillLabel = UILabel()
-    private let modeButton = UIButton(type: .system)
+    private let feedbackBanner = UIView()
+    private let feedbackIconView = UIImageView()
+    private let feedbackTitleLabel = UILabel()
+    private let feedbackDetailLabel = UILabel()
+    private var feedbackHideWork: DispatchWorkItem?
     private let torchButton = UIButton(type: .system)
     private let deniedView = UIView()
     private var lastContinuousValue: String = ""
@@ -258,25 +257,45 @@ final class NativeScannerViewController: UIViewController,
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchDown)
         view.addSubview(closeButton)
 
-        // Tombol mode Kontinu / Sekali (tengah atas).
-        modeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        modeButton.layer.cornerRadius = 16
-        modeButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
-        modeButton.translatesAutoresizingMaskIntoConstraints = false
-        modeButton.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
-        updateModeButton()
-        view.addSubview(modeButton)
+        // Banner feedback hasil scan di dalam kamera (v1.1.85).
+        feedbackBanner.layer.cornerRadius = 14
+        feedbackBanner.layer.borderWidth = 1
+        feedbackBanner.alpha = 0
+        feedbackBanner.isUserInteractionEnabled = false
+        feedbackBanner.translatesAutoresizingMaskIntoConstraints = false
 
-        // Pill status hasil scan (mode kontinu).
-        statusPillLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-        statusPillLabel.textColor = .white
-        statusPillLabel.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.90)
-        statusPillLabel.textAlignment = .center
-        statusPillLabel.layer.cornerRadius = 16
-        statusPillLabel.clipsToBounds = true
-        statusPillLabel.alpha = 0
-        statusPillLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(statusPillLabel)
+        feedbackIconView.contentMode = .scaleAspectFit
+        feedbackIconView.tintColor = .white
+        feedbackIconView.translatesAutoresizingMaskIntoConstraints = false
+
+        feedbackTitleLabel.font = .systemFont(ofSize: 15, weight: .bold)
+        feedbackTitleLabel.textColor = .white
+        feedbackTitleLabel.numberOfLines = 1
+
+        feedbackDetailLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        feedbackDetailLabel.textColor = UIColor.white.withAlphaComponent(0.92)
+        feedbackDetailLabel.numberOfLines = 2
+
+        let textStack = UIStackView(arrangedSubviews: [feedbackTitleLabel, feedbackDetailLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        feedbackBanner.addSubview(feedbackIconView)
+        feedbackBanner.addSubview(textStack)
+        view.addSubview(feedbackBanner)
+
+        NSLayoutConstraint.activate([
+            feedbackIconView.leadingAnchor.constraint(equalTo: feedbackBanner.leadingAnchor, constant: 14),
+            feedbackIconView.centerYAnchor.constraint(equalTo: feedbackBanner.centerYAnchor),
+            feedbackIconView.widthAnchor.constraint(equalToConstant: 26),
+            feedbackIconView.heightAnchor.constraint(equalToConstant: 26),
+
+            textStack.leadingAnchor.constraint(equalTo: feedbackIconView.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: feedbackBanner.trailingAnchor, constant: -14),
+            textStack.topAnchor.constraint(equalTo: feedbackBanner.topAnchor, constant: 11),
+            textStack.bottomAnchor.constraint(equalTo: feedbackBanner.bottomAnchor, constant: -11)
+        ])
 
         // Tombol senter (kanan atas).
         torchButton.setImage(UIImage(systemName: "bolt.slash.fill"), for: .normal)
@@ -299,15 +318,9 @@ final class NativeScannerViewController: UIViewController,
             torchButton.widthAnchor.constraint(equalToConstant: 48),
             torchButton.heightAnchor.constraint(equalToConstant: 48),
 
-            modeButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
-            modeButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            modeButton.heightAnchor.constraint(equalToConstant: 32),
-
-            statusPillLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            statusPillLabel.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -14),
-            statusPillLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            statusPillLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
-            statusPillLabel.heightAnchor.constraint(equalToConstant: 34),
+            feedbackBanner.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: 14),
+            feedbackBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            feedbackBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
 
             hintLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             hintLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -48),
@@ -620,7 +633,7 @@ final class NativeScannerViewController: UIViewController,
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, !self.finished else { return }
                 self.onContinuousResult?(value)
-                self.showContinuousToast(code: value)
+                self.showFeedback(style: "loading", title: "Memproses...", detail: value, duration: 2.0)
                 self.successHaptic.notificationOccurred(.success)
                 AudioServicesPlaySystemSound(1057)
             }
@@ -641,28 +654,50 @@ final class NativeScannerViewController: UIViewController,
         }
     }
 
-    @objc private func modeTapped() {
-        continuousMode.toggle()
-        updateModeButton()
-    }
-
-    private func updateModeButton() {
-        if continuousMode {
-            modeButton.setTitle("Scan Kontinu", for: .normal)
-            modeButton.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.85)
-            modeButton.setTitleColor(.white, for: .normal)
-        } else {
-            modeButton.setTitle("Scan Sekali", for: .normal)
-            modeButton.backgroundColor = UIColor.black.withAlphaComponent(0.50)
-            modeButton.setTitleColor(.white, for: .normal)
-        }
-    }
-
-    private func showContinuousToast(code: String) {
-        statusPillLabel.text = "  ✓ Terbaca: \(code)  "
-        statusPillLabel.alpha = 1
-        UIView.animate(withDuration: 0.25, delay: 1.4, options: .beginFromCurrentState) {
-            self.statusPillLabel.alpha = 0
+    /// Tampilkan banner feedback hasil scan (berhasil / tidak ditemukan / duplikat)
+    /// langsung di dalam layar kamera native (v1.1.85).
+    func showFeedback(style: String, title: String, detail: String, duration: TimeInterval = 2.8) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.finished else { return }
+            self.feedbackHideWork?.cancel()
+            let bg: UIColor
+            let border: UIColor
+            let iconName: String
+            switch style.lowercased() {
+            case "success":
+                bg = UIColor(red: 0x05 / 255, green: 0x96 / 255, blue: 0x69 / 255, alpha: 0.92)
+                border = UIColor(red: 0x34 / 255, green: 0xD3 / 255, blue: 0x99 / 255, alpha: 0.55)
+                iconName = "checkmark.circle.fill"
+            case "error":
+                bg = UIColor(red: 0xB9 / 255, green: 0x1C / 255, blue: 0x1C / 255, alpha: 0.92)
+                border = UIColor(red: 0xF8 / 255, green: 0x71 / 255, blue: 0x71 / 255, alpha: 0.55)
+                iconName = "xmark.circle.fill"
+            case "warning":
+                bg = UIColor(red: 0xD9 / 255, green: 0x77 / 255, blue: 0x06 / 255, alpha: 0.92)
+                border = UIColor(red: 0xFB / 255, green: 0xBF / 255, blue: 0x24 / 255, alpha: 0.55)
+                iconName = "exclamationmark.triangle.fill"
+            default:
+                bg = UIColor(red: 0x0F / 255, green: 0x17 / 255, blue: 0x2A / 255, alpha: 0.88)
+                border = UIColor.white.withAlphaComponent(0.22)
+                iconName = "qrcode.viewfinder"
+            }
+            self.feedbackBanner.backgroundColor = bg
+            self.feedbackBanner.layer.borderColor = border.cgColor
+            self.feedbackIconView.image = UIImage(systemName: iconName)
+            self.feedbackTitleLabel.text = title
+            self.feedbackDetailLabel.text = detail
+            self.feedbackDetailLabel.isHidden = detail.isEmpty
+            self.view.bringSubviewToFront(self.feedbackBanner)
+            UIView.animate(withDuration: 0.16) {
+                self.feedbackBanner.alpha = 1
+            }
+            let work = DispatchWorkItem { [weak self] in
+                UIView.animate(withDuration: 0.22) {
+                    self?.feedbackBanner.alpha = 0
+                }
+            }
+            self.feedbackHideWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
         }
     }
 

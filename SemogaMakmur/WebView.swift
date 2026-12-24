@@ -8655,16 +8655,9 @@ struct WebView: UIViewRepresentable {
             // Pakai scanner hangat bila ada (v1.1.71).
             let scanner = warmedScanner ?? NativeScannerViewController()
             warmedScanner = nil
-            // Aktifkan mode scan kontinu otomatis di halaman POS/sortir/picking/rak/opname
-            // agar kamera tidak menutup sendiri setiap selesai scan satu barang (v1.1.84).
-            let currentPath = (webView?.url?.path ?? "").lowercased()
-            scanner.continuousMode = currentPath.contains("/pos")
-                || currentPath.contains("scanout")
-                || currentPath.contains("mobile_scan")
-                || currentPath.contains("picking/scan")
-                || currentPath.contains("rack_transfer")
-                || currentPath.contains("stock_audit")
-                || currentPath.contains("stock_opname")
+            // Semua sesi scanner native default kontinu (manual close X),
+            // standar operasional gudang (v1.1.85).
+            scanner.continuousMode = true
             scanner.modalPresentationStyle = .fullScreen
             scanner.onContinuousResult = { [weak self] value in
                 guard let self = self else { return }
@@ -9115,11 +9108,17 @@ struct WebView: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
             if message.name == "scanner" {
-                let action = (message.body as? [String: Any])?["action"] as? String
+                let body = message.body as? [String: Any] ?? [:]
+                let action = body["action"] as? String
                 if action == "haptic" {
                     playScanTapHaptic()
                 } else if action == "prewarm" {
                     prewarmScanner()
+                } else if action == "feedback" {
+                    let style = (body["style"] as? String) ?? "info"
+                    let title = (body["title"] as? String) ?? ""
+                    let detail = (body["detail"] as? String) ?? ""
+                    presentedScanner?.showFeedback(style: style, title: title, detail: detail)
                 } else {
                     handleScannerMessage()
                 }
