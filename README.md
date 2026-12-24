@@ -1193,3 +1193,13 @@ SemogaMakmur/
   marker diperbarui dari `getElement()`, class penanda di
   elemen dalam dikenali, dan pin native diprioritaskan
   tampil.
+
+## Perbaikan v1.1.46
+
+- **Header tidak kedip saat tarik refresh**: selama halaman
+  ditarik ke bawah dari posisi atas, laporan tema dibekukan
+  (probe tepi atas sedang membaca latar/indikator refresh,
+  bukan header sebenarnya), dan reload hasil tarik refresh
+  tidak lagi memakai snapshot crossfade di bawah header
+  native. Strip/header stabil selama tarikan, refresh tetap
+  jalan, laporan tema dilanjutkan sesudah jari lepas.
