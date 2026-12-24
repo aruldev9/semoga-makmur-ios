@@ -1608,3 +1608,22 @@ SemogaMakmur/
   penahan bila tidak ada. Modal/form terisi dan halaman
   live POS/scan tetap tidak di-refresh paksa,
   scanner/kamera/printer/peta/popup tidak berubah.
+
+## Perbaikan v1.1.68
+
+- **Hasil kamera jernih lagi sekelas PWA di semua zoom
+  0,5/1/2**: sesudah zoom diperbaiki hasil jadi buram.
+  Penyebabnya tiga: (1) zoom 1x dipasang persis di titik
+  peralihan lensa kamera virtual sehingga bisa tetap memakai
+  ultra-wide yang di-crop digital 2x — sekarang 1x dipasang
+  sedikit di atas titik peralihan supaya lensa utama wide
+  yang dipakai; (2) dimensi jepret dibatasi 2560 px lalu
+  hasil akhir diperkecil 1920 px JPEG 0,85 — sekarang
+  tangkapan resmi terbesar maks 4032 px (12 MP), hasil akhir
+  maks 2560 px JPEG 0,92, prioritas kualitas `.quality`;
+  (3) jepret langsung saat fokus masih berburu sesudah ganti
+  zoom/lensa — sekarang ramp zoom diselesaikan ke target dan
+  fokus+eksposur dikunci ditunggu selesai menyesuaikan
+  (maks 0,8 detik) sebelum jepret, smooth AF dimatikan
+  supaya fokus cepat menetap. Basis disinkronkan dari push
+  pengguna v1.1.67.
