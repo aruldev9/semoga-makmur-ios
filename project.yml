@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.26"
+    MARKETING_VERSION: "1.1.27"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -61,6 +61,9 @@ targets:
         # bridge CoreBluetooth native (v1.1.23).
         NSBluetoothAlwaysUsageDescription: "WMS memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
         NSBluetoothPeripheralUsageDescription: "WMS memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
+        # Izin Face ID untuk toggle Login Biometrik (passkey/WebAuthn)
+        # webapp lewat authenticator native (v1.1.27).
+        NSFaceIDUsageDescription: "WMS memakai Face ID untuk login biometrik yang Anda aktifkan di Profil & Pengaturan."
         # File unduhan terlihat di aplikasi Files.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

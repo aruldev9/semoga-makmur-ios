@@ -726,3 +726,42 @@ SemogaMakmur/
   (direktif lain webapp dipertahankan), `pageZoom` dipasang
   persis 1, dan mode konten selalu mobile. Halaman lain
   (header native, scanner, printer) tidak berubah.
+
+## Perbaikan v1.1.27
+
+- **Toggle Login Biometrik webapp bekerja dengan Face ID native**:
+  webapp sudah punya menu Profil & Pengaturan > Keamanan Biometrik >
+  toggle "Login Biometrik" berbasis passkey/WebAuthn, tetapi di
+  wrapper gagal ("Failed to register passkey: The request is not
+  allowed by the user agent or the platform...") dan toggle macet
+  di "Memproses aktivasi biometrik...". Sekarang
+  `navigator.credentials.create/get` beropsi publicKey diambil alih
+  polyfill bridge ke authenticator native: pasangan kunci ES256
+  (P-256) dibuat di Secure Enclave bila tersedia (cadangan
+  Keychain), kunci privat dilindungi `SecAccessControl`
+  biometryCurrentSet + hanya-perangkat-ini, attestation format
+  "none", assertion login ditandatangani sesudah Face ID/Touch ID
+  berhasil. Tidak ada UI biometrik kedua dan tidak ada kata
+  sandi/PIN yang disimpan aplikasi — yang disimpan hanya kunci
+  privat passkey di Keychain/Secure Enclave dan metadata
+  non-rahasia (credential id, rpId, user handle, kunci publik,
+  sign count).
+- **Toggle tidak macet**: setiap permintaan create/get selalu
+  selesai — sukses, atau reject `NotAllowedError`/
+  `InvalidStateError`/`NotSupportedError` dengan pesan jelas
+  (biometrik belum terdaftar, dibatalkan, passkey sudah ada, belum
+  ada passkey di perangkat) — termasuk batas waktu dari opsi
+  webapp. `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable`
+  menjawab true; mediasi kondisional (autofill) dijawab null
+  supaya form login tetap normal.
+- **Cara pakai**: aktifkan toggle Login Biometrik di Profil &
+  Pengaturan seperti biasa, setujui prompt Face ID; login
+  berikutnya memakai tombol biometrik webapp. Mematikan lewat
+  toggle webapp yang sama. Mengganti wajah/sidik jari terdaftar
+  membuat kunci lama tidak valid — aktifkan ulang toggle-nya.
+- **Batasan**: server webapp harus menerima attestation "none"
+  dan algoritma ES256 (-7) — format passkey platform standar;
+  bila server menuntut attestation "packed"/direct atau algoritma
+  lain, aktivasi ditolak server dan perlu penyesuaian di sisi
+  webapp. Passkey terikat rpId/origin server saat aktivasi, jadi
+  ganti alamat server berarti aktivasi ulang.
