@@ -358,7 +358,12 @@ final class NativePhotoCameraViewController: UIViewController,
         guard hasUltraWide,
               let firstSwitch = device.virtualDeviceSwitchOverVideoZoomFactors.first
         else { return 1 }
-        return CGFloat(truncating: firstSwitch)
+        // Sedikit DI ATAS titik peralihan: tepat di titik itu
+        // kamera virtual bisa tetap memakai ultra-wide yang
+        // di-crop digital 2x (hasil buram, beda dengan PWA yang
+        // memakai lensa utama). +2% crop tidak terasa, tetapi
+        // memaksa lensa utama wide yang jernih untuk 1x.
+        return CGFloat(truncating: firstSwitch) * 1.02
     }
 
     /// Reset total keadaan perangkat tiap sesi dibuka/diganti/
@@ -391,7 +396,7 @@ final class NativePhotoCameraViewController: UIViewController,
                 device.autoFocusRangeRestriction = forScanner ? .near : .none
             }
             if device.isSmoothAutoFocusSupported {
-                device.isSmoothAutoFocusEnabled = !forScanner
+                device.isSmoothAutoFocusEnabled = false
             }
             if device.isExposurePointOfInterestSupported {
                 device.exposurePointOfInterest = center
@@ -621,6 +626,7 @@ final class NativePhotoCameraViewController: UIViewController,
                 return
             }
             self.session.addOutput(self.photoOutput)
+            self.photoOutput.maxPhotoQualityPrioritization = .quality
             self.applyMaxPhotoDimensions(for: device)
             self.session.commitConfiguration()
 
@@ -647,8 +653,8 @@ final class NativePhotoCameraViewController: UIViewController,
 
     /// Pilihan dimensi tangkapan dari daftar resmi perangkat:
     /// `activeFormat.supportedMaxPhotoDimensions`. Ambil yang
-    /// terbesar dengan sisi terpanjang <= 2560 px (hasil akhir
-    /// tetap maks 1920 px; sensor penuh 48 MP berat di memori);
+    /// terbesar dengan sisi terpanjang <= 4032 px (12 MP,
+    /// hasil akhir maks 2560 px; sensor penuh 48 MP berat);
     /// bila semua pilihan lebih besar, ambil yang terkecil; bila
     /// daftar kosong, nil = jangan set apa pun (default iOS).
     /// Nilai di luar daftar ini melempar exception
@@ -663,7 +669,7 @@ final class NativePhotoCameraViewController: UIViewController,
         func longest(_ dimensions: CMVideoDimensions) -> Int32 {
             max(dimensions.width, dimensions.height)
         }
-        let withinLimit = supported.filter { longest($0) <= 2560 }
+        let withinLimit = supported.filter { longest($0) <= 4032 }
         if let best = withinLimit.max(by: { longest($0) < longest($1) }) {
             return best
         }
@@ -706,7 +712,49 @@ final class NativePhotoCameraViewController: UIViewController,
                 flash.removeFromSuperview()
             }
         }
+        // Tunggu fokus+eksposur selesai menyesuaikan sebelum
+        // jepret (maks 0,8 detik): jepret saat AF masih berburu
+        // sesudah ganti zoom/lensa = hasil buram. Ramp zoom yang
+        // masih jalan diselesaikan seketika ke targetnya.
+        if let device = captureDevice {
+            do {
+                try device.lockForConfiguration()
+                if let target = zoomTargetFactor {
+                    device.cancelVideoZoomRamp()
+                    device.videoZoomFactor = max(
+                        device.minAvailableVideoZoomFactor,
+                        min(target, device.maxAvailableVideoZoomFactor))
+                    zoomTargetFactor = nil
+                }
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                }
+                if device.isExposureModeSupported(.autoExposure) {
+                    device.exposureMode = .autoExposure
+                }
+                device.unlockForConfiguration()
+            } catch { }
+            let deadline = Date().addingTimeInterval(0.8)
+            func waitSettled() {
+                if (device.isAdjustingFocus || device.isAdjustingExposure),
+                   Date() < deadline, !self.finished {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        waitSettled()
+                    }
+                    return
+                }
+                self.captureNow()
+            }
+            waitSettled()
+            return
+        }
+        captureNow()
+    }
+
+    private func captureNow() {
+        guard !finished else { return }
         let settings = AVCapturePhotoSettings()
+        settings.photoQualityPrioritization = .quality
         // Flash hanya bila mode yang diminta benar-benar didukung
         // perangkat aktif; mode tak didukung melempar exception.
         let desiredFlash: AVCaptureDevice.FlashMode = torchOn ? .on : .auto
@@ -774,8 +822,8 @@ final class NativePhotoCameraViewController: UIViewController,
     }
 
     /// Proses foto tanpa mendekode resolusi sensor utuh: thumbnail
-    /// ImageIO (orientasi dibenarkan transform) maks 1920 px untuk
-    /// data URL yang diserahkan ke webapp (JPEG 0,85, sama seperti
+    /// ImageIO (orientasi dibenarkan transform) maks 2560 px untuk
+    /// data URL yang diserahkan ke webapp (JPEG 0,92, sejernih PWA;
     /// sebelumnya) dan maks 1080 px untuk preview native supaya
     /// memori aman. Kegagalan apa pun = nil, bukan crash.
     private static func processPhoto(data: Data)
@@ -796,9 +844,9 @@ final class NativePhotoCameraViewController: UIViewController,
             }
             return UIImage(cgImage: cgImage)
         }
-        guard let fullImage = thumbnail(maxPixel: 1920),
+        guard let fullImage = thumbnail(maxPixel: 2560),
               fullImage.size.width > 0, fullImage.size.height > 0,
-              let jpeg = fullImage.jpegData(compressionQuality: 0.85) else {
+              let jpeg = fullImage.jpegData(compressionQuality: 0.92) else {
             return nil
         }
         let previewImage = thumbnail(maxPixel: 1080) ?? fullImage
