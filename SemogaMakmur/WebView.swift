@@ -3890,7 +3890,8 @@ struct WebView: UIViewRepresentable {
     """
 
 
-    /// Navbar bawah native (v1.1.30, dinamis per role v1.1.31).
+    /// Navbar bawah native (v1.1.30, dinamis per role v1.1.31,
+    /// selector persis webapp v1.1.32).
     /// Navbar web diganti kapsul native (NativeBottomBarView, cara
     /// Shisen iOS pengguna: melayang membulat rapat 14pt dari tepi
     /// fisik bawah, auto-hide saat scroll) dengan desain web.
@@ -4027,6 +4028,21 @@ struct WebView: UIViewRepresentable {
       // segmen URL untuk menu ikon saja. Menu tidak pernah dibuang
       // hanya karena label/ikonnya tidak dikenal.
       function labelOf(el) {
+        // Markup persis webapp (sidebar-mobile.php):
+        // <a class="mobile-nav-item"><span class="nav-ico">SVG
+        // duotone</span><span>Label</span></a> — label span kedua,
+        // bukan span.nav-ico. Ambil span bukan .nav-ico terakhir.
+        if (el.classList && el.classList.contains('mobile-nav-item')) {
+          var spans = el.querySelectorAll('span');
+          var exact = '';
+          for (var q = 0; q < spans.length; q++) {
+            if (spans[q].classList &&
+                spans[q].classList.contains('nav-ico')) { continue; }
+            var spanText = usableLabel(spans[q].textContent);
+            if (spanText) { exact = spanText; }
+          }
+          if (exact) { return exact; }
+        }
         var badge = badgeOf(el);
         var nodes = el.querySelectorAll('span, div, small, p');
         var best = '';
@@ -4068,7 +4084,8 @@ struct WebView: UIViewRepresentable {
       }
       function iconHintOf(el) {
         var parts = [classNameOf(el), String(el.id || '').toLowerCase()];
-        var attrs = ['data-icon', 'data-lucide', 'aria-label', 'title'];
+        var attrs = ['data-icon', 'data-lucide', 'data-nav',
+          'aria-label', 'title', 'href'];
         for (var i = 0; i < attrs.length; i++) {
           parts.push(String((el.getAttribute &&
             el.getAttribute(attrs[i])) || '').toLowerCase());
@@ -4096,6 +4113,8 @@ struct WebView: UIViewRepresentable {
         [['qr_code_scanner', 'scan-barcode', 'barcode', 'qrcode',
           'qr-code', 'scan', 'pindai'], 'barcode.viewfinder',
           'barcode.viewfinder'],
+        [['cari-barang', 'cari barang', 'customer_item_check'],
+          'magnifyingglass', 'magnifyingglass'],
         [['photo_camera', 'camera', 'kamera', 'dropship'], 'camera',
           'camera.fill'],
         [['receipt_long', 'printer', 'print', 'cetak', 'resi'],
@@ -4143,6 +4162,8 @@ struct WebView: UIViewRepresentable {
           'square.grid.2x2', 'square.grid.2x2.fill'],
         [['heart', 'favorit'], 'heart', 'heart.fill'],
         [['star', 'bintang'], 'star', 'star.fill'],
+        [['quotation', 'purchase-order', 'po'], 'doc.text',
+          'doc.text.fill'],
         [['file', 'dokumen', 'document', 'doc'], 'doc.text',
           'doc.text.fill'],
         [['folder', 'arsip'], 'folder', 'folder.fill'],
@@ -4158,7 +4179,16 @@ struct WebView: UIViewRepresentable {
         [['photo', 'gambar', 'galeri'], 'photo', 'photo.fill']
       ];
       function iconOf(el, label) {
-        var hint = iconHintOf(el);
+        // Token generik markup persis webapp bukan petunjuk ikon:
+        // 'item' di .mobile-nav-item dulu membuat SEMUA menu jadi
+        // shippingbox, 'dt-icon'/'nav-ico' tidak bermakna. Ikon
+        // SVG duotone inline tidak membawa nama, jadi pemetaan
+        // bertumpu pada data-nav/href/label di bawah.
+        var hint = iconHintOf(el)
+          .replace(/mobile-nav-item/g, ' ')
+          .replace(/mobile-bottom-nav/g, ' ')
+          .replace(/dt-icon/g, ' ')
+          .replace(/nav-ico/g, ' ');
         var i, j;
         for (i = 0; i < ICON_RULES.length; i++) {
           for (j = 0; j < ICON_RULES[i][0].length; j++) {
@@ -4355,7 +4385,38 @@ struct WebView: UIViewRepresentable {
       // pun, label apa pun — terbaca apa adanya, termasuk navbar
       // yang sedang disembunyikan webapp sendiri (keluhan dashboard
       // 2026-12-24), sedangkan menu cepat/grid kartu tidak terpilih.
+      // Selector persis webapp (terverifikasi dari repo pengguna
+      // aruldev9/WMS, application/views/mobile/sidebar-mobile.php
+      // dan theme/css/mobile-app.css): <nav class="mobile-bottom-nav">
+      // berisi <a class="mobile-nav-item [active] [scan]">
+      // <span class="nav-ico">SVG duotone</span><span>Label</span></a>,
+      // Dropship ber-data-nav="dropship" membuka popup.
+      // Jalur ini TANPA syarat skor/posisi/ukuran/jumlah/label dan
+      // TANPA pengecualian leluhur: di v1.1.31 deteksi generik
+      // menggagalkan navbar asli karena (a) isExcluded menolak
+      // tautan yang leluhurnya sidebar/drawer/modal/header, dan
+      // (b) isLoginPage menolak halaman apa pun yang punya field
+      // password di DOM (mis. modal ubah password tersembunyi di
+      // dashboard). Keduanya dibuktikan di jsdom dengan markup
+      // persis ini. Bila nav persis ada, halaman ini ber-navbar.
+      function findExactBottomNav() {
+        var navs = document.querySelectorAll('nav.mobile-bottom-nav');
+        for (var i = 0; i < navs.length; i++) {
+          var items = navs[i].querySelectorAll('.mobile-nav-item');
+          if (items.length >= 1) {
+            var els = [];
+            for (var j = 0; j < items.length; j++) { els.push(items[j]); }
+            return { container: navs[i], itemEls: els, exact: true };
+          }
+        }
+        return null;
+      }
       function findBottomNav() {
+        var exact = findExactBottomNav();
+        if (exact) { return exact; }
+        return findGenericBottomNav();
+      }
+      function findGenericBottomNav() {
         var links = document.querySelectorAll(
           'a[href], button, [role="button"], [role="tab"], ' +
           '[data-href], [data-url]');
@@ -4433,6 +4494,10 @@ struct WebView: UIViewRepresentable {
           var score = matchScore(labels[i], itemEls[i], current);
           if (score > bestScore) { bestScore = score; bestIndex = i; }
         }
+        var markedActive = -1;
+        for (i = 0; i < itemEls.length; i++) {
+          if (hasActiveMark(itemEls[i])) { markedActive = i; break; }
+        }
         var items = [];
         for (i = 0; i < itemEls.length; i++) {
           var icon = iconOf(itemEls[i], labels[i]);
@@ -4448,8 +4513,11 @@ struct WebView: UIViewRepresentable {
             href: absolute,
             icon: icon[1],
             activeIcon: icon[2],
-            active: bestScore >= 0 ? i === bestIndex
-                                   : hasActiveMark(itemEls[i]),
+            // Class active webapp yang menentukan (markup persis);
+            // pencocokan URL hanya cadangan bila tidak ada tanda.
+            active: markedActive >= 0 ? i === markedActive
+                    : (bestScore >= 0 ? i === bestIndex
+                                      : hasActiveMark(itemEls[i])),
             badge: badgeOf(itemEls[i])
           });
         }
@@ -4555,7 +4623,12 @@ struct WebView: UIViewRepresentable {
       }
       function detect() {
         installStyle();
-        var nav = isLoginPage() ? null : findBottomNav();
+        // Nav persis webapp menang atas tebakan login: login/PIN
+        // tidak merender nav.mobile-bottom-nav, sedangkan dashboard
+        // bisa punya field password tersembunyi (modal) yang di
+        // v1.1.31 membuat navbar native tidak pernah tampil.
+        var nav = findExactBottomNav() ||
+          (isLoginPage() ? null : findGenericBottomNav());
         var html = document.documentElement;
         if (!nav) {
           currentNav = null;
@@ -4567,6 +4640,7 @@ struct WebView: UIViewRepresentable {
                  keyboardOpen: false, scrollHidden: false });
           return;
         }
+        clearMarks();
         currentNav = nav.container;
         currentItemEls = nav.itemEls;
         html.classList.add('semoga-native-bottom-bar');
@@ -4598,8 +4672,9 @@ struct WebView: UIViewRepresentable {
       window.__semogaBottomBarTap = function (index, href) {
         var nav = findBottomNav();
         var itemEls = nav ? nav.itemEls : currentItemEls;
+        var exactNav = !!(nav && nav.exact);
         var el = itemEls[index] || null;
-        if (el && href) {
+        if (el && href && !exactNav) {
           var wanted = '';
           try {
             wanted = normalizePath(
@@ -4617,13 +4692,11 @@ struct WebView: UIViewRepresentable {
         }
         window.__semogaSuppressScanTapUntil = Date.now() + 500;
         if (el) {
-          var elHref = hrefOf(el);
-          if (elHref && elHref !== '#' &&
-              elHref.toLowerCase().indexOf('javascript:') !== 0) {
-            el.click();
-            return;
-          }
-          if (el.tagName !== 'A' || elHref) { el.click(); return; }
+          // Klik item aslinya selalu: handler webapp yang bekerja,
+          // termasuk Dropship (data-nav="dropship") yang membuka
+          // popup, bukan navigasi langsung.
+          el.click();
+          return;
         }
         if (href) {
           try {

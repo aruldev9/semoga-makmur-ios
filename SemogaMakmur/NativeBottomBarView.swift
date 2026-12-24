@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 
 /// Keadaan navbar bawah halaman webapp saat ini, dilaporkan bridge
-/// JS "bottomBar" di WebView.swift (v1.1.30, dinamis v1.1.31).
+/// JS "bottomBar" di WebView.swift (v1.1.30, dinamis v1.1.31,
+/// selector persis + desain web v1.1.32).
 ///
 /// Navbar bawah webapp diganti navbar native ini: kapsul melayang
 /// membulat meniru cara Shisen iOS pengguna
@@ -64,24 +65,32 @@ struct NativeBottomBarView: View {
     let isDark: Bool
     var onTap: (NativeBottomBarItem) -> Void
 
-    /// Kapsul putih di mode terang seperti navbar web; mode gelap
-    /// navy #0F1D3A (navbar bawah halaman mobile webapp, v1.1.4).
+    /// Desain persis navbar web (mobile-app.css): kapsul putih
+    /// radius 30; mode gelap navy #0F1D3A.
     private var capsuleColor: Color {
         isDark
             ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255)
             : .white
     }
 
+    /// Teks/ikon nonaktif web: #5F6F85.
     private var inactiveColor: Color {
         isDark
             ? Color.white.opacity(0.65)
-            : Color(red: 100 / 255, green: 116 / 255, blue: 139 / 255)
+            : Color(red: 0x5F / 255, green: 0x6F / 255, blue: 0x85 / 255)
     }
 
-    /// Biru aktif yang sama dengan indikator menu bawah web
-    /// (v1.1.4, #2f7bff).
+    /// Teks/ikon aktif web: #1977F2, dengan pill biru muda
+    /// #E4EFFF di belakang ikon item aktif.
     private var activeColor: Color {
-        Color(red: 0x2F / 255, green: 0x7B / 255, blue: 0xFF / 255)
+        Color(red: 0x19 / 255, green: 0x77 / 255, blue: 0xF2 / 255)
+    }
+
+    private var activePillColor: Color {
+        isDark
+            ? Color(red: 0x19 / 255, green: 0x77 / 255,
+                    blue: 0xF2 / 255).opacity(0.28)
+            : Color(red: 0xE4 / 255, green: 0xEF / 255, blue: 0xFF / 255)
     }
 
     /// Ukuran ikon/label menyesuaikan jumlah menu dan label
@@ -125,13 +134,13 @@ struct NativeBottomBarView: View {
         }
         .frame(height: 62)
         .background(
-            Capsule(style: .continuous)
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .fill(capsuleColor)
                 .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.14),
                         radius: 16, x: 0, y: 6)
         )
         .overlay(
-            Capsule(style: .continuous)
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .stroke(isDark ? Color.white.opacity(0.10)
                                : Color.black.opacity(0.06),
                         lineWidth: 0.5)
@@ -157,6 +166,11 @@ struct NativeBottomBarView: View {
                     .font(.system(size: iconSize,
                                   weight: item.active ? .semibold
                                                       : .regular))
+                    .frame(width: 44, height: 28)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(item.active ? activePillColor
+                                              : Color.clear))
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
                             Text(item.badge)
