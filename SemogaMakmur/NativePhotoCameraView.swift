@@ -9,9 +9,11 @@ import CoreMedia
 /// (kunjungan, bukti dropship, dan sejenisnya — bukan scanner; lihat
 /// bridge kamera di WebView.swift). Hasil jepretan dikirim balik ke
 /// webapp sebagai data URL JPEG lewat callback; foto TIDAK disimpan
-/// ke galeri. Kualitas penuh sensor (dibatasi sisi terpanjang
-/// 1920 px supaya data URL dan unggahan webapp tetap wajar, hasil
-/// tetap jernih), orientasi dibenarkan sebelum dikirim.
+/// ke galeri. Resolusi tangkapan penuh diserahkan apa adanya
+/// (v1.1.70: tanpa diperkecil/di-encode ulang di native, supaya
+/// canvas watermark webapp 1440x2560 men-downscale dari sumber
+/// besar dan hasil akhir jernih sekelas PWA), orientasi
+/// dibenarkan sebelum dikirim.
 final class NativePhotoCameraViewController: UIViewController,
                                              AVCapturePhotoCaptureDelegate {
 
@@ -712,11 +714,20 @@ final class NativePhotoCameraViewController: UIViewController,
                 flash.removeFromSuperview()
             }
         }
-        // Tunggu fokus+eksposur selesai menyesuaikan sebelum
-        // jepret (maks 0,8 detik): jepret saat AF masih berburu
-        // sesudah ganti zoom/lensa = hasil buram. Ramp zoom yang
-        // masih jalan diselesaikan seketika ke targetnya.
+        // Fokus continuous yang sudah menetap adalah yang
+        // dijepret, sama seperti PWA (getUserMedia continuous,
+        // shutter menangkap frame yang sudah fokus). Mengganti
+        // mode ke one-shot .autoFocus/.autoExpose tepat saat
+        // shutter (v1.1.68) justru memicu AF berburu ulang, dan
+        // isAdjustingFocus bisa masih false sesaat sebelum
+        // perburuan mulai sehingga penantian lolos dan jepret
+        // terjadi di tengah hunt = buram. Jadi mode TIDAK
+        // diganti di sini; yang ditunggu hanya penyesuaian yang
+        // memang sedang berjalan (sesudah ganti zoom/lensa atau
+        // ketuk fokus), dengan jeda minimum sesudah ramp zoom
+        // diselesaikan supaya AF sempat mulai lalu menetap.
         if let device = captureDevice {
+            var rampFinished = false
             do {
                 try device.lockForConfiguration()
                 if let target = zoomTargetFactor {
@@ -725,19 +736,18 @@ final class NativePhotoCameraViewController: UIViewController,
                         device.minAvailableVideoZoomFactor,
                         min(target, device.maxAvailableVideoZoomFactor))
                     zoomTargetFactor = nil
-                }
-                if device.isFocusModeSupported(.autoFocus) {
-                    device.focusMode = .autoFocus
-                }
-                if device.isExposureModeSupported(.autoExpose) {
-                    device.exposureMode = .autoExpose
+                    rampFinished = true
                 }
                 device.unlockForConfiguration()
             } catch { }
-            let deadline = Date().addingTimeInterval(0.8)
+            let started = Date()
+            let minWait: TimeInterval = rampFinished ? 0.25 : 0
+            let deadline = started.addingTimeInterval(1.2)
             func waitSettled() {
-                if (device.isAdjustingFocus || device.isAdjustingExposure),
-                   Date() < deadline, !self.finished {
+                let adjusting = device.isAdjustingFocus ||
+                    device.isAdjustingExposure
+                if !self.finished, Date() < deadline,
+                   adjusting || Date().timeIntervalSince(started) < minWait {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                         waitSettled()
                     }
@@ -755,6 +765,12 @@ final class NativePhotoCameraViewController: UIViewController,
         guard !finished else { return }
         let settings = AVCapturePhotoSettings()
         settings.photoQualityPrioritization = .quality
+        // Stabilisasi gambar diam: jepret malam/dalam ruangan
+        // dengan prioritas kualitas memakai exposure lebih
+        // panjang, guncangan tangan kecil jadi blur menyeluruh.
+        if photoOutput.isStillImageStabilizationSupported {
+            settings.isAutoStillImageStabilizationEnabled = true
+        }
         // Flash hanya bila mode yang diminta benar-benar didukung
         // perangkat aktif; mode tak didukung melempar exception.
         let desiredFlash: AVCaptureDevice.FlashMode = torchOn ? .on : .auto
@@ -821,11 +837,23 @@ final class NativePhotoCameraViewController: UIViewController,
         }
     }
 
-    /// Proses foto tanpa mendekode resolusi sensor utuh: thumbnail
-    /// ImageIO (orientasi dibenarkan transform) maks 2560 px untuk
-    /// data URL yang diserahkan ke webapp (JPEG 0,92, sejernih PWA;
-    /// sebelumnya) dan maks 1080 px untuk preview native supaya
-    /// memori aman. Kegagalan apa pun = nil, bukan crash.
+    /// Serahkan tangkapan AVCapturePhotoOutput pada resolusi
+    /// penuhnya ke webapp (v1.1.70). Rantai lama yang membuat
+    /// hasil buram dibanding PWA: tangkapan 4032 px diperkecil
+    /// thumbnail ImageIO ke 2560 px (filter thumbnail lunak),
+    /// di-encode ulang JPEG 0,92, lalu canvas watermark webapp
+    /// (1440x2560, crop tengah 9:16) mengambil potongan pas
+    /// 1440 px lebar 1:1 dan encode lagi 0,9 — tiga kali
+    /// kehilangan tanpa supersampling. Sekarang sumber yang
+    /// diserahkan 3024x4032 utuh, canvas men-downscale
+    /// potongan 2268 px ke 1440 px dengan smoothing high,
+    /// hasil akhir jernih. Bila JPEG tangkapan sudah tegak
+    /// (orientasi EXIF 1), data aslinya diserahkan tanpa
+    /// encode ulang sama sekali; bila miring, didekode penuh
+    /// dan dirender tegak pada ukuran piksel aslinya (maks
+    /// sisi 4032) lalu JPEG 0,95 sekali. Preview native tetap
+    /// thumbnail 1080 px supaya memori aman. Kegagalan apa
+    /// pun = nil, bukan crash.
     private static func processPhoto(data: Data)
         -> (dataURL: String, previewImage: UIImage)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
@@ -844,12 +872,54 @@ final class NativePhotoCameraViewController: UIViewController,
             }
             return UIImage(cgImage: cgImage)
         }
-        guard let fullImage = thumbnail(maxPixel: 2560),
-              fullImage.size.width > 0, fullImage.size.height > 0,
-              let jpeg = fullImage.jpegData(compressionQuality: 0.92) else {
+        guard let previewImage = thumbnail(maxPixel: 1080) else {
             return nil
         }
-        let previewImage = thumbnail(maxPixel: 1080) ?? fullImage
+        // Orientasi + dimensi piksel asli dari properti ImageIO.
+        var orientation = 1
+        var pixelWidth = 0
+        var pixelHeight = 0
+        if let properties = CGImageSourceCopyPropertiesAtIndex(
+            source, 0, nil) as? [CFString: Any] {
+            orientation = (properties[kCGImagePropertyOrientation]
+                as? NSNumber)?.intValue ?? 1
+            pixelWidth = (properties[kCGImagePropertyPixelWidth]
+                as? NSNumber)?.intValue ?? 0
+            pixelHeight = (properties[kCGImagePropertyPixelHeight]
+                as? NSNumber)?.intValue ?? 0
+        }
+        let longest = max(pixelWidth, pixelHeight)
+        if orientation == 1, longest > 0, longest <= 4032 {
+            // Sudah tegak dan dalam batas tangkapan: serahkan
+            // JPEG asli AVCapturePhotoOutput apa adanya.
+            return ("data:image/jpeg;base64," + data.base64EncodedString(),
+                    previewImage)
+        }
+        // Miring/terbalik: render tegak resolusi penuh.
+        // UIImage(data:) membawa orientasi EXIF di .size/.imageOrientation;
+        // renderer skala 1 menggambar piksel sebenarnya.
+        guard let image = UIImage(data: data),
+              image.size.width > 0, image.size.height > 0 else {
+            return nil
+        }
+        var targetSize = image.size
+        let imageLongest = max(targetSize.width, targetSize.height)
+        if imageLongest > 4032 {
+            let scale = 4032 / imageLongest
+            targetSize = CGSize(width: (targetSize.width * scale).rounded(),
+                                height: (targetSize.height * scale).rounded())
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize,
+                                               format: format)
+        let upright = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let jpeg = upright.jpegData(compressionQuality: 0.95) else {
+            return nil
+        }
         return ("data:image/jpeg;base64," + jpeg.base64EncodedString(),
                 previewImage)
     }
