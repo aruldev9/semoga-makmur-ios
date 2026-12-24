@@ -109,11 +109,11 @@ struct NativeHeaderView: View {
                 .fill(isDarkBackground ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
                 .frame(height: 0.5)
         }
-        // Transisi antar halaman mulus (v1.1.50): judul/aksi
-        // berganti dengan fade singkat, warna latar mengikuti
-        // animasi strip di ContentView, tidak kedip/patah.
-        .animation(.easeInOut(duration: 0.25), value: state)
-        .animation(.easeInOut(duration: 0.28), value: backgroundColor)
+        // TANPA animasi (v1.1.58): fade judul/aksi/warna tiap
+        // ganti state (v1.1.50) justru terbaca sebagai header
+        // berkedip tiap pindah menu — state header memang
+        // berganti di setiap halaman. Header native harus diam
+        // stabil; isinya berganti seketika tanpa fade.
     }
 
     /// Header mobile native: kembali/menu kiri, judul +
@@ -151,8 +151,6 @@ struct NativeHeaderView: View {
                         .minimumScaleFactor(0.8)
                 }
             }
-            .id(state.pageTitle + "|" + state.pageSubtitle)
-            .transition(.opacity)
             Spacer(minLength: 8)
             ForEach(state.trailingActions) { action in
                 Button {

@@ -160,10 +160,18 @@ struct WebView: UIViewRepresentable {
             source: Self.quietAudioBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Bridge scanner native: getUserMedia video dialihkan ke scanner
-        // AVFoundation native (lihat scannerBridgeScript).
+        // Bridge scanner native dimuat malas (v1.1.58): skrip
+        // penuhnya ±108 KB, terbesar dari semua bridge, dulu
+        // di-parse di SETIAP halaman pada documentStart dan
+        // membebani first paint pindah menu. Stub kecil di
+        // bawah menjaga getUserMedia: panggilan video pertama
+        // (scanner/foto/CCTV) memuat skrip penuh lalu
+        // meneruskan panggilan ke sana; ketukan tombol
+        // scan/kamera dan halaman yang memang punya tombol
+        // scan memuatnya lebih awal saat idle, jadi ketukan
+        // scan sungguhan tidak menunggu parse.
         userContentController.addUserScript(WKUserScript(
-            source: Self.scannerBridgeScript,
+            source: Self.scannerStubScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge kamera dropship native: kontrak resmi webapp
@@ -1796,6 +1804,85 @@ struct WebView: UIViewRepresentable {
         });
       } catch (e) {
         try { navigator.bluetooth = bluetooth; } catch (e2) {}
+      }
+    })();
+    """
+
+    /// Stub scanner (v1.1.58): lihat komentar pemuatan malas
+    /// di makeUIView. Urutan penting: stub dipasang SESUDAH
+    /// quietAudioBridgeScript (pembungkus mikrofon CCTV) dan
+    /// skrip penuh scanner menangkap stub ini sebagai
+    /// "original"-nya; jalur passthrough skrip penuh
+    /// (CCTV/foto web) memanggil stub, yang sesudah skrip
+    /// penuh terpasang meneruskan langsung ke getUserMedia
+    /// asli (pembungkus quiet audio), tanpa putaran.
+    private static let scannerStubScript = """
+    (function () {
+      if (window.__semogaScannerInstalled ||
+          window.__semogaScannerStub) { return; }
+      window.__semogaScannerStub = true;
+      if (!navigator.mediaDevices) {
+        try { navigator.mediaDevices = {}; } catch (e) { return; }
+      }
+      var real = navigator.mediaDevices.getUserMedia
+        ? navigator.mediaDevices.getUserMedia
+            .bind(navigator.mediaDevices)
+        : null;
+      function load() {
+        return window.__semogaLazyLoad('scanner');
+      }
+      navigator.mediaDevices.getUserMedia = function (constraints) {
+        var wantsVideo = !!(constraints && constraints.video);
+        if (!wantsVideo || window.__semogaScannerInstalled) {
+          if (real) { return real(constraints); }
+          return Promise.reject(new Error(
+            'getUserMedia tidak tersedia.'));
+        }
+        return load().then(function () {
+          return navigator.mediaDevices.getUserMedia(constraints);
+        });
+      };
+      // Muat lebih awal begitu jari menyentuh tombol yang
+      // mungkin membuka scanner/kamera, supaya parse skrip
+      // penuh berjalan selama modal web dibuka, bukan
+      // sesudah getUserMedia dipanggil.
+      document.addEventListener('pointerdown', function (e) {
+        if (window.__semogaScannerInstalled) { return; }
+        var t = e && e.target;
+        var btn = t && t.closest ? t.closest('button, a') : null;
+        if (!btn) { return; }
+        var label = ((btn.textContent || '') + ' ' +
+          (btn.getAttribute('aria-label') || '') + ' ' +
+          (btn.className && btn.className.toString() || ''));
+        if (/scan|barcode|kamera|camera|selfie|cctv/i.test(label)) {
+          load();
+        }
+      }, true);
+      // Halaman yang memang punya tombol scan/kamera: muat
+      // saat idle sesudah DOM siap, di luar jalur first
+      // paint pindah menu. Halaman tanpa tombol itu tidak
+      // pernah membayar parse-nya.
+      function idleLoadIfNeeded() {
+        if (window.__semogaScannerInstalled) { return; }
+        var buttons = document.querySelectorAll('button, a');
+        for (var i = 0; i < buttons.length; i++) {
+          var label = (buttons[i].textContent || '') + ' ' +
+            (buttons[i].getAttribute('aria-label') || '');
+          if (/scan|barcode/i.test(label)) { load(); return; }
+        }
+      }
+      function scheduleIdle() {
+        if (window.requestIdleCallback) {
+          window.requestIdleCallback(idleLoadIfNeeded,
+            { timeout: 2000 });
+        } else {
+          setTimeout(idleLoadIfNeeded, 800);
+        }
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', scheduleIdle);
+      } else {
+        scheduleIdle();
       }
     })();
     """
@@ -5057,7 +5144,7 @@ struct WebView: UIViewRepresentable {
       // dedupe membuat laporan yang sama tidak terkirim.
       setInterval(function () {
         if (!document.hidden) { send(); }
-      }, 2000);
+      }, 5000);
     })();
     """
 
@@ -5074,6 +5161,8 @@ struct WebView: UIViewRepresentable {
       window.__semogaHeaderInstalled = true;
       var lastSent = '';
       var decided = false;
+      var decidedLayout = null;
+      var brandCheckedFinal = false;
       var cachedHeader = null;
       var cachedBrand = null;
       var cachedMobileHeader = null;
@@ -5147,6 +5236,11 @@ struct WebView: UIViewRepresentable {
       }
       function findBrandLink() {
         if (cachedBrand && cachedBrand.isConnected) { return cachedBrand; }
+        // Hasil negatif sesudah DOM lengkap di-cache (v1.1.58):
+        // halaman mobile tanpa brand dulu memindai SEMUA tautan
+        // + textContent-nya di setiap detect() (DOMContentLoaded,
+        // load, mutasi tema) — beban parse yang tidak perlu.
+        if (brandCheckedFinal) { return null; }
         var el = document.querySelector('a.brand-link, .brand-link');
         if (el) { cachedBrand = el; return el; }
         var links = document.querySelectorAll('a');
@@ -5399,6 +5493,16 @@ struct WebView: UIViewRepresentable {
 
       function detect(final) {
         installStyle();
+        // Layout mobile/login yang sudah diputuskan tidak
+        // berubah tanpa navigasi (v1.1.58): detect ulang dari
+        // load/mutasi tema tidak perlu memindai header/brand/
+        // semua tautan lagi. Layout main/mobileNative tetap
+        // dideteksi ulang untuk bell/avatar/judul terbaru.
+        if (final && decided &&
+            (decidedLayout === 'mobile' ||
+             decidedLayout === 'login')) {
+          return decidedLayout;
+        }
         var header = findMainHeader();
         var bell = header ? findBell(header) : null;
         var avatarImg = header ? findAvatarImg(header) : null;
@@ -5431,6 +5535,8 @@ struct WebView: UIViewRepresentable {
         }
 
         decided = true;
+        decidedLayout = layout;
+        if (final && !brand) { brandCheckedFinal = true; }
         applyLayout(layout, header);
 
         var title = 'SEMOGA MAKMUR PART';
@@ -5505,7 +5611,15 @@ struct WebView: UIViewRepresentable {
             function (cb) { setTimeout(cb, 16); };
           raf(function () {
             earlyQueued = false;
-            if (!decided) { detect(false); }
+            // Hanya deteksi dini bila header utama benar-benar
+            // sudah ter-parse (v1.1.58): detect(false) penuh
+            // tiap frame selama parse (pindai header/brand/
+            // semua tautan) membebani first paint halaman
+            // mobile yang tidak punya .main-header sama sekali.
+            if (!decided &&
+                document.querySelector('.main-header')) {
+              detect(false);
+            }
             if (decided && earlyObserver) {
               earlyObserver.disconnect();
             }
@@ -6658,7 +6772,7 @@ struct WebView: UIViewRepresentable {
       // sendiri paling lambat 1 detik.
       setInterval(function () {
         if (!document.hidden) { detect(); }
-      }, 1000);
+      }, 2500);
       window.addEventListener('pageshow', function () {
         lastSent = '';
         scheduleDetect(0);
@@ -8610,11 +8724,16 @@ struct WebView: UIViewRepresentable {
             // laporan pengguna. Snapshot reload ditahan sampai
             // didFinish + pemeriksaan kesiapan konten.
             if snapshotOverlay != nil, !snapshotIsReload {
-                // Fade dimulai SEGERA saat commit (v1.1.57;
-                // dulu ditunda 0,08 detik): halaman baru mulai
-                // terlukis di commit, menahan snapshot sesudah
-                // itu hanya membuat pindah menu terasa lambat.
-                fadeOutSnapshotOverlay()
+                // Snapshot ditahan sampai halaman baru siap
+                // terlukis (v1.1.58): fade tepat di commit
+                // (v1.1.57) membuka halaman yang belum ter-render
+                // — header web sempat terlihat lalu diganti
+                // header native, terbaca sebagai kedip tiap
+                // pindah menu. Poll ringan readyState (50ms,
+                // maks ~0,9 detik sejalan pengaman snapshot)
+                // lalu fade cepat; didFinish tetap mem-fade
+                // bila datang lebih dulu.
+                pollMenuSnapshotReady(attempt: 0)
             }
         }
 
@@ -8644,6 +8763,39 @@ struct WebView: UIViewRepresentable {
                 fadeOutSnapshotOverlay()
             }
             onLoadSuccess()
+        }
+
+        /// Kesiapan halaman tujuan pindah menu (v1.1.58):
+        /// snapshot halaman lama baru memudar bila dokumen
+        /// sudah interactive/complete (header bridge sudah
+        /// memutuskan layout di DOMContentLoaded, jadi header
+        /// web tidak sempat berkedip di bawah header native).
+        private func pollMenuSnapshotReady(attempt: Int) {
+            guard snapshotOverlay != nil, !snapshotIsReload else {
+                return
+            }
+            guard let webView = webView else {
+                fadeOutSnapshotOverlay()
+                return
+            }
+            webView.evaluateJavaScript(
+                "document.readyState") { [weak self] result, _ in
+                guard let self = self,
+                      self.snapshotOverlay != nil,
+                      !self.snapshotIsReload else { return }
+                let ready = (result as? String) != "loading"
+                if ready || attempt >= 18 {
+                    self.fadeOutSnapshotOverlay()
+                    return
+                }
+                let poll = DispatchWorkItem { [weak self] in
+                    self?.pollMenuSnapshotReady(
+                        attempt: attempt + 1)
+                }
+                self.snapshotReadyPoll = poll
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.05, execute: poll)
+            }
         }
 
         /// Pemeriksaan kesiapan halaman sesudah reload (v1.1.49):
@@ -9431,18 +9583,12 @@ struct WebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
-            if message.name == "scanner" {
-                let action = (message.body as? [String: Any])?["action"] as? String
-                if action == "haptic" {
-                    playScanTapHaptic()
-                } else {
-                    handleScannerMessage()
-                }
-                return
-            }
-            // Pemuatan malas bridge berat (v1.1.57): stub
-            // meminta skrip penuhnya disuntik sekali, lalu
-            // panggilan aslinya diteruskan stub ke sana.
+            // Pemuatan malas bridge berat (v1.1.57, scanner
+            // v1.1.58): stub meminta skrip penuhnya disuntik
+            // sekali, lalu panggilan aslinya diteruskan stub
+            // ke sana. Harus diperiksa SEBELUM handler scanner
+            // di bawah, kalau tidak permintaan muat scanner
+            // terbaca sebagai perintah membuka scanner.
             if (message.body as? [String: Any])?["action"]
                 as? String == "__load" {
                 let script: String?
@@ -9450,6 +9596,7 @@ struct WebView: UIViewRepresentable {
                 case "bluetooth": script = WebView.bluetoothBridgeScript
                 case "passkey": script = WebView.passkeyBridgeScript
                 case "nativeMap": script = WebView.nativeMapBridgeScript
+                case "scanner": script = WebView.scannerBridgeScript
                 default: script = nil
                 }
                 if let script = script {
@@ -9460,6 +9607,15 @@ struct WebView: UIViewRepresentable {
                             "window.__semogaLazyReady_\(message.name)();",
                             completionHandler: nil)
                     }
+                }
+                return
+            }
+            if message.name == "scanner" {
+                let action = (message.body as? [String: Any])?["action"] as? String
+                if action == "haptic" {
+                    playScanTapHaptic()
+                } else {
+                    handleScannerMessage()
                 }
                 return
             }

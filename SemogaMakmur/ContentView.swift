@@ -119,6 +119,26 @@ struct ContentView: View {
                 ? UIColor(red: 0x1E / 255, green: 0x29 / 255, blue: 0x3B / 255, alpha: 1)
                 : UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
         }
+        // Snap warna terukur ke palette (v1.1.58): putih
+        // nyaris-putih antar halaman (mis. #F8FAFC vs #FFFFFF)
+        // dan navy nyaris-sama membuat strip/header terlihat
+        // berubah warna tiap pindah menu. Warna dekat palette
+        // dipatok persis palette; hanya warna tengah yang
+        // benar-benar beda yang dipakai apa adanya.
+        var sr: CGFloat = 0, sg: CGFloat = 0
+        var sb: CGFloat = 0, sa: CGFloat = 0
+        base.getRed(&sr, green: &sg, blue: &sb, alpha: &sa)
+        let snappedLuminance = 0.299 * sr + 0.587 * sg + 0.114 * sb
+        if !isDark && snappedLuminance > 0.92 {
+            return .white
+        }
+        if isDark && snappedLuminance < 0.16 {
+            return headerState.showsNativeHeader
+                ? UIColor(red: 0x1E / 255, green: 0x29 / 255,
+                          blue: 0x3B / 255, alpha: 1)
+                : UIColor(red: 0x0F / 255, green: 0x1D / 255,
+                          blue: 0x3A / 255, alpha: 1)
+        }
         // Popup terbuka tidak lagi mengubah warna strip ini:
         // pudarnya digambar lapisan overlay native di atas
         // strip+header (v1.1.55), dianimasikan SwiftUI.
@@ -169,9 +189,6 @@ struct ContentView: View {
                             onTapAction: { id in
                                 webController.headerTap("action:" + id)
                             })
-                        .transition(.opacity)
-                        .animation(.easeInOut(duration: 0.25),
-                                   value: headerState.showsNativeHeader)
                     }
 
                     WebView(url: url,
@@ -231,10 +248,17 @@ struct ContentView: View {
                                 modalIsOpen = open
                             },
                             onHeaderState: { state in
-                                headerState = state
+                                // Dedupe (v1.1.58): state sama
+                                // tidak boleh memicu render ulang
+                                // header/webview tiap laporan.
+                                if headerState != state {
+                                    headerState = state
+                                }
                             },
                             onBottomBarState: { state in
-                                bottomBarState = state
+                                if bottomBarState != state {
+                                    bottomBarState = state
+                                }
                             },
                             controller: webController)
                         .id(reloadToken)
