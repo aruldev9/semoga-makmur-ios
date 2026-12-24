@@ -1317,3 +1317,22 @@ SemogaMakmur/
   backdrop seketika tanpa animasi 0,28 detik yang membuat
   strip selalu tertinggal. Transisi putih ke pudar tidak
   lagi terlihat terpisah dari backdrop popup.
+
+## Perbaikan v1.1.52
+
+- **Daftar Ganti Printer hanya menampilkan printer**: dulu semua
+  perangkat Bluetooth LE di sekitar ikut tampil (MacBook,
+  gimbal, perangkat tanpa nama, dan lain-lain) karena webapp
+  meminta `acceptAllDevices`. Sekarang pemilih hanya
+  menampilkan perangkat yang mengiklankan service printer
+  thermal BLE yang dikenal (18F0, FF00, FFE0, FFF0, AE30,
+  ISSC `49535343…`, Nordic UART `6E400001…`) atau service
+  non-generik dari filter webapp, yang namanya dikenal sebagai
+  printer (mis. RPP02N, POS-58, XP-…, MTP-…), yang cocok
+  dengan filter nama eksplisit webapp, dan printer tersimpan.
+  Service standar generik (rentang 18xx seperti baterai 180F)
+  tidak dihitung sebagai bukti printer. Pemindaian tetap tanpa
+  filter service CoreBluetooth supaya printer yang tidak
+  mengiklankan UUID service-nya (termasuk RPP02N) tetap
+  ketemu dari namanya. Printer tersimpan tidak berubah:
+  tombol Sambungkan tetap menyambung ulang seperti sebelumnya.
