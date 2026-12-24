@@ -5328,10 +5328,10 @@ struct WebView: UIViewRepresentable {
       // spesifik dulu. Tidak dikenal: ikon generik, menu tetap tampil.
       var ICON_RULES = [
         [['qr_code_scanner', 'scan-barcode', 'barcode', 'qrcode',
-          'qr-code', 'scan', 'pindai'], 'barcode.viewfinder',
-          'barcode.viewfinder'],
+          'qr-code', 'scan', 'pindai'], 'qrcode.viewfinder',
+          'qrcode.viewfinder'],
         [['cari-barang', 'cari barang', 'customer_item_check'],
-          'magnifyingglass.circle', 'magnifyingglass.circle.fill'],
+          'magnifyingglass', 'magnifyingglass'],
         [['photo_camera', 'camera', 'kamera', 'dropship'], 'camera',
           'camera.fill'],
         [['receipt_long', 'printer', 'print', 'cetak', 'resi'],
@@ -5339,7 +5339,7 @@ struct WebView: UIViewRepresentable {
         [['fa-house', 'bi-house', 'lucide-house', 'home', 'beranda',
           'dashboard'], 'house', 'house.fill'],
         [['schedule', 'clock', 'absen', 'presensi', 'kehadiran'],
-          'clock.badge.checkmark', 'clock.badge.checkmark.fill'],
+          'clock', 'clock.fill'],
         [['calendar', 'jadwal', 'tanggal'], 'calendar', 'calendar'],
         [['shopping_cart', 'cart-shopping', 'cart', 'keranjang',
           'kasir', 'pos'], 'cart', 'cart.fill'],

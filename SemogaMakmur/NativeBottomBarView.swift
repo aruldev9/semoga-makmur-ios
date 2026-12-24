@@ -241,11 +241,10 @@ struct NativeBottomBarView: View {
                       ? (item.activeIcon.isEmpty ? item.icon
                                                  : item.activeIcon)
                       : item.icon)
-                    .symbolRenderingMode(.hierarchical)
+                    .symbolRenderingMode(.monochrome)
                     .font(.system(size: iconSize,
                                   weight: isActive(item) ? .semibold
                                                       : .medium))
-                    .scaleEffect(isActive(item) ? 1.06 : 1.0)
                     .frame(height: 24)
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
