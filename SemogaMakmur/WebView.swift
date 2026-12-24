@@ -59,17 +59,17 @@ struct WebView: UIViewRepresentable {
     /// dengan strip status bar/header native supaya tidak ada kedip
     /// warna lain saat pindah halaman.
     var themeColor: UIColor
-    /// Skema sistem iPhone (v1.1.41): webview dipatok ke skema
-    /// ini, BUKAN skema hasil deteksi halaman. Environment
-    /// colorScheme root dipakai native untuk ikon status bar;
-    /// bila webview ikut mewarisinya, prefers-color-scheme di
-    /// webapp berubah mengikuti deteksi native dan mode
-    /// otomatis webapp bisa berbalik gelap sendiri (halaman
-    /// Detail Penjualan jadi dark padahal tema terang).
-    var systemIsDark: Bool = false
-    /// Dipanggil saat mode terang/gelap halaman berubah.
-    /// (mode gelap, warna backdrop modal terbuka atau nil).
-    var onThemeColor: (Bool, UIColor?, UIColor?) -> Void
+    /// Skema antarmuka yang harus dilihat webview (v1.1.43):
+    /// pilihan manual webapp (light/dark) selalu menang, mode
+    /// auto mengikuti sistem iPhone. Native hanya MENGIKUTI
+    /// pilihan itu; deteksi halaman/strip tidak pernah
+    /// menggerakkan prefers-color-scheme webapp. Environment
+    /// colorScheme root hanya untuk ikon status bar native.
+    var interfaceIsDark: Bool = false
+    /// Dipanggil saat tema halaman berubah: mode gelap efektif,
+    /// backdrop modal, warna header, dan preferensi webapp
+    /// ("light" / "dark" / "auto" / nil bila tidak diketahui).
+    var onThemeColor: (Bool, UIColor?, UIColor?, String?) -> Void
     /// Dipanggil saat keadaan header halaman terdeteksi/berubah
     /// (layout utama vs mobile khusus vs login, avatar, titik lonceng).
     var onHeaderState: (NativeHeaderState) -> Void
@@ -197,9 +197,11 @@ struct WebView: UIViewRepresentable {
         config.userContentController = userContentController
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        // prefers-color-scheme webapp = skema sistem iPhone saja
-        // (v1.1.41), tidak digerakkan deteksi tema halaman.
-        webView.overrideUserInterfaceStyle = systemIsDark ? .dark : .light
+        // prefers-color-scheme webapp mengikuti pilihan manual
+        // webapp, atau sistem pada mode auto (v1.1.43). Override
+        // eksplisit ini mengisolasi webview dari colorScheme root
+        // SwiftUI yang hanya mengatur ikon status bar native.
+        applyInterfaceStyle(to: webView)
         // Skala halaman persis 1 seperti PWA (v1.1.26), tidak ada
         // zoom bawaan yang membuat login/PIN terasa lebih luas.
         webView.pageZoom = 1.0
@@ -230,14 +232,21 @@ struct WebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
         applyThemeColor(themeColor, to: uiView)
-        let style: UIUserInterfaceStyle = systemIsDark ? .dark : .light
-        if uiView.overrideUserInterfaceStyle != style {
-            uiView.overrideUserInterfaceStyle = style
-        }
+        applyInterfaceStyle(to: uiView)
         // Muat ulang hanya bila alamat server berubah (dari layar pengaturan).
         if context.coordinator.loadedURL != url {
             context.coordinator.loadedURL = url
             uiView.load(URLRequest(url: url))
+        }
+    }
+
+    private func applyInterfaceStyle(to webView: WKWebView) {
+        let style: UIUserInterfaceStyle = interfaceIsDark ? .dark : .light
+        if webView.overrideUserInterfaceStyle != style {
+            webView.overrideUserInterfaceStyle = style
+        }
+        if webView.scrollView.overrideUserInterfaceStyle != style {
+            webView.scrollView.overrideUserInterfaceStyle = style
         }
     }
 
@@ -3555,6 +3564,60 @@ struct WebView: UIViewRepresentable {
       function isDarkColor(c) {
         return !!c && (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) < 128;
       }
+      function normalizePreference(value) {
+        value = String(value || '').trim().toLowerCase();
+        if (value === 'light' || value === 'terang') { return 'light'; }
+        if (value === 'dark' || value === 'gelap') { return 'dark'; }
+        if (value === 'auto' || value === 'automatic' ||
+            value === 'otomatis' || value === 'system' ||
+            value === 'sistem') { return 'auto'; }
+        return null;
+      }
+      // Preferensi tema PILIHAN PENGGUNA di webapp (v1.1.43).
+      // Webapp menyimpan themeMode/theme (dan sebagian halaman
+      // lama membaca theme_mode): light/dark adalah pilihan
+      // manual, auto mengikuti sistem. Class dark-mode/
+      // light-mode adalah HASIL penerapan tema, bukan pilihan,
+      // jadi tidak dipakai di sini — hasil auto yang gelap
+      // tidak boleh mengunci native ke gelap, dan sebaliknya.
+      function themePreference() {
+        try {
+          var stored = normalizePreference(
+            window.localStorage.getItem('themeMode') ||
+            window.localStorage.getItem('theme') ||
+            window.localStorage.getItem('theme_mode'));
+          if (stored) { return stored; }
+        } catch (e) {}
+        var els = [document.documentElement, document.body];
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          if (!el || !el.getAttribute) { continue; }
+          var attr = normalizePreference(
+            el.getAttribute('data-theme-mode') ||
+            el.getAttribute('data-color-mode') ||
+            el.getAttribute('data-theme') ||
+            el.getAttribute('data-bs-theme'));
+          if (attr) { return attr; }
+        }
+        // Deklarasi color-scheme tunggal adalah pilihan manual;
+        // "light dark" berarti otomatis mengikuti sistem.
+        var declared = '';
+        var meta = document.querySelector(
+          'meta[name="color-scheme"]');
+        if (meta) { declared = meta.getAttribute('content') || ''; }
+        if (!declared && window.getComputedStyle &&
+            document.documentElement) {
+          declared = getComputedStyle(document.documentElement)
+            .colorScheme || '';
+        }
+        declared = String(declared).toLowerCase();
+        var hasLight = /(^|\\s)light(\\s|$)/.test(declared);
+        var hasDark = /(^|\\s)dark(\\s|$)/.test(declared);
+        if (hasLight && hasDark) { return 'auto'; }
+        if (hasLight) { return 'light'; }
+        if (hasDark) { return 'dark'; }
+        return null;
+      }
       function explicitMode() {
         var els = [document.documentElement, document.body];
         for (var i = 0; i < els.length; i++) {
@@ -3591,6 +3654,14 @@ struct WebView: UIViewRepresentable {
         return null;
       }
       function detectDark() {
+        // v1.1.43: pilihan manual webapp menang mutlak. Mode
+        // light tidak pernah dilaporkan gelap hanya karena
+        // class/latar halaman sempat gelap, dan native mematok
+        // prefers-color-scheme ke light sehingga skrip webapp
+        // yang membaca media query tidak membalik halaman.
+        var preference = themePreference();
+        if (preference === 'light') { return false; }
+        if (preference === 'dark') { return true; }
         // v1.1.41: latar halaman TERUKUR didahulukan. Class
         // dark/auto-dark bisa tertinggal dari halaman/modal
         // sebelumnya (PJAX) dan membuat halaman terang
@@ -3757,10 +3828,11 @@ struct WebView: UIViewRepresentable {
         if (sendTimer) { return; }
         sendTimer = setTimeout(function () {
           sendTimer = null;
+          var preference = themePreference();
           var dark = detectDark();
           var backdrop = modalBackdrop();
           var header = headerColor();
-          var key = dark + '|' + (backdrop
+          var key = (preference || 'unknown') + '|' + dark + '|' + (backdrop
             ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
               backdrop.a.toFixed(3)
             : 'none') + '|' + (header
@@ -3769,6 +3841,7 @@ struct WebView: UIViewRepresentable {
           lastSent = key;
           try {
             window.webkit.messageHandlers.theme.postMessage({
+              preference: preference,
               dark: dark,
               modalOpen: !!backdrop,
               backdrop: backdrop,
@@ -3831,6 +3904,13 @@ struct WebView: UIViewRepresentable {
           var mq = window.matchMedia('(prefers-color-scheme: dark)');
           if (mq.addEventListener) { mq.addEventListener('change', send); }
         } catch (e) {}
+        // Pilihan tema diganti di webapp (toggle Profil) atau tab
+        // lain: laporkan segera supaya patokan native mengikuti.
+        window.addEventListener('storage', function (e) {
+          if (!e || e.key === 'themeMode' || e.key === 'theme' ||
+              e.key === 'theme_mode') { send(); }
+        });
+        window.addEventListener('themeChanged', send);
       }
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', start);
@@ -6237,6 +6317,21 @@ struct WebView: UIViewRepresentable {
       }
 
       function isDarkPage() {
+        // Pilihan manual webapp menang (v1.1.43): peta native
+        // tidak gelap saat pengguna memakai mode light.
+        try {
+          var stored = String(
+            window.localStorage.getItem('themeMode') ||
+            window.localStorage.getItem('theme') ||
+            window.localStorage.getItem('theme_mode') || '')
+            .toLowerCase();
+          if (stored === 'light' || stored === 'terang') {
+            return false;
+          }
+          if (stored === 'dark' || stored === 'gelap') {
+            return true;
+          }
+        } catch (e) {}
         var root = document.documentElement;
         var body = document.body;
         var marker = ((root && root.className) || '') + ' ' +
@@ -6765,13 +6860,14 @@ struct WebView: UIViewRepresentable {
         var loadedURL: URL?
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
-        private let onThemeColor: (Bool, UIColor?, UIColor?) -> Void
+        private let onThemeColor: (Bool, UIColor?, UIColor?, String?) -> Void
         private let onHeaderState: (NativeHeaderState) -> Void
         private let onBottomBarState: (NativeBottomBarState) -> Void
         /// Tema terakhir yang dilaporkan bridge (v1.1.41), untuk
         /// membersihkan backdrop modal halaman lama saat navigasi
         /// tanpa mengubah mode terang/gelap yang sedang tampil.
         private var lastThemeDark = false
+        private var lastThemePreference: String?
         private var lastHeaderColor: UIColor?
 
         // MARK: Transisi halaman (snapshot crossfade)
@@ -6852,7 +6948,7 @@ struct WebView: UIViewRepresentable {
 
         init(onLoadFailure: @escaping (Error) -> Void,
              onLoadSuccess: @escaping () -> Void,
-             onThemeColor: @escaping (Bool, UIColor?, UIColor?) -> Void,
+             onThemeColor: @escaping (Bool, UIColor?, UIColor?, String?) -> Void,
              onHeaderState: @escaping (NativeHeaderState) -> Void,
              onBottomBarState: @escaping (NativeBottomBarState) -> Void) {
             self.onLoadFailure = onLoadFailure
@@ -6960,7 +7056,8 @@ struct WebView: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.onThemeColor(self.lastThemeDark, nil,
-                                  self.lastHeaderColor)
+                                  self.lastHeaderColor,
+                                  self.lastThemePreference)
             }
             // Peta halaman lama tidak boleh tertinggal di halaman baru.
             nativeMapManager.clearAll()
@@ -7487,10 +7584,15 @@ struct WebView: UIViewRepresentable {
                     blue: CGFloat(min(max(b, 0), 255)) / 255,
                     alpha: 1)
             }
+            let preference = body["preference"] as? String
+            let validPreference = ["light", "dark", "auto"]
+                .contains(preference ?? "") ? preference : nil
             lastThemeDark = dark
+            lastThemePreference = validPreference
             if let header = header { lastHeaderColor = header }
             DispatchQueue.main.async { [weak self] in
-                self?.onThemeColor(dark, backdrop, header)
+                self?.onThemeColor(dark, backdrop, header,
+                                   validPreference)
             }
         }
 

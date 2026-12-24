@@ -13,6 +13,10 @@ struct ContentView: View {
     /// navigasi (v1.1.4). Nil sebelum halaman pertama terdeteksi:
     /// ikuti mode sistem.
     @State private var pageIsDark: Bool?
+    /// Preferensi tema pilihan pengguna di webapp (v1.1.43):
+    /// "light"/"dark" manual, "auto" mengikuti sistem, nil
+    /// belum diketahui. Native hanya mengikuti pilihan ini.
+    @State private var pageThemePreference: String?
     /// Warna backdrop modal/popup webapp yang sedang terbuka
     /// (v1.1.37), dilaporkan bridge tema. Strip status bar (dan
     /// header native) dicampur warna ini di atas palette halaman
@@ -45,7 +49,21 @@ struct ContentView: View {
     /// header/strip berubah-ubah dan terasa aneh. Warna hanya berganti
     /// saat mode terang/gelap atau jenis layout benar-benar berganti.
     private var isDark: Bool {
-        pageIsDark ?? (systemColorScheme == .dark)
+        if pageThemePreference == "light" { return false }
+        if pageThemePreference == "dark" { return true }
+        return pageIsDark ?? (systemColorScheme == .dark)
+    }
+
+    /// Skema yang dilihat webview: manual light/dark dari
+    /// webapp selalu menang atas sistem; auto/tidak diketahui
+    /// mengikuti sistem iPhone. Inilah satu-satunya jalur
+    /// native memengaruhi prefers-color-scheme, dan arahnya
+    /// mengikuti pilihan pengguna — mode light tidak bisa
+    /// berbalik gelap oleh deteksi strip/header native.
+    private var webInterfaceIsDark: Bool {
+        if pageThemePreference == "light" { return false }
+        if pageThemePreference == "dark" { return true }
+        return systemColorScheme == .dark
     }
 
     /// Warna strip status bar + header native + latar webview:
@@ -54,7 +72,20 @@ struct ContentView: View {
     /// #0F1D3A (header halaman mobile webapp).
     private var stripColor: UIColor {
         let base: UIColor
-        if let pageHeaderColor = pageHeaderColor {
+        if pageThemePreference == "light" {
+            // Mode light manual: strip tidak ikut gelap walau
+            // header terukur sempat gelap dari halaman lama.
+            if let pageHeaderColor = pageHeaderColor {
+                var r: CGFloat = 0, g: CGFloat = 0
+                var b: CGFloat = 0, a: CGFloat = 0
+                pageHeaderColor.getRed(&r, green: &g, blue: &b,
+                                       alpha: &a)
+                base = (0.299 * r + 0.587 * g + 0.114 * b) < 0.5
+                    ? .white : pageHeaderColor
+            } else {
+                base = .white
+            }
+        } else if let pageHeaderColor = pageHeaderColor {
             base = pageHeaderColor
         } else if !isDark {
             base = .white
@@ -121,8 +152,12 @@ struct ContentView: View {
                                 loadError = nil
                             },
                             themeColor: stripColor,
-                            systemIsDark: systemColorScheme == .dark,
-                            onThemeColor: { dark, backdrop, header in
+                            interfaceIsDark: webInterfaceIsDark,
+                            onThemeColor: { dark, backdrop, header,
+                                            preference in
+                                if pageThemePreference != preference {
+                                    pageThemePreference = preference
+                                }
                                 if pageIsDark != dark { pageIsDark = dark }
                                 if modalBackdrop != backdrop {
                                     modalBackdrop = backdrop
