@@ -1113,3 +1113,19 @@ SemogaMakmur/
   (backdrop sungguhan) tetap menggelapkan strip seperti
   v1.1.37. Scanner, kamera foto, printer Bluetooth, Face ID,
   peta, navbar, dan keyboard tidak diubah.
+
+## Perbaikan v1.1.42
+
+- **Rounded pill navbar dirapikan** (laporan pill aktif terlalu
+  bulat/lingkaran dan ujung kapsul terlalu membulat penuh):
+  kapsul navbar bawah native sekarang tinggi 64 radius 26 dan
+  pill aktif tinggi 50 radius 20 — keduanya di bawah setengah
+  tinggi, jadi pill aktif oval memanjang mengikuti lebar item,
+  bukan lingkaran, dan ujung kapsul membulat rapi tanpa jadi
+  setengah lingkaran. Inset pill dari tepi kapsul seragam 7pt
+  di semua sisi (selisih radius kapsul-pill 6, sudut pill
+  konsentris dengan sudut kapsul), jarak antar pill 6pt, dan
+  ikon+label tepat di tengah pill. Menu tetap dinamis per
+  role dan perpindahan pill tetap beranimasi mulus. Scanner,
+  kamera foto, printer Bluetooth, Face ID, peta, header,
+  keyboard, dan modal tidak diubah.
