@@ -3293,21 +3293,30 @@ struct WebView: UIViewRepresentable {
         }
         return '';
       }
-      function feedbackCandidates() {
+      var FEEDBACK_SPECIFIC_SELECTOR =
+        '#scannerFeedback, #statusToast, .toast, .alert, ' +
+        '[role="alert"], [role="status"], .swal2-popup, ' +
+        '.swal2-container, [class*="toast" i], [id*="toast" i], ' +
+        '[class*="snackbar" i], [class*="feedback" i], ' +
+        '[id*="feedback" i], [class*="iziToast" i], ' +
+        '[class*="notyf" i]';
+      function feedbackCandidates(specificOnly) {
         var list = [];
         function add(el) {
           if (el && list.indexOf(el) === -1) { list.push(el); }
         }
         try {
           var found = document.querySelectorAll(
-            '#scannerFeedback, #statusToast, .toast, .alert, ' +
-            '[role="alert"], [role="status"], .swal2-popup, ' +
-            '.swal2-container, [class*="toast" i], [id*="toast" i], ' +
-            '[class*="snackbar" i], [class*="feedback" i], ' +
-            '[id*="feedback" i], [class*="iziToast" i], ' +
-            '[class*="notyf" i]');
+            FEEDBACK_SPECIFIC_SELECTOR);
           for (var i = 0; i < found.length; i++) { add(found[i]); }
         } catch (e) {}
+        // Jalur cepat (v1.1.92): baseline + poll awal hanya
+        // elemen feedback spesifik. Memindai SEMUA div/span/p
+        // di halaman tiap poll (dan sebelum injeksi!) membuat
+        // feedback terasa lambat dan injeksi tertahan; pindaian
+        // generik hanya cadangan bila jalur spesifik/AJAX/
+        // jembatan belum memberi hasil.
+        if (specificOnly) { return list; }
         try {
           var nodes = document.querySelectorAll(
             'div, section, span, p, li');
@@ -3339,7 +3348,7 @@ struct WebView: UIViewRepresentable {
                    style.opacity : '');
       }
       function snapshotFeedbackBaseline() {
-        feedbackBaseline = feedbackCandidates().map(function (el) {
+        feedbackBaseline = feedbackCandidates(true).map(function (el) {
           return { el: el, sig: feedbackSignature(el) };
         });
       }
@@ -3404,28 +3413,44 @@ struct WebView: UIViewRepresentable {
         sendNativeFeedback(style, title, extra || text, true);
         return true;
       }
-      window.InfiNativeScannerFeedback = explicitNativeFeedback;
-      window.InfiNativeScannerFeedback.success = function (m, d) {
+      explicitNativeFeedback.success = function (m, d) {
         return explicitNativeFeedback('success', m, d);
       };
-      window.InfiNativeScannerFeedback.duplicate = function (m, d) {
+      explicitNativeFeedback.duplicate = function (m, d) {
         return explicitNativeFeedback('duplicate', m, d);
       };
-      window.InfiNativeScannerFeedback.notFound = function (m, d) {
+      explicitNativeFeedback.notFound = function (m, d) {
         return explicitNativeFeedback('not_found', m, d);
       };
+      // Helper jembatan di kode web TIDAK boleh menimpa versi
+      // native ini (v1.1.92): versi web membawa anti-dobel
+      // berbasis waktu, sehingga scan beruntun bergantian
+      // tertelan (notif, hanya suara tick, notif lagi).
+      // Getter selalu mengembalikan versi native tanpa
+      // anti-dobel; assignment dari helper web diabaikan.
+      try {
+        Object.defineProperty(window, 'InfiNativeScannerFeedback', {
+          configurable: true,
+          get: function () { return explicitNativeFeedback; },
+          set: function () {}
+        });
+      } catch (e) {
+        window.InfiNativeScannerFeedback = explicitNativeFeedback;
+      }
       var lastFeedbackPollAt = 0;
-      function pollNativeFeedback(allowUnchangedSpecific) {
+      function pollNativeFeedback(allowUnchangedSpecific,
+                                  includeGeneric) {
         if (feedbackReported || Date.now() > feedbackWatchUntil) {
           return;
         }
-        // Throttle: MutationObserver bisa terpanggil sangat
-        // sering (heartbeat POS); pindai DOM maksimal tiap
-        // 60 ms, poll berkala 100 ms tetap jalan.
+        // Throttle rapat (v1.1.92): pindai spesifik itu murah,
+        // jadi maksimal tiap 16 ms — feedback tampil secepat
+        // mungkin sesudah webapp menampilkannya, bukan menunggu
+        // poll 100 ms berikutnya.
         var now = Date.now();
-        if (now - lastFeedbackPollAt < 60) { return; }
+        if (now - lastFeedbackPollAt < 16) { return; }
         lastFeedbackPollAt = now;
-        var candidates = feedbackCandidates();
+        var candidates = feedbackCandidates(!includeGeneric);
         for (var i = 0; i < candidates.length; i++) {
           var el = candidates[i];
           var text = feedbackText(el);
@@ -3460,11 +3485,7 @@ struct WebView: UIViewRepresentable {
             var specific = false;
             try {
               specific = !!(el.matches && el.matches(
-                '#scannerFeedback, #statusToast, .toast, .alert, ' +
-                '[role="alert"], [role="status"], .swal2-popup, ' +
-                '[class*="toast" i], [id*="toast" i], ' +
-                '[class*="snackbar" i], [class*="feedback" i], ' +
-                '[id*="feedback" i]'));
+                FEEDBACK_SPECIFIC_SELECTOR));
             } catch (e) {}
             if (!specific) { continue; }
             try {
@@ -3500,12 +3521,19 @@ struct WebView: UIViewRepresentable {
         var ticks = 0;
         feedbackTimer = setInterval(function () {
           ticks++;
-          pollNativeFeedback(
-            Date.now() - feedbackWatchStartedAt >= 900);
-          if (feedbackReported || ticks >= 80) {
+          var elapsed = Date.now() - feedbackWatchStartedAt;
+          // Hasil sama beruntun (toast tak berubah dari
+          // baseline) dilaporkan sesudah 220 ms, bukan 900 ms
+          // (v1.1.92): jeda 900 ms membuat scan berikutnya
+          // yang datang lebih cepat me-reset jendela pantau,
+          // sehingga feedback bergantian hilang (notif, hanya
+          // tick, notif lagi). Pindaian generik menyusul
+          // sesudah 300 ms bila jalur cepat belum memberi hasil.
+          pollNativeFeedback(elapsed >= 220, elapsed >= 300);
+          if (feedbackReported || ticks >= 240) {
             stopFeedbackWatch();
           }
-        }, 100);
+        }, 33);
         // MutationObserver: feedback yang muncul sesaat lalu
         // hilang di antara dua poll tetap tertangkap.
         try {

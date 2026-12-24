@@ -112,6 +112,15 @@ final class NativeScannerViewController: UIViewController,
         checkCameraPermissionAndStart()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Layar tetap menyala selama kamera scanner ready
+        // (v1.1.92): HP dipakai sebagai scanner, layar tidak
+        // boleh sleep di tengah scan beruntun. Idle timer
+        // dihidupkan lagi di viewWillDisappear.
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
@@ -125,6 +134,7 @@ final class NativeScannerViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        UIApplication.shared.isIdleTimerDisabled = false
         NotificationCenter.default.removeObserver(self)
         // Semua bersih-bersih perangkat di antrean sesi (v1.1.71):
         // lock konfigurasi + reset belasan setelan di main thread
@@ -653,8 +663,8 @@ final class NativeScannerViewController: UIViewController,
             // (v1.1.91).
             let seenGap = now.timeIntervalSince(lastContinuousSeenAt)
             lastContinuousSeenAt = now
-            if now.timeIntervalSince(lastAnyScanAt) < 0.35 { return }
-            if value == lastContinuousValue && seenGap < 0.6 { return }
+            if now.timeIntervalSince(lastAnyScanAt) < 0.15 { return }
+            if value == lastContinuousValue && seenGap < 0.35 { return }
             lastAnyScanAt = now
             lastContinuousValue = value
             lastContinuousAt = now
@@ -775,13 +785,13 @@ final class NativeScannerViewController: UIViewController,
         guard !title.isEmpty else { return }
         // Anti-dobel HANYA untuk kejadian yang sama terkirim dua
         // jalur sekaligus (jembatan eksplisit + deteksi otomatis)
-        // dalam 0,25 detik; hasil scan berikutnya — termasuk
-        // hasil sama beruntun — selalu tampil lagi (v1.1.91).
+        // dalam 0,1 detik; hasil scan berikutnya — termasuk
+        // hasil sama beruntun — selalu tampil lagi (v1.1.92).
         let feedbackKey = style.lowercased() + "|" + title +
             "|" + detail
         let now = Date()
         if feedbackKey == lastFeedbackKey &&
-            now.timeIntervalSince(lastFeedbackAt) < 0.25 {
+            now.timeIntervalSince(lastFeedbackAt) < 0.1 {
             return
         }
         lastFeedbackKey = feedbackKey

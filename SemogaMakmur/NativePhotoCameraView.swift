@@ -117,6 +117,14 @@ final class NativePhotoCameraViewController: UIViewController,
         checkCameraPermissionAndStart()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Layar tetap menyala selama kamera foto ready
+        // (v1.1.92), sama seperti scanner; idle timer
+        // dihidupkan lagi di viewWillDisappear.
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
@@ -153,6 +161,7 @@ final class NativePhotoCameraViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        UIApplication.shared.isIdleTimerDisabled = false
         zoomObservation?.invalidate()
         zoomObservation = nil
         NotificationCenter.default.removeObserver(self)
