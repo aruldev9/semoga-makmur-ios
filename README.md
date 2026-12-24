@@ -858,3 +858,35 @@ SemogaMakmur/
   navbar web yang sebenarnya, auto-hide saat scroll dan sembunyi
   saat keyboard/form terbuka. Scanner, kamera foto, printer
   Bluetooth, Face ID, peta, header, dan viewport tidak diubah.
+
+## Perbaikan v1.1.32
+
+- **Navbar bawah native tidak muncul di dashboard (v1.1.31)
+  diperbaiki dengan selector persis webapp**: markup asli dari
+  repo WMS (`application/views/mobile/sidebar-mobile.php`,
+  `theme/css/mobile-app.css`) adalah
+  `<nav class="mobile-bottom-nav">` berisi
+  `<a class="mobile-nav-item [active] [scan]">`
+  `<span class="nav-ico">SVG duotone inline</span><span>Label</span></a>`
+  (Dropship ber-`data-nav="dropship"` membuka popup). Bridge
+  sekarang mengutamakan selector persis itu tanpa syarat
+  skor/posisi/ukuran/jumlah menu; deteksi generik v1.1.31 hanya
+  cadangan bila selector persis tidak ada. Penyebab v1.1.31
+  gagal pada markup persis ini (dibuktikan jsdom): pengecualian
+  leluhur sidebar/drawer/modal/header menolak tautan navbar,
+  dan tebakan halaman login menolak halaman apa pun yang punya
+  field password di DOM (mis. modal ubah password tersembunyi
+  di dashboard); selain itu class `.mobile-nav-item` membuat
+  semua ikon terpetakan jadi shippingbox. Sekarang label dibaca
+  dari span kedua (bukan `span.nav-ico`), aktif dari class
+  `active`, ikon dipetakan dari `data-nav`/href/label, dan
+  ketuk menu mengklik item aslinya termasuk popup Dropship.
+- **Desain kapsul disamakan dengan web**: kapsul putih radius
+  30 (gelap navy `#0F1D3A`), item aktif pill biru muda
+  `#E4EFFF` di belakang ikon dengan teks `#1977F2`, nonaktif
+  `#5F6F85`; tetap rapat 14pt dari tepi fisik bawah cara
+  Shisen, dinamis per role (sales/picker/kasir/basic/admin
+  beda menu), login/PIN tanpa navbar, auto-hide saat scroll
+  dan sembunyi saat keyboard/form terbuka. Scanner, kamera
+  foto, printer Bluetooth, Face ID, peta, header, dan
+  viewport tidak diubah.
