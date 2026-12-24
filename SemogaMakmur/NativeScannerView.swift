@@ -20,6 +20,9 @@ final class NativeScannerViewController: UIViewController,
 
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "id.semogamakmur.scanner.session")
+    private let metadataQueue = DispatchQueue(
+        label: "id.semogamakmur.scanner.metadata", qos: .userInteractive)
+    private let finishLock = NSLock()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var captureDevice: AVCaptureDevice?
     /// Menjaga callback hanya terpanggil sekali.
@@ -62,9 +65,32 @@ final class NativeScannerViewController: UIViewController,
         // Ketuk untuk fokus + cubit untuk zoom: barcode kecil/jauh
         // bisa dibantu manual bila fokus otomatis lambat mengunci.
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapToFocus(_:)))
+        // Gesture TIDAK boleh menahan/membatalkan sentuhan tombol
+        // (v1.1.71): bawaan delaysTouchesBegan/cancelsTouchesInView
+        // membuat X/senter terasa telat merespons. Tombol bereaksi
+        // saat disentuh, gesture fokus tetap jalan di area lain.
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
         view.addGestureRecognizer(tap)
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchZoom(_:)))
+        pinch.cancelsTouchesInView = false
+        pinch.delaysTouchesBegan = false
+        pinch.delaysTouchesEnded = false
         view.addGestureRecognizer(pinch)
+        // Preview layer dibuat SEKETIKA (v1.1.71), sebelum sesi
+        // selesai dikonfigurasi di antrean latar: frame pertama
+        // kamera langsung tampil begitu sesi jalan, tanpa menunggu
+        // dispatch ke main untuk menyisipkan layer.
+        let preview = AVCaptureVideoPreviewLayer(session: session)
+        preview.videoGravity = .resizeAspectFill
+        preview.frame = view.bounds
+        if let connection = preview.connection,
+           connection.isVideoOrientationSupported {
+            connection.videoOrientation = .portrait
+        }
+        view.layer.insertSublayer(preview, at: 0)
+        previewLayer = preview
         checkCameraPermissionAndStart()
     }
 
@@ -82,13 +108,43 @@ final class NativeScannerViewController: UIViewController,
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         NotificationCenter.default.removeObserver(self)
-        stopSession()
-        setTorch(on: false)
-        // Kembalikan perangkat ke keadaan netral: rentang fokus
-        // dekat, zoom cubit, dan kunci fokus scanner tidak boleh
-        // bocor ke kamera foto/kamera web berikutnya.
-        if let device = captureDevice {
-            resetDeviceState(device, forScanner: false)
+        // Semua bersih-bersih perangkat di antrean sesi (v1.1.71):
+        // lock konfigurasi + reset belasan setelan di main thread
+        // saat dismiss membuat hasil scan terasa telat muncul di
+        // halaman. Dismiss/callback jalan seketika; perangkat
+        // dikembalikan netral (rentang fokus, zoom, kunci fokus
+        // tidak bocor ke kamera berikutnya) di latar belakang.
+        let device = captureDevice
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if self.session.isRunning { self.session.stopRunning() }
+            if let device = device {
+                self.resetDeviceState(device, forScanner: false)
+            }
+        }
+    }
+
+    /// Panaskan sesi scanner sebelum ditampilkan (v1.1.71),
+    /// sama seperti kamera foto: memuat view memicu konfigurasi
+    /// + startRunning di latar belakang, ketukan tombol scan
+    /// tinggal menampilkan preview yang sudah hidup. Hanya bila
+    /// izin sudah diberikan; prompt tidak muncul dari prewarm.
+    func prewarmSession() {
+        guard AVCaptureDevice.authorizationStatus(for: .video)
+                == .authorized else { return }
+        _ = view
+    }
+
+    /// Buang scanner hangat yang tidak jadi dipakai.
+    func discardPrewarm() {
+        NotificationCenter.default.removeObserver(self)
+        let device = captureDevice
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if self.session.isRunning { self.session.stopRunning() }
+            if let device = device {
+                self.resetDeviceState(device, forScanner: false)
+            }
         }
     }
 
@@ -185,7 +241,8 @@ final class NativeScannerViewController: UIViewController,
         // Tombol tutup (kiri atas).
         let closeButton = makeRoundButton(systemName: "xmark",
                                           accessibilityLabel: "Tutup scanner")
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        // Bereaksi saat DISENTUH (v1.1.71), bukan saat jari diangkat.
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchDown)
         view.addSubview(closeButton)
 
         // Tombol senter (kanan atas).
@@ -195,7 +252,7 @@ final class NativeScannerViewController: UIViewController,
         torchButton.layer.cornerRadius = 24
         torchButton.accessibilityLabel = "Senter"
         torchButton.translatesAutoresizingMaskIntoConstraints = false
-        torchButton.addTarget(self, action: #selector(torchTapped), for: .touchUpInside)
+        torchButton.addTarget(self, action: #selector(torchTapped), for: .touchDown)
         view.addSubview(torchButton)
 
         NSLayoutConstraint.activate([
@@ -350,7 +407,10 @@ final class NativeScannerViewController: UIViewController,
                 return
             }
             self.session.addOutput(output)
-            output.setMetadataObjectsDelegate(self, queue: .main)
+            // Callback deteksi di antrean khusus (v1.1.71), bukan
+            // main: main yang sibuk (webview/render) tidak lagi
+            // menunda hasil barcode yang sudah terbaca perangkat.
+            output.setMetadataObjectsDelegate(self, queue: self.metadataQueue)
 
             // Format yang relevan untuk resi & barang. Diiris dengan yang
             // benar-benar didukung perangkat supaya tidak crash.
@@ -364,23 +424,8 @@ final class NativeScannerViewController: UIViewController,
             }
             self.session.commitConfiguration()
 
-            DispatchQueue.main.async {
-                guard !self.finished else { return }
-                let preview = AVCaptureVideoPreviewLayer(session: self.session)
-                // Preview memenuhi seluruh layar (termasuk di bawah
-                // notch/home indicator): frame = bounds penuh view,
-                // resizeAspectFill, dan frame diperbarui tiap layout
-                // di viewDidLayoutSubviews.
-                preview.videoGravity = .resizeAspectFill
-                preview.frame = self.view.bounds
-                if let connection = preview.connection,
-                   connection.isVideoOrientationSupported {
-                    connection.videoOrientation = .portrait
-                }
-                self.view.layer.insertSublayer(preview, at: 0)
-                self.previewLayer = preview
-                self.view.setNeedsLayout()
-            }
+            // Preview layer sudah terpasang sejak viewDidLoad
+            // (v1.1.71); sesi langsung jalan tanpa menunggu main.
             if !self.finished {
                 self.session.startRunning()
             }
@@ -516,38 +561,45 @@ final class NativeScannerViewController: UIViewController,
     func metadataOutput(_ output: AVCaptureMetadataOutput,
                         didOutput metadataObjects: [AVMetadataObject],
                         from connection: AVCaptureConnection) {
-        guard !finished,
-              let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+        // Jalan di metadataQueue (v1.1.71): klaim hasil sekali saja
+        // dengan lock, lalu serahkan ke main untuk callback+dismiss.
+        guard let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
               let value = object.stringValue, !value.isEmpty else {
             return
         }
-        finished = true
-        // Umpan balik: getaran + bunyi bip singkat, seperti scanner kasir.
-        successHaptic.notificationOccurred(.success)
-        AudioServicesPlaySystemSound(1057)
-        setTorch(on: false)
-        stopSessionAndWait()
-        let callback = onResult
-        // Callback SEBELUM dismiss (v1.1.19): bridge JS membersihkan
-        // modal/backdrop web di belakang scanner native yang masih
-        // menutupi layar, jadi saat dismiss selesai halaman sudah
-        // bersih dan ketukan berikutnya langsung sampai ke tombol.
-        callback?(value)
-        // Tanpa animasi (v1.1.3): animasi dismiss memperlihatkan
-        // webview/modal web di sekeliling scanner selama transisi.
-        dismiss(animated: false)
+        finishLock.lock()
+        let alreadyFinished = finished
+        if !alreadyFinished { finished = true }
+        finishLock.unlock()
+        guard !alreadyFinished else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let callback = self.onResult
+            // Callback SEBELUM dismiss (v1.1.19): bridge JS
+            // membersihkan modal/backdrop web di belakang scanner
+            // native, jadi saat dismiss selesai halaman sudah bersih
+            // dan hasil langsung tampil. Bunyi/getaran SESUDAHNYA
+            // (v1.1.71): umpan balik tidak boleh mendahului hasil.
+            callback?(value)
+            self.dismiss(animated: false)
+            self.successHaptic.notificationOccurred(.success)
+            AudioServicesPlaySystemSound(1057)
+        }
     }
 
     // MARK: - Aksi tombol
 
     @objc private func closeTapped() {
-        guard !finished else { return }
-        finished = true
-        setTorch(on: false)
-        stopSessionAndWait()
+        finishLock.lock()
+        let alreadyFinished = finished
+        if !alreadyFinished { finished = true }
+        finishLock.unlock()
+        guard !alreadyFinished else { return }
         let callback = onCancel
         // Callback sebelum dismiss, sama seperti jalur hasil:
         // cleanup modal web selesai di belakang scanner native.
+        // Senter/sesi/reset perangkat dibersihkan async di
+        // viewWillDisappear (v1.1.71), tidak menahan X.
         callback?()
         dismiss(animated: false)
     }

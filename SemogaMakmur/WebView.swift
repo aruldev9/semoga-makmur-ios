@@ -635,7 +635,7 @@ struct WebView: UIViewRepresentable {
         prewarmTimer = setTimeout(function () {
           prewarmTimer = null;
           maybePrewarmCamera();
-        }, 350);
+        }, 50);
       }
       try {
         new MutationObserver(schedulePrewarm)
@@ -2204,8 +2204,8 @@ struct WebView: UIViewRepresentable {
         var timer = setInterval(function () {
           count++;
           sweepScannerErrorToasts();
-          if (count >= 12) { clearInterval(timer); }
-        }, 250);
+          if (count >= 6) { clearInterval(timer); }
+        }, 150);
       }
 
       // --- Siklus visual sesi ---
@@ -2686,7 +2686,7 @@ struct WebView: UIViewRepresentable {
             var current = findPhotoCameraModal();
             if (current) { forceHideModal(current); }
             endPhotoVisual();
-          }, 350);
+          }, 100);
         } else {
           endPhotoVisual();
         }
@@ -3012,13 +3012,13 @@ struct WebView: UIViewRepresentable {
                       });
                     } catch (e) {}
                     finish();
-                  }, 700);
+                  }, 200);
                 }); });
                 return;
               }
-              setTimeout(waitFrame, 100);
+              setTimeout(waitFrame, 50);
             };
-            setTimeout(waitFrame, 100);
+            setTimeout(waitFrame, 0);
             return;
           }
           // Jalur substitusi drawImage: promise diselesaikan stream
@@ -3075,8 +3075,8 @@ struct WebView: UIViewRepresentable {
                 showNativePhotoPreview(dataURL);
               }
               finish();
-            }, 700);
-          }, 300);
+            }, 250);
+          }, 50);
         };
         img.onerror = function () {
           if (settled) { return; }
@@ -3110,7 +3110,7 @@ struct WebView: UIViewRepresentable {
           rejectList(list, 'NotAllowedError',
             'Kamera foto native ditutup pengguna.');
           sweepPhotoErrorsBriefly();
-        }, 400);
+        }, 50);
       };
 
       // Buka scanner native SEKETIKA dari ketukan (v1.1.19),
@@ -3178,24 +3178,31 @@ struct WebView: UIViewRepresentable {
         }
         lastScanFinishAt = Date.now();
         suppressUntil = Date.now() + 2000;
+        // Cleanup SEKETIKA sesudah injeksi berhasil (v1.1.71):
+        // dulu class sesi + observer + sapuan 250 ms dibiarkan
+        // hidup 700-1100 ms sesudah hasil, berebut main thread
+        // dengan halaman hasil yang sedang tampil — itu delay
+        // parah sesudah scan berhasil. Modal scanner dipaksa
+        // sembunyi sinkron (tidak berkedip), penjaga ringan
+        // menyapu modal/toast error dari reject di bawah.
+        // Injeksi gagal tetap jalur lama: retry 300 ms dulu,
+        // baru cleanup tertunda berpenjaga generasi (v1.1.16).
+        if (done) {
+          endSessionImmediatelyAfterCancel();
+        } else {
+          setTimeout(function () {
+            closeModalThenEndSession(generation);
+          }, 700);
+        }
         // Reject di bawah bisa memicu toast "Kamera barcode tidak
         // dapat dibuka." padahal scan berhasil: sapu toast-nya.
         sweepScannerErrorsBriefly();
-        // Reject SETELAH injeksi + klik OK berjalan, hanya promise sesi
-        // ini. Class sesi visual tetap aktif selama penolakan ini,
-        // supaya modal yang berubah jadi keadaan error akibat reject
-        // tetap tersembunyi.
+        // Reject sesudah injeksi + klik OK berjalan (60 ms cukup;
+        // dulu 450 ms menahan handler webapp), hanya promise sesi
+        // ini.
         setTimeout(function () {
           rejectList(sessionPending, 'AbortError', 'Scanner native selesai, stream web tidak dipakai.');
-        }, done ? 450 : 800);
-        // Beri handler OK waktu menutup modalnya sendiri, lalu pastikan
-        // tertutup sebelum class sesi dibersihkan. Generasi sesi ini
-        // diteruskan (v1.1.16): bila pengguna membuka scanner lagi
-        // sebelum timer jalan, cleanup lama tidak menyentuh sesi baru
-        // di modul scanner mana pun.
-        setTimeout(function () {
-          closeModalThenEndSession(generation);
-        }, done ? 700 : 1100);
+        }, done ? 60 : 400);
       };
       window.__semogaScanCancel = function () {
         sessionActive = false;
@@ -3426,6 +3433,32 @@ struct WebView: UIViewRepresentable {
            !/(fa-(edit|trash|filter|sort|print|bell|bars|eye|plus|download|upload|refresh|ellipsis|cog|times|arrow|chevron)|edit|hapus|delete|filter|cetak|print|setting|bell|menu|kembali|tutup|tambah|lihat|detail|download|upload)/.test(
              clsId + ' ' + titleAttr + ' ' + inner));
       }
+      // Panaskan scanner/kamera sejak jari MENYENTUH tombol
+      // (v1.1.71, pointerdown), bukan menunggu klik selesai:
+      // sesi AVCapture dikonfigurasi + jalan selama ketukan,
+      // jadi layar native tampil seketika saat klik membuka.
+      // Prewarm tidak membuka apa pun dan tidak meminta izin.
+      document.addEventListener('pointerdown', function (event) {
+        if (bridgeProgrammaticClick) { return; }
+        if (window.__semogaSuppressScanTapUntil &&
+            Date.now() < window.__semogaSuppressScanTapUntil) { return; }
+        var el = event.target && event.target.closest
+          ? event.target.closest('button, a, [role="button"]') : null;
+        if (!el) { return; }
+        var label = (el.textContent || '').replace(/\s+/g, ' ')
+          .trim().toLowerCase();
+        try {
+          if (isScanButtonElement(el)) {
+            window.webkit.messageHandlers.scanner.postMessage(
+              { action: 'prewarm' });
+          } else if (label === 'kamera' ||
+                     /selfie|ambil foto/.test(label)) {
+            window.webkit.messageHandlers.photoCamera.postMessage(
+              { action: 'prewarm',
+                facing: /selfie/.test(label) ? 'user' : 'environment' });
+          }
+        } catch (e) {}
+      }, true);
       // Sembunyikan modal sedini mungkin: saat tombol scan diketuk
       // (capture, sebelum modal dibuat). Label dicocokkan longgar
       // karena tombol bisa memuat ikon + teks.
@@ -7953,6 +7986,8 @@ struct WebView: UIViewRepresentable {
         /// dilepas sering tidak sempat berdenyut.
         private let scanTapHaptic = UIImpactFeedbackGenerator(style: .medium)
         private weak var presentedScanner: NativeScannerViewController?
+        /// Scanner yang dipanaskan sejak pointerdown (v1.1.71).
+        private var warmedScanner: NativeScannerViewController?
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
@@ -8503,6 +8538,31 @@ struct WebView: UIViewRepresentable {
             scanTapHaptic.impactOccurred()
         }
 
+        /// Panaskan scanner (v1.1.71): sesi dikonfigurasi + jalan
+        /// di latar belakang sejak tombol disentuh, ketukan klik
+        /// tinggal menampilkan preview yang sudah hidup. Dibuang
+        /// bila tidak dipakai 60 detik atau kamera foto mengambil
+        /// alih perangkat yang sama.
+        private func prewarmScanner() {
+            guard !scannerPresented, !photoCameraPresented,
+                  warmedScanner == nil else { return }
+            if let warmed = warmedPhotoCamera {
+                warmed.discardPrewarm()
+                warmedPhotoCamera = nil
+            }
+            let warmed = NativeScannerViewController()
+            warmed.modalPresentationStyle = .fullScreen
+            warmedScanner = warmed
+            warmed.prewarmSession()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+                [weak self, weak warmed] in
+                guard let self = self, let warmed = warmed,
+                      self.warmedScanner === warmed else { return }
+                self.warmedScanner = nil
+                warmed.discardPrewarm()
+            }
+        }
+
         private func handleScannerMessage() {
             // Scanner sudah tampil: panggilan berikutnya bergabung ke
             // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
@@ -8526,7 +8586,9 @@ struct WebView: UIViewRepresentable {
                 scannerPresented = false
                 presentedScanner = nil
             }
-            let scanner = NativeScannerViewController()
+            // Pakai scanner hangat bila ada (v1.1.71).
+            let scanner = warmedScanner ?? NativeScannerViewController()
+            warmedScanner = nil
             // Full-screen sungguhan, diset SEBELUM present. Menyetelnya
             // di viewDidLoad terlambat (presentasi sudah ditentukan
             // sebagai sheet) sehingga UI kamera tidak memenuhi layar.
@@ -8627,6 +8689,10 @@ struct WebView: UIViewRepresentable {
             if (body["action"] as? String) == "prewarm" {
                 guard !photoCameraPresented, !scannerPresented,
                       warmedPhotoCamera == nil else { return }
+                if let warmed = warmedScanner {
+                    warmed.discardPrewarm()
+                    warmedScanner = nil
+                }
                 let warmed = NativePhotoCameraViewController()
                 warmed.initialFacing =
                     body["facing"] as? String ?? "environment"
@@ -8653,6 +8719,10 @@ struct WebView: UIViewRepresentable {
                 return
             }
             photoCameraPresented = true
+            if let warmed = warmedScanner {
+                warmed.discardPrewarm()
+                warmedScanner = nil
+            }
             // Pakai kamera yang sudah dipanaskan bila ada: sesi
             // sudah berjalan, presentasi tanpa jeda konfigurasi.
             let requestedFacing =
@@ -8671,12 +8741,9 @@ struct WebView: UIViewRepresentable {
             camera.onPhoto = { [weak self] dataURL in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
-                guard let data = try? JSONSerialization.data(withJSONObject: [dataURL]),
-                      let jsonArray = String(data: data, encoding: .utf8) else {
-                    if isDropship { self.evaluateScannerJS(cancelJS) }
-                    return
-                }
-                let literal = String(jsonArray.dropFirst().dropLast())
+                // Data URL base64 aman sebagai literal JS;
+                // JSONSerialization menyalin multi-MB (v1.1.71).
+                let literal = "\"" + dataURL + "\""
                 if isDropship {
                     self.evaluateScannerJS("window.__semogaDropshipPhotoResult && window.__semogaDropshipPhotoResult(\(literal));")
                 } else {
@@ -8693,8 +8760,15 @@ struct WebView: UIViewRepresentable {
         }
 
         private func evaluateScannerJS(_ script: String) {
-            DispatchQueue.main.async { [weak self] in
-                self?.webView?.evaluateJavaScript(script, completionHandler: nil)
+            // Sudah di main: evaluasi SEKETIKA (v1.1.71), jangan
+            // antre satu putaran runloop lagi.
+            if Thread.isMainThread {
+                webView?.evaluateJavaScript(script, completionHandler: nil)
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.webView?.evaluateJavaScript(
+                        script, completionHandler: nil)
+                }
             }
         }
 
@@ -8945,6 +9019,8 @@ struct WebView: UIViewRepresentable {
                 let action = (message.body as? [String: Any])?["action"] as? String
                 if action == "haptic" {
                     playScanTapHaptic()
+                } else if action == "prewarm" {
+                    prewarmScanner()
                 } else {
                     handleScannerMessage()
                 }

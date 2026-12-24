@@ -63,6 +63,12 @@ final class NativePhotoCameraViewController: UIViewController,
     private let previewContainer = UIView()
     private let previewImageView = UIImageView()
     private var capturedDataURL: String?
+    /// Simpan diketuk sebelum data resolusi penuh siap (v1.1.71).
+    private var pendingSave = false
+    /// Generasi jepretan (v1.1.71): proses latar jepretan lama
+    /// tidak boleh menimpa hasil jepretan berikutnya sesudah
+    /// Ambil Ulang cepat.
+    private var captureGeneration = 0
     private let photoProcessingQueue = DispatchQueue(
         label: "id.semogamakmur.photocamera.processing",
         qos: .userInitiated)
@@ -91,7 +97,23 @@ final class NativePhotoCameraViewController: UIViewController,
         // Cubit untuk zoom, selain tombol 0,5 / 1 / 2.
         let pinch = UIPinchGestureRecognizer(target: self,
                                              action: #selector(pinchZoom(_:)))
+        // Gesture tidak menahan/membatalkan sentuhan tombol
+        // (v1.1.71): X/shutter/zoom/senter bereaksi saat disentuh.
+        pinch.cancelsTouchesInView = false
+        pinch.delaysTouchesBegan = false
+        pinch.delaysTouchesEnded = false
         view.addGestureRecognizer(pinch)
+        // Preview layer seketika (v1.1.71), sebelum konfigurasi
+        // sesi selesai: frame pertama langsung tampil.
+        let preview = AVCaptureVideoPreviewLayer(session: session)
+        preview.videoGravity = .resizeAspectFill
+        preview.frame = view.bounds
+        if let connection = preview.connection,
+           connection.isVideoOrientationSupported {
+            connection.videoOrientation = .portrait
+        }
+        view.layer.insertSublayer(preview, at: 0)
+        previewLayer = preview
         checkCameraPermissionAndStart()
     }
 
@@ -133,15 +155,19 @@ final class NativePhotoCameraViewController: UIViewController,
         super.viewWillDisappear(animated)
         zoomObservation?.invalidate()
         zoomObservation = nil
-        captureDevice?.cancelVideoZoomRamp()
         NotificationCenter.default.removeObserver(self)
-        stopSession()
-        setTorch(on: false)
-        // Kembalikan perangkat ke keadaan netral: kunci fokus
-        // ketuk, zoom 2x, atau bias exposure kamera foto tidak
-        // boleh bocor ke scanner/kamera web berikutnya.
-        if let device = captureDevice {
-            resetDeviceState(device, forScanner: false)
+        // Bersih-bersih perangkat async (v1.1.71): lock/reset di
+        // main saat dismiss menunda hasil foto tampil di webapp.
+        // Perangkat tetap dikembalikan netral di antrean sesi
+        // (kunci fokus/zoom/bias tidak bocor ke scanner berikut).
+        let device = captureDevice
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            device?.cancelVideoZoomRamp()
+            if self.session.isRunning { self.session.stopRunning() }
+            if let device = device {
+                self.resetDeviceState(device, forScanner: false)
+            }
         }
     }
 
@@ -151,7 +177,7 @@ final class NativePhotoCameraViewController: UIViewController,
         // Tombol tutup (kiri atas).
         let closeButton = makeRoundButton(systemName: "xmark",
                                           accessibilityLabel: "Tutup kamera")
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchDown)
         view.addSubview(closeButton)
 
         // Tombol senter (kanan atas).
@@ -161,7 +187,7 @@ final class NativePhotoCameraViewController: UIViewController,
         torchButton.layer.cornerRadius = 24
         torchButton.accessibilityLabel = "Senter"
         torchButton.translatesAutoresizingMaskIntoConstraints = false
-        torchButton.addTarget(self, action: #selector(torchTapped), for: .touchUpInside)
+        torchButton.addTarget(self, action: #selector(torchTapped), for: .touchDown)
         view.addSubview(torchButton)
 
         // Tombol jepret besar di bawah tengah, gaya kamera iOS:
@@ -172,7 +198,7 @@ final class NativePhotoCameraViewController: UIViewController,
         shutterButton.layer.borderWidth = 4
         shutterButton.accessibilityLabel = "Ambil foto"
         shutterButton.translatesAutoresizingMaskIntoConstraints = false
-        shutterButton.addTarget(self, action: #selector(shutterTapped), for: .touchUpInside)
+        shutterButton.addTarget(self, action: #selector(shutterTapped), for: .touchDown)
         view.addSubview(shutterButton)
 
         // Tombol ganti kamera depan/belakang (kanan bawah).
@@ -183,7 +209,7 @@ final class NativePhotoCameraViewController: UIViewController,
         switchButton.layer.cornerRadius = 24
         switchButton.accessibilityLabel = "Ganti kamera"
         switchButton.translatesAutoresizingMaskIntoConstraints = false
-        switchButton.addTarget(self, action: #selector(switchTapped), for: .touchUpInside)
+        switchButton.addTarget(self, action: #selector(switchTapped), for: .touchDown)
         view.addSubview(switchButton)
 
         // Kotak fokus saat layar diketuk.
@@ -194,6 +220,9 @@ final class NativePhotoCameraViewController: UIViewController,
         view.addSubview(focusView)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(focusTapped(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
         view.addGestureRecognizer(tap)
 
         // Kapsul zoom lensa di atas tombol jepret, gaya kamera iOS:
@@ -453,7 +482,7 @@ final class NativePhotoCameraViewController: UIViewController,
             button.accessibilityLabel = "Zoom \(preset.label) kali"
             button.translatesAutoresizingMaskIntoConstraints = false
             button.addTarget(self, action: #selector(zoomPresetTapped(_:)),
-                             for: .touchUpInside)
+                             for: .touchDown)
             zoomBar.addSubview(button)
             zoomButtons.append(button)
             NSLayoutConstraint.activate([
@@ -632,18 +661,10 @@ final class NativePhotoCameraViewController: UIViewController,
             self.applyMaxPhotoDimensions(for: device)
             self.session.commitConfiguration()
 
+            // Preview layer sudah terpasang sejak viewDidLoad
+            // (v1.1.71); tombol zoom dibangun di main, sesi
+            // langsung jalan tanpa menunggu main.
             DispatchQueue.main.async {
-                let preview = AVCaptureVideoPreviewLayer(session: self.session)
-                // Preview memenuhi seluruh layar (termasuk di bawah
-                // notch/home indicator), sama seperti scanner.
-                preview.videoGravity = .resizeAspectFill
-                preview.frame = self.view.bounds
-                if let connection = preview.connection,
-                   connection.isVideoOrientationSupported {
-                    connection.videoOrientation = .portrait
-                }
-                self.view.layer.insertSublayer(preview, at: 0)
-                self.previewLayer = preview
                 if let device = self.captureDevice {
                     self.rebuildZoomButtons(for: device)
                 }
@@ -703,6 +724,7 @@ final class NativePhotoCameraViewController: UIViewController,
             return
         }
         capturing = true
+        captureGeneration += 1
         shutterButton.isEnabled = false
         // Kedip singkat seperti kamera iOS.
         let flash = UIView(frame: view.bounds)
@@ -741,14 +763,18 @@ final class NativePhotoCameraViewController: UIViewController,
                 device.unlockForConfiguration()
             } catch { }
             let started = Date()
-            let minWait: TimeInterval = rampFinished ? 0.25 : 0
-            let deadline = started.addingTimeInterval(1.2)
+            // Penantian menetap diperapat (v1.1.71): polling 16 ms,
+            // jeda minimum sesudah ramp 0,12 dtk, batas 0,6 dtk.
+            // Fokus continuous yang sudah menetap (keadaan biasa)
+            // jepret seketika tanpa penantian sama sekali.
+            let minWait: TimeInterval = rampFinished ? 0.12 : 0
+            let deadline = started.addingTimeInterval(0.6)
             func waitSettled() {
                 let adjusting = device.isAdjustingFocus ||
                     device.isAdjustingExposure
                 if !self.finished, Date() < deadline,
                    adjusting || Date().timeIntervalSince(started) < minWait {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
                         waitSettled()
                     }
                     return
@@ -811,30 +837,85 @@ final class NativePhotoCameraViewController: UIViewController,
             }
             return
         }
+        // Preview tampil DULU (v1.1.71): thumbnail preview dibuat
+        // dan ditampilkan seketika, data resolusi penuh (base64 /
+        // render tegak) diproses sesudahnya di latar belakang.
+        // Dulu keduanya ditunggu sebelum preview tampil, jadi
+        // sesudah jepret layar terasa membeku. Kejernihan tidak
+        // berubah: yang diserahkan ke webapp tetap resolusi penuh
+        // v1.1.70, Simpan yang diketuk lebih dulu diantrekan.
+        let generation = captureGeneration
         photoProcessingQueue.async { [weak self] in
-            let processed = Self.processPhoto(data: data)
+            let previewImage = Self.previewThumbnail(data: data)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.capturing = false
                 self.shutterButton.isEnabled = true
-                guard !self.finished, let processed = processed else {
-                    // Jepretan gagal diproses: tetap di kamera.
+                guard !self.finished, generation == self.captureGeneration,
+                      let previewImage = previewImage else {
                     return
                 }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                self.stopSession()
-                self.setTorch(on: false)
                 if self.showsNativePreview {
+                    self.capturedDataURL = nil
+                    self.pendingSave = false
+                    self.showNativePreview(image: previewImage)
+                }
+            }
+            let processed = Self.processPhoto(data: data)
+            DispatchQueue.main.async {
+                guard let self = self, !self.finished,
+                      generation == self.captureGeneration else { return }
+                guard let processed = processed else {
+                    // Proses penuh gagal: bila pengguna sudah
+                    // mengetuk Simpan, jawab batal supaya promise
+                    // webapp tidak menggantung.
+                    if self.pendingSave {
+                        self.pendingSave = false
+                        self.finished = true
+                        let callback = self.onCancel
+                        callback?()
+                        self.dismiss(animated: false)
+                    }
+                    return
+                }
+                if self.showsNativePreview {
+                    // Thumbnail preview gagal dibuat: tampilkan
+                    // sekarang dari hasil proses penuh.
+                    if self.previewContainer.isHidden {
+                        self.showNativePreview(
+                            image: processed.previewImage)
+                    }
                     self.capturedDataURL = processed.dataURL
-                    self.showNativePreview(image: processed.previewImage)
+                    if self.pendingSave {
+                        self.pendingSave = false
+                        self.previewSaveTapped()
+                    }
                 } else {
                     self.finished = true
                     let callback = self.onPhoto
                     let dataURL = processed.dataURL
-                    self.dismiss(animated: false) { callback?(dataURL) }
+                    callback?(dataURL)
+                    self.dismiss(animated: false)
                 }
             }
         }
+    }
+
+    /// Thumbnail preview 1080 px saja (v1.1.71), terpisah dari
+    /// proses resolusi penuh supaya hasil jepret langsung tampil.
+    private static func previewThumbnail(data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1080,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 
     /// Serahkan tangkapan AVCapturePhotoOutput pada resolusi
@@ -872,9 +953,7 @@ final class NativePhotoCameraViewController: UIViewController,
             }
             return UIImage(cgImage: cgImage)
         }
-        guard let previewImage = thumbnail(maxPixel: 1080) else {
-            return nil
-        }
+        let previewImage = thumbnail(maxPixel: 1080) ?? UIImage()
         // Orientasi + dimensi piksel asli dari properti ImageIO.
         var orientation = 1
         var pixelWidth = 0
@@ -929,12 +1008,11 @@ final class NativePhotoCameraViewController: UIViewController,
     @objc private func closeTapped() {
         guard !finished else { return }
         finished = true
-        stopSession()
-        setTorch(on: false)
         let callback = onCancel
-        dismiss(animated: false) {
-            callback?()
-        }
+        // Callback sebelum dismiss (v1.1.71), sama seperti
+        // scanner: cleanup web selesai di belakang kamera.
+        callback?()
+        dismiss(animated: false)
     }
 
     @objc private func switchTapped() {
@@ -1080,7 +1158,7 @@ final class NativePhotoCameraViewController: UIViewController,
         let closeButton = makeRoundButton(systemName: "xmark",
                                           accessibilityLabel: "Tutup hasil foto")
         closeButton.addTarget(self, action: #selector(previewCloseTapped),
-                              for: .touchUpInside)
+                              for: .touchDown)
         previewContainer.addSubview(closeButton)
 
         let retakeButton = UIButton(type: .system)
@@ -1094,7 +1172,7 @@ final class NativePhotoCameraViewController: UIViewController,
         retakeButton.accessibilityLabel = "Ambil Ulang"
         retakeButton.translatesAutoresizingMaskIntoConstraints = false
         retakeButton.addTarget(self, action: #selector(previewRetakeTapped),
-                               for: .touchUpInside)
+                               for: .touchDown)
         previewContainer.addSubview(retakeButton)
 
         let saveButton = UIButton(type: .system)
@@ -1106,7 +1184,7 @@ final class NativePhotoCameraViewController: UIViewController,
         saveButton.accessibilityLabel = "Simpan"
         saveButton.translatesAutoresizingMaskIntoConstraints = false
         saveButton.addTarget(self, action: #selector(previewSaveTapped),
-                             for: .touchUpInside)
+                             for: .touchDown)
         previewContainer.addSubview(saveButton)
 
         NSLayoutConstraint.activate([
@@ -1138,25 +1216,22 @@ final class NativePhotoCameraViewController: UIViewController,
 
     private func showNativePreview(image: UIImage) {
         previewImageView.image = image
-        // Foto tampil seketika (tanpa kedip): container langsung di
-        // atas preview kamera, fade sangat singkat. Tidak ada
+        // Foto tampil SEKETIKA tanpa fade (v1.1.71). Tidak ada
         // watermark/lokasi/peta native di sini (v1.1.11).
-        previewContainer.alpha = 0
+        previewContainer.alpha = 1
         previewContainer.isHidden = false
         view.bringSubviewToFront(previewContainer)
-        UIView.animate(withDuration: 0.18) { self.previewContainer.alpha = 1 }
     }
 
     @objc private func previewRetakeTapped() {
         guard !finished else { return }
         capturedDataURL = nil
+        pendingSave = false
+        captureGeneration += 1
         previewImageView.image = nil
-        UIView.animate(withDuration: 0.15, animations: {
-            self.previewContainer.alpha = 0
-        }, completion: { _ in
-            self.previewContainer.isHidden = true
-            self.previewContainer.alpha = 1
-        })
+        // Tanpa fade (v1.1.71): kembali ke kamera seketika.
+        previewContainer.isHidden = true
+        previewContainer.alpha = 1
         // Kembali ke kamera native langsung, tanpa lewat webapp.
         // Keadaan perangkat direset dulu (zoom/fokus sesi jepret
         // sebelumnya tidak ikut), tombol zoom ditandai ulang.
@@ -1171,29 +1246,33 @@ final class NativePhotoCameraViewController: UIViewController,
     }
 
     @objc private func previewSaveTapped() {
-        guard !finished, let dataURL = capturedDataURL else { return }
+        guard !finished else { return }
+        // Data resolusi penuh mungkin masih diproses di latar
+        // belakang sesudah preview tampil (v1.1.71): Simpan yang
+        // diketuk lebih dulu diantrekan dan langsung jalan begitu
+        // data siap, bukan diabaikan.
+        guard let dataURL = capturedDataURL else {
+            pendingSave = true
+            return
+        }
         finished = true
         let callback = onPhoto
-        // Crossfade keluar ke preview webapp; foto diserahkan
-        // MENTAH (watermark digambar webapp).
-        UIView.animate(withDuration: 0.18, animations: {
-            self.view.alpha = 0
-        }, completion: { _ in
-            self.dismiss(animated: false) { callback?(dataURL) }
-        })
+        // Callback SEBELUM dismiss, tanpa animasi (v1.1.71):
+        // webapp menggambar watermark di belakang layar kamera,
+        // hasil langsung tampil begitu dismiss selesai. Foto
+        // diserahkan MENTAH (watermark digambar webapp).
+        callback?(dataURL)
+        dismiss(animated: false)
     }
 
     @objc private func previewCloseTapped() {
         guard !finished else { return }
         finished = true
-        stopSession()
-        setTorch(on: false)
         let callback = onCancel
-        UIView.animate(withDuration: 0.15, animations: {
-            self.view.alpha = 0
-        }, completion: { _ in
-            self.dismiss(animated: false) { callback?() }
-        })
+        // Callback sebelum dismiss, tanpa animasi (v1.1.71);
+        // bersih-bersih perangkat async di viewWillDisappear.
+        callback?()
+        dismiss(animated: false)
     }
 
     @objc private func openSettingsTapped() {
