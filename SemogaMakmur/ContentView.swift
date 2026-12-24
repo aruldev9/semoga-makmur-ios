@@ -261,7 +261,6 @@ struct ContentView: View {
                 // hanya saat keyboard/form atau scanner terbuka,
                 // muncul lagi sesudahnya (animasi geser turun).
                 if bottomBarState.hasNav && loadError == nil {
-                    let isBarVisible = bottomBarState.isVisible && modalBackdrop == nil
                     VStack(spacing: 0) {
                         Spacer()
                         NativeBottomBarView(
@@ -272,14 +271,15 @@ struct ContentView: View {
                             })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
-                    // Kapsul sembunyi saat keyboard, scanner, atau popup terbuka
-                    // (v1.1.66) supaya popup tidak pernah bertabrakan dengan navbar.
+                    // Kapsul sembunyi saat keyboard atau scanner terbuka;
+                    // saat popup web terbuka, navbar tetap tampil seperti PWA
+                    // dan tinggi popup disesuaikan oleh CSS di WebView.swift.
                     .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .offset(y: isBarVisible ? 0 : 110)
-                    .opacity(isBarVisible ? 1 : 0)
-                    .allowsHitTesting(isBarVisible)
-                    .animation(.easeInOut(duration: 0.22),
-                               value: isBarVisible)
+                    .offset(y: bottomBarState.isVisible ? 0 : 110)
+                    .opacity(bottomBarState.isVisible ? 1 : 0)
+                    .allowsHitTesting(bottomBarState.isVisible)
+                    .animation(.easeInOut(duration: 0.25),
+                               value: bottomBarState.isVisible)
                 }
 
                 if let loadError = loadError {

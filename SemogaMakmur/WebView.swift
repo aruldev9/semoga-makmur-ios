@@ -5827,6 +5827,26 @@ struct WebView: UIViewRepresentable {
           'html.semoga-native-bottom-bar ' +
           '[data-semoga-native-empty-spacer] {' +
           'display:none !important;}' +
+          // Tinggi popup pas di antara header native & navbar native (v1.1.67):
+          // mobile-popup.js mengukur nav.mobile-bottom-nav yang disembunyikan
+          // (0px), sehingga popup memanjang menabrak navbar. Di sini padding dan
+          // max-height .mob-popup-layer / .mob-popup-card / .gd-preview-card
+          // dikunci agar rapi persis seperti di PWA.
+          'html.semoga-native-bottom-bar body .mob-popup-layer {' +
+          'padding-bottom:90px !important;}' +
+          'html.semoga-native-bottom-bar.semoga-native-header body .mob-popup-layer {' +
+          'padding-top:10px !important;padding-bottom:90px !important;}' +
+          'html.semoga-native-bottom-bar body .mob-popup-card,' +
+          'html.semoga-native-bottom-bar body .gd-preview-card {' +
+          'max-height:calc(100vh - 104px) !important;}' +
+          'html.semoga-native-bottom-bar body .gd-preview-card {' +
+          'height:calc(100vh - 104px) !important;}' +
+          '@supports (height: 100dvh) {' +
+          'html.semoga-native-bottom-bar body .mob-popup-card,' +
+          'html.semoga-native-bottom-bar body .gd-preview-card {' +
+          'max-height:calc(100dvh - 104px) !important;}' +
+          'html.semoga-native-bottom-bar body .gd-preview-card {' +
+          'height:calc(100dvh - 104px) !important;}}' +
           'html.semoga-keyboard-open ' +
           '[data-semoga-native-spacer] {' +
           'padding-bottom:0 !important;margin-bottom:0 !important;}' +
@@ -8824,8 +8844,6 @@ struct WebView: UIViewRepresentable {
                 (body["keyboardOpen"] as? NSNumber)?.boolValue ?? false
             state.scannerOpen =
                 (body["scannerOpen"] as? NSNumber)?.boolValue ?? false
-            state.modalOpen =
-                (body["modalOpen"] as? NSNumber)?.boolValue ?? false
             DispatchQueue.main.async { [weak self] in
                 self?.onBottomBarState(state)
             }

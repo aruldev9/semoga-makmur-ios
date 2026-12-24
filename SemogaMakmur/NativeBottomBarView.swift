@@ -38,10 +38,9 @@ struct NativeBottomBarState: Equatable {
     var items: [NativeBottomBarItem] = []
     var keyboardOpen: Bool = false
     var scannerOpen: Bool = false
-    var modalOpen: Bool = false
 
     var isVisible: Bool {
-        hasNav && !items.isEmpty && !keyboardOpen && !scannerOpen && !modalOpen
+        hasNav && !items.isEmpty && !keyboardOpen && !scannerOpen
     }
 }
 
