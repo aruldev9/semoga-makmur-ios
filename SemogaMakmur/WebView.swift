@@ -88,11 +88,10 @@ struct WebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        // Cache HTTP besar (v1.1.44): aset statis webapp
-        // (CSS/JS/gambar/font) tersimpan antar halaman dan
-        // antar buka aplikasi, pindah menu tidak mengunduh
-        // ulang. HTML/data tetap mengikuti header server
-        // (cache policy default), jadi data tidak basi.
+        // Cache HTTP besar (v1.1.44) untuk permintaan URLSession
+        // native; cache halaman/aset WKWebView sendiri hidup
+        // di WKWebsiteDataStore.default() di bawah dan
+        // mengikuti header server, jadi HTML/data tidak basi.
         if URLCache.shared.diskCapacity < 256 * 1024 * 1024 {
             URLCache.shared = URLCache(
                 memoryCapacity: 64 * 1024 * 1024,
@@ -140,9 +139,16 @@ struct WebView: UIViewRepresentable {
             source: Self.viewportGuardScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
+        // Pemuatan malas bridge berat (v1.1.57): loader kecil
+        // dulu, lalu stub Bluetooth/passkey/peta; skrip penuhnya
+        // disuntik saat dibutuhkan (lihat lazyBridgeLoaderScript).
+        userContentController.addUserScript(WKUserScript(
+            source: Self.lazyBridgeLoaderScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
         // Polyfill Web Bluetooth untuk printer thermal kasir (v1.1.23).
         userContentController.addUserScript(WKUserScript(
-            source: Self.bluetoothBridgeScript,
+            source: Self.bluetoothStubScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Suara senyap Now Playing (v1.1.25): audioSession ambient +
@@ -191,13 +197,13 @@ struct WebView: UIViewRepresentable {
         // Polyfill passkey/WebAuthn native Face ID (v1.1.27): toggle
         // "Login Biometrik" webapp yang sudah ada dibuat bekerja.
         userContentController.addUserScript(WKUserScript(
-            source: Self.passkeyBridgeScript,
+            source: Self.passkeyStubScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Peta native Apple Maps di atas kontainer Leaflet/OSM
         // webapp (v1.1.28, kunjungan/trip kurir/modul peta lain).
         userContentController.addUserScript(WKUserScript(
-            source: Self.nativeMapBridgeScript,
+            source: Self.nativeMapStubScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Prefetch ringan halaman menu bawah saat idle (v1.1.3).
@@ -1033,11 +1039,33 @@ struct WebView: UIViewRepresentable {
           injectPreviewClose();
         }, 350);
       }
-      setInterval(scheduleInject, 1000);
+      // Interval pengaman diperjarang (v1.1.57): pemindaian
+      // semua button/a tiap detik di semua halaman membebani
+      // main thread (termasuk heartbeat POS). Popup hasil
+      // foto selalu muncul lewat mutasi DOM, jadi observer
+      // di bawah jalur utamanya; interval 5 detik hanya
+      // jaring pengaman terakhir.
+      setInterval(scheduleInject, 5000);
       try {
-        new MutationObserver(scheduleInject)
-          .observe(document.documentElement,
-            { childList: true, subtree: true });
+        new MutationObserver(function (mutations) {
+          // Hanya mutasi yang membawa teks pratinjau foto
+          // yang memicu pemindaian; mutasi lain (tabel,
+          // timer, heartbeat) diabaikan.
+          for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var node = added[j];
+              if (node.nodeType !== 1) { continue; }
+              var text = node.textContent || '';
+              if (text.indexOf('Ambil Ulang') >= 0 ||
+                  text.indexOf('Hasil Foto') >= 0) {
+                scheduleInject();
+                return;
+              }
+            }
+          }
+        }).observe(document.documentElement,
+          { childList: true, subtree: true });
       } catch (e) {}
       document.addEventListener('click', function (event) {
         var target = event.target;
@@ -1104,6 +1132,309 @@ struct WebView: UIViewRepresentable {
     /// di-reject NotAllowedError supaya modal web menampilkan keadaan
     /// manualnya (tetap bisa ketik manual / Tutup).
     /// getUserMedia tanpa video diteruskan ke implementasi asli.
+    /// Bridge berat dimuat malas (v1.1.57): Bluetooth (±13 KB),
+    /// passkey (±10 KB), dan peta native (±49 KB) dulu di-parse
+    /// di SETIAP halaman pada documentStart, padahal hanya
+    /// dipakai di POS/profil/halaman peta. Sekarang yang
+    /// dipasang di documentStart hanya stub kecil yang menjaga
+    /// permukaan API yang dicek webapp (navigator.bluetooth,
+    /// PublicKeyCredential + credentials.create/get publicKey,
+    /// penangkap window.L/window.maplibregl + kontainer peta);
+    /// skrip penuhnya disuntik native sekali saat benar-benar
+    /// dibutuhkan (pesan {action: "__load"}), lalu panggilan
+    /// aslinya diteruskan ke implementasi penuh. Pindah menu
+    /// biasa tidak lagi membayar parse ±71 KB JS itu.
+    private static let lazyBridgeLoaderScript = """
+    (function () {
+      if (window.__semogaLazyLoad) { return; }
+      var pending = {};
+      window.__semogaLazyLoad = function (name) {
+        if (pending[name]) { return pending[name]; }
+        pending[name] = new Promise(function (resolve) {
+          window['__semogaLazyReady_' + name] = function () {
+            resolve(true);
+          };
+          try {
+            window.webkit.messageHandlers[name].postMessage(
+              { action: '__load' });
+          } catch (e) { resolve(false); }
+          setTimeout(function () { resolve(false); }, 5000);
+        });
+        return pending[name];
+      };
+    })();
+    """
+
+    private static let bluetoothStubScript = """
+    (function () {
+      if (window.__semogaBluetoothInstalled ||
+          window.__semogaBluetoothStub) { return; }
+      window.__semogaBluetoothStub = true;
+      function load() {
+        return window.__semogaLazyLoad('bluetooth').then(function () {
+          var real = navigator.bluetooth;
+          if (!real || real.__semogaStub) {
+            throw new Error('Bridge Bluetooth native tidak tersedia.');
+          }
+          return real;
+        });
+      }
+      var stub = {
+        __semogaStub: true,
+        getAvailability: function () {
+          return load().then(function (r) {
+            return r.getAvailability();
+          });
+        },
+        getDevices: function () {
+          return load().then(function (r) { return r.getDevices(); });
+        },
+        requestDevice: function (options) {
+          return load().then(function (r) {
+            return r.requestDevice(options);
+          });
+        },
+        addEventListener: function () {},
+        removeEventListener: function () {}
+      };
+      try {
+        Object.defineProperty(navigator, 'bluetooth', {
+          value: stub, configurable: true
+        });
+      } catch (e) {
+        try { navigator.bluetooth = stub; } catch (e2) {}
+      }
+    })();
+    """
+
+    private static let passkeyStubScript = """
+    (function () {
+      if (window.__semogaPasskeyInstalled ||
+          window.__semogaPasskeyStub) { return; }
+      window.__semogaPasskeyStub = true;
+      if (!window.PublicKeyCredential) {
+        window.PublicKeyCredential =
+          function PublicKeyCredential() {};
+      }
+      window.PublicKeyCredential
+        .isUserVerifyingPlatformAuthenticatorAvailable =
+        function () { return Promise.resolve(true); };
+      window.PublicKeyCredential
+        .isConditionalMediationAvailable =
+        function () { return Promise.resolve(false); };
+      if (!navigator.credentials) {
+        try {
+          Object.defineProperty(navigator, 'credentials', {
+            value: {}, configurable: true
+          });
+        } catch (e) {}
+      }
+      var originalCreate = navigator.credentials.create
+        ? navigator.credentials.create.bind(navigator.credentials)
+        : null;
+      var originalGet = navigator.credentials.get
+        ? navigator.credentials.get.bind(navigator.credentials)
+        : null;
+      function load() {
+        return window.__semogaLazyLoad('passkey');
+      }
+      navigator.credentials.create = function (options) {
+        if (options && options.publicKey) {
+          return load().then(function () {
+            return navigator.credentials.create(options);
+          });
+        }
+        if (originalCreate) { return originalCreate(options); }
+        return Promise.reject(new Error(
+          'Jenis kredensial ini tidak didukung.'));
+      };
+      navigator.credentials.get = function (options) {
+        if (options && options.publicKey) {
+          if (options.mediation === 'conditional') {
+            return Promise.resolve(null);
+          }
+          return load().then(function () {
+            return navigator.credentials.get(options);
+          });
+        }
+        if (originalGet) { return originalGet(options); }
+        return Promise.reject(new Error(
+          'Jenis kredensial ini tidak didukung.'));
+      };
+    })();
+    """
+
+    /// Stub peta: menangkap window.L/window.maplibregl sejak
+    /// documentStart (konstruktor Map/Marker dibungkus pencatat
+    /// kecil) dan kontainer peta di DOM, lalu meminta skrip
+    /// peta penuh. Instance yang terlanjur dibuat sebelum
+    /// skrip penuh tiba dicatat di __semogaMapPending dan
+    /// didaftarkan skrip penuh saat ia jalan, jadi marker/
+    /// pusat/zoom tidak hilang karena pemuatan malas ini.
+    private static let nativeMapStubScript = """
+    (function () {
+      if (window.__semogaNativeMapInstalled ||
+          window.__semogaNativeMapStub) { return; }
+      window.__semogaNativeMapStub = true;
+      var pending = window.__semogaMapPending =
+        { maps: [], markers: [] };
+      var loadRequested = false;
+      function load() {
+        if (loadRequested) { return; }
+        loadRequested = true;
+        window.__semogaLazyLoad('nativeMap');
+      }
+      function wrapLeaflet(L) {
+        if (!L || typeof L.map !== 'function' ||
+            L.__semogaMapStubWrapped) { return L; }
+        try {
+          Object.defineProperty(L, '__semogaMapStubWrapped',
+            { value: true, configurable: true });
+        } catch (e) { L.__semogaMapStubWrapped = true; }
+        var originalMap = L.map;
+        L.map = function () {
+          var map = originalMap.apply(this, arguments);
+          try {
+            var target = arguments[0];
+            var el = typeof target === 'string'
+              ? document.getElementById(target) : target;
+            if (!el && map && map.getContainer) {
+              el = map.getContainer();
+            }
+            if (el) {
+              pending.maps.push(
+                { el: el, map: map, kind: 'leaflet' });
+            }
+          } catch (e) {}
+          load();
+          return map;
+        };
+        return L;
+      }
+      function wrapMapLibre(gl) {
+        if (!gl || typeof gl.Map !== 'function' ||
+            gl.__semogaMapStubWrapped) { return gl; }
+        try {
+          Object.defineProperty(gl, '__semogaMapStubWrapped',
+            { value: true, configurable: true });
+        } catch (e) { gl.__semogaMapStubWrapped = true; }
+        var OriginalMap = gl.Map;
+        function WrappedMap(options) {
+          var map = new OriginalMap(options);
+          try {
+            var el = map.getContainer ? map.getContainer() : null;
+            if (!el && options && options.container) {
+              el = typeof options.container === 'string'
+                ? document.getElementById(options.container)
+                : options.container;
+            }
+            if (el) {
+              pending.maps.push(
+                { el: el, map: map, kind: 'maplibre' });
+            }
+          } catch (e) {}
+          load();
+          return map;
+        }
+        WrappedMap.prototype = OriginalMap.prototype;
+        Object.keys(OriginalMap).forEach(function (key) {
+          WrappedMap[key] = OriginalMap[key];
+        });
+        gl.Map = WrappedMap;
+        if (typeof gl.Marker === 'function') {
+          var OriginalMarker = gl.Marker;
+          function WrappedMarker(options) {
+            var marker = new OriginalMarker(options);
+            try {
+              var element = marker.getElement
+                ? marker.getElement()
+                : (options && options.element) || null;
+              pending.markers.push(
+                { marker: marker, element: element });
+              if (pending.markers.length > 500) {
+                pending.markers.splice(0,
+                  pending.markers.length - 500);
+              }
+            } catch (e) {}
+            return marker;
+          }
+          WrappedMarker.prototype = OriginalMarker.prototype;
+          Object.keys(OriginalMarker).forEach(function (key) {
+            WrappedMarker[key] = OriginalMarker[key];
+          });
+          gl.Marker = WrappedMarker;
+        }
+        return gl;
+      }
+      var currentL = window.L;
+      if (currentL) { wrapLeaflet(currentL); load(); }
+      try {
+        Object.defineProperty(window, 'L', {
+          configurable: true, enumerable: true,
+          get: function () { return currentL; },
+          set: function (value) {
+            currentL = wrapLeaflet(value);
+            if (value) { load(); }
+          }
+        });
+      } catch (e) {}
+      var currentGL = window.maplibregl;
+      if (currentGL) { wrapMapLibre(currentGL); load(); }
+      try {
+        Object.defineProperty(window, 'maplibregl', {
+          configurable: true, enumerable: true,
+          get: function () { return currentGL; },
+          set: function (value) {
+            currentGL = wrapMapLibre(value);
+            if (value) { load(); }
+          }
+        });
+      } catch (e) {}
+      var MAP_SELECTOR = '.leaflet-container, .maplibregl-map, ' +
+        '#sales-map, #liveMap, #trip-map, ' +
+        'iframe[src*="openstreetmap"]';
+      function checkDom() {
+        try {
+          if (document.querySelector(MAP_SELECTOR)) { load(); }
+        } catch (e) {}
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', checkDom);
+      } else {
+        checkDom();
+      }
+      window.addEventListener('load', checkDom);
+      try {
+        new MutationObserver(function (mutations) {
+          if (loadRequested) { return; }
+          for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var node = added[j];
+              if (node.nodeType !== 1) { continue; }
+              var cls = (node.className &&
+                node.className.toString()) || '';
+              if (cls.indexOf('leaflet-container') >= 0 ||
+                  cls.indexOf('maplibregl-map') >= 0 ||
+                  node.id === 'sales-map' ||
+                  node.id === 'liveMap' ||
+                  node.id === 'trip-map') {
+                load();
+                return;
+              }
+              if (node.querySelector &&
+                  node.querySelector(MAP_SELECTOR)) {
+                load();
+                return;
+              }
+            }
+          }
+        }).observe(document.documentElement,
+          { childList: true, subtree: true });
+      } catch (e) {}
+    })();
+    """
+
     /// Polyfill Web Bluetooth (v1.1.23): WKWebView tidak punya
     /// navigator.bluetooth, jadi POS tidak bisa menyambung printer
     /// thermal Bluetooth (RPP02N) dari iOS. Polyfill ini meniru
@@ -4724,7 +5055,9 @@ struct WebView: UIViewRepresentable {
       // tanpa ketukan/mutasi yang terbaca tetap membuat strip
       // menyatu backdrop paling lambat 2 detik kemudian;
       // dedupe membuat laporan yang sama tidak terkirim.
-      setInterval(send, 2000);
+      setInterval(function () {
+        if (!document.hidden) { send(); }
+      }, 2000);
     })();
     """
 
@@ -6323,7 +6656,9 @@ struct WebView: UIViewRepresentable {
       // Detak penyembuh: keadaan fokus/keyboard yang macet
       // (elemen hilang via PJAX, bfcache, baseline viewport) pulih
       // sendiri paling lambat 1 detik.
-      setInterval(function () { detect(); }, 1000);
+      setInterval(function () {
+        if (!document.hidden) { detect(); }
+      }, 1000);
       window.addEventListener('pageshow', function () {
         lastSent = '';
         scheduleDetect(0);
@@ -6395,40 +6730,25 @@ struct WebView: UIViewRepresentable {
     (function () {
       if (window.__semogaPrefetchInstalled) { return; }
       window.__semogaPrefetchInstalled = true;
+      // Prefetch hemat (v1.1.57). Cara lama (v1.1.44) justru
+      // memperlambat: tiap halaman selesai dimuat, ia
+      // me-fetch ulang sampai 60 aset statis (CSS/JS/gambar)
+      // untuk Cache Storage yang tidak pernah dipakai
+      // WKWebView menyajikan halaman, plus fetch HTML penuh
+      // sampai 8 halaman menu navbar. Semua itu berebut
+      // koneksi/CPU/server PHP dengan ketukan menu berikutnya
+      // — persis yang membuat pindah menu terasa kalah ngebut
+      // dari PWA. Sekarang tidak ada fetch latar belakang:
+      // hanya <link rel=prefetch> (prioritas terendah, browser
+      // yang mengatur, dibatalkan sendiri bila navigasi
+      // sungguhan jalan) untuk halaman menu navbar saat idle
+      // dan tautan yang disentuh, plus preconnect ke origin
+      // lintas-domain yang sudah dipakai halaman ini supaya
+      // halaman berikutnya tidak membayar DNS/TLS lagi.
+      // Navigasi sungguhan selalu memuat dari server
+      // mengikuti header cache-nya: data tetap fresh.
       var BLOCKED = ['logout', 'keluar', 'delete', 'hapus',
                      'sign-out', 'signout'];
-      var STATIC_RE =
-        /\\.(css|js|mjs|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf)(\\?|$)/i;
-      // --- Aset statis stale-while-revalidate ---
-      function cacheStaticAssets() {
-        if (!window.caches) { return; }
-        try {
-          var urls = [];
-          var seen = {};
-          document.querySelectorAll(
-            'link[rel="stylesheet"][href], script[src], img[src]'
-          ).forEach(function (el) {
-            var u = el.href || el.src || '';
-            if (!u || seen[u] || !STATIC_RE.test(u)) { return; }
-            seen[u] = true;
-            urls.push(u);
-          });
-          if (!urls.length) { return; }
-          caches.open('wms-static-v1').then(function (cache) {
-            urls.slice(0, 60).forEach(function (u) {
-              cache.match(u).then(function (hit) {
-                // Selalu revalidate di latar belakang.
-                fetch(u, { credentials: 'same-origin' })
-                  .then(function (res) {
-                    if (res && res.ok) { cache.put(u, res.clone()); }
-                  }).catch(function () {});
-                return hit;
-              }).catch(function () {});
-            });
-          }).catch(function () {});
-        } catch (e) {}
-      }
-      // --- Prefetch halaman menu navbar role ---
       var warmed = {};
       function warmPage(href) {
         if (!href || warmed[href]) { return; }
@@ -6442,32 +6762,46 @@ struct WebView: UIViewRepresentable {
         try {
           var link = document.createElement('link');
           link.rel = 'prefetch';
+          link.as = 'document';
           link.href = href;
           document.head.appendChild(link);
         } catch (e) {}
-        // fetch menghangatkan koneksi + cache HTTP server;
-        // hasil HTML-nya tidak dipakai sebagai data final.
+      }
+      function preconnectOrigins() {
         try {
-          fetch(href, { credentials: 'same-origin',
-                        cache: 'default',
-                        headers: { 'X-Semoga-Prefetch': '1' } })
-            .then(function (r) { return r && r.text(); })
-            .catch(function () {});
+          var seen = {};
+          var entries = performance.getEntriesByType
+            ? performance.getEntriesByType('resource') : [];
+          for (var i = 0; i < entries.length; i++) {
+            var origin = '';
+            try {
+              origin = new URL(entries[i].name).origin;
+            } catch (e) {}
+            if (!origin || origin === window.location.origin ||
+                seen[origin]) { continue; }
+            seen[origin] = true;
+            var link = document.createElement('link');
+            link.rel = 'preconnect';
+            link.href = origin;
+            link.crossOrigin = 'anonymous';
+            document.head.appendChild(link);
+          }
         } catch (e) {}
       }
       var ran = false;
       function run() {
         if (ran) { return; }
         ran = true;
-        cacheStaticAssets();
+        preconnectOrigins();
         var links = document.querySelectorAll(
           'nav.mobile-bottom-nav a[href]');
         for (var i = 0; i < links.length && i < 8; i++) {
           warmPage(links[i].href || '');
         }
       }
-      // Sentuh menu = niat pindah: hangatkan halaman itu
-      // seketika, sebelum ketukan selesai.
+      // Sentuh tautan = niat pindah: prefetch halaman itu
+      // seketika (prioritas rendah, tanpa fetch duplikat yang
+      // berebut dengan navigasi sungguhannya).
       document.addEventListener('pointerdown', function (e) {
         var a = e.target && e.target.closest
           ? e.target.closest('a[href]') : null;
@@ -6475,9 +6809,9 @@ struct WebView: UIViewRepresentable {
       }, true);
       function schedule() {
         if (window.requestIdleCallback) {
-          window.requestIdleCallback(run, { timeout: 1500 });
+          window.requestIdleCallback(run, { timeout: 2000 });
         } else {
-          setTimeout(run, 800);
+          setTimeout(run, 1000);
         }
       }
       if (document.readyState === 'complete') { schedule(); }
@@ -7981,17 +8315,29 @@ struct WebView: UIViewRepresentable {
           childList: true, subtree: true
         });
       }
-      setInterval(function () {
-        // Optimisasi v1.1.38: halaman tanpa peta tidak
-        // dipindai berkala; mutasi node peta baru tetap
-        // tertangkap observer di atas.
-        if (!Object.keys(entries).length &&
-            !document.querySelector(
-              '.leaflet-container, .maplibregl-map, #sales-map, ' +
-              '#liveMap, #trip-map, ' +
-              'iframe[src*="openstreetmap"]')) {
-          return;
+      // Instance yang dibuat sebelum skrip penuh tiba dicatat
+      // stub peta (v1.1.57); daftarkan sekarang supaya pusat/
+      // zoom/marker-nya persis seperti tangkapan langsung.
+      try {
+        var pendingMaps = window.__semogaMapPending;
+        if (pendingMaps) {
+          (pendingMaps.maps || []).forEach(function (item) {
+            register(item.el, item.map, item.kind);
+          });
+          (pendingMaps.markers || []).forEach(function (item) {
+            capturedMarkers.push(item);
+          });
+          window.__semogaMapPending = null;
         }
+      } catch (e) {}
+      setInterval(function () {
+        // Halaman tanpa peta tidak dipindai berkala sama
+        // sekali (v1.1.57; sebelumnya querySelector kontainer
+        // tetap jalan tiap 700ms di semua halaman). Mutasi
+        // node peta baru tertangkap observer di atas, dan
+        // stub peta memuat skrip ini begitu kontainer muncul.
+        if (document.hidden) { return; }
+        if (!Object.keys(entries).length) { return; }
         syncAll(false);
       }, 700);
       if (document.readyState === 'loading') {
@@ -8264,12 +8610,11 @@ struct WebView: UIViewRepresentable {
             // laporan pengguna. Snapshot reload ditahan sampai
             // didFinish + pemeriksaan kesiapan konten.
             if snapshotOverlay != nil, !snapshotIsReload {
-                snapshotTimeout?.cancel()
-                let fade = DispatchWorkItem { [weak self] in
-                    self?.fadeOutSnapshotOverlay()
-                }
-                snapshotTimeout = fade
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: fade)
+                // Fade dimulai SEGERA saat commit (v1.1.57;
+                // dulu ditunda 0,08 detik): halaman baru mulai
+                // terlukis di commit, menahan snapshot sesudah
+                // itu hanya membuat pindah menu terasa lambat.
+                fadeOutSnapshotOverlay()
             }
         }
 
@@ -8443,7 +8788,7 @@ struct WebView: UIViewRepresentable {
             // Reload dilepas lebih halus (0,28 detik) daripada
             // pindah menu (0,12 detik): halaman yang sama muncul
             // kembali, bukan halaman lain yang menggantikan.
-            let duration = snapshotIsReload ? 0.28 : 0.12
+            let duration = snapshotIsReload ? 0.28 : 0.10
             snapshotOverlay = nil
             snapshotIsReload = false
             snapshotShownAt = nil
@@ -9092,6 +9437,29 @@ struct WebView: UIViewRepresentable {
                     playScanTapHaptic()
                 } else {
                     handleScannerMessage()
+                }
+                return
+            }
+            // Pemuatan malas bridge berat (v1.1.57): stub
+            // meminta skrip penuhnya disuntik sekali, lalu
+            // panggilan aslinya diteruskan stub ke sana.
+            if (message.body as? [String: Any])?["action"]
+                as? String == "__load" {
+                let script: String?
+                switch message.name {
+                case "bluetooth": script = WebView.bluetoothBridgeScript
+                case "passkey": script = WebView.passkeyBridgeScript
+                case "nativeMap": script = WebView.nativeMapBridgeScript
+                default: script = nil
+                }
+                if let script = script {
+                    webView?.evaluateJavaScript(script) {
+                        [weak self] _, _ in
+                        self?.webView?.evaluateJavaScript(
+                            "window.__semogaLazyReady_\(message.name) && " +
+                            "window.__semogaLazyReady_\(message.name)();",
+                            completionHandler: nil)
+                    }
                 }
                 return
             }

@@ -72,6 +72,25 @@ struct NativeBottomBarView: View {
     /// Pill aktif besar ala Shisen (v1.1.38): satu pill yang
     /// berpindah antar menu dengan matchedGeometryEffect.
     @Namespace private var pillNamespace
+    /// Pill optimistis (v1.1.57): pill berpindah SEGERA saat
+    /// menu diketuk, tidak menunggu halaman tujuan selesai
+    /// dimuat dan bridge melaporkan menu aktif barunya —
+    /// jeda itulah yang membuat pindah menu terasa lambat
+    /// dibanding PWA walau halamannya sendiri cepat. Keadaan
+    /// webapp tetap yang memutuskan akhir: begitu laporan
+    /// menu aktif cocok, optimisme dilepas; bila dalam
+    /// 6 detik tidak cocok (mis. Dropship membuka popup,
+    /// bukan pindah halaman), pill kembali ke menu aktif
+    /// menurut webapp.
+    @State private var optimisticIndex: Int?
+    @State private var optimisticToken = 0
+
+    private func isActive(_ item: NativeBottomBarItem) -> Bool {
+        if let optimisticIndex = optimisticIndex {
+            return item.index == optimisticIndex
+        }
+        return item.active
+    }
 
     // Geometri kapsul/pill (v1.1.42, koreksi pengguna): pill
     // aktif oval MEMANJANG mengikuti lebar item, bukan lingkaran,
@@ -182,21 +201,46 @@ struct NativeBottomBarView: View {
         .padding(.bottom, 14)
         .animation(.spring(response: 0.35, dampingFraction: 0.85),
                    value: state.items)
+        .onChange(of: state.items) { items in
+            // Laporan webapp sudah cocok dengan ketukan:
+            // optimisme selesai, keadaan asli yang tampil.
+            if let optimisticIndex = optimisticIndex,
+               items.contains(where: {
+                   $0.index == optimisticIndex && $0.active
+               }) {
+                self.optimisticIndex = nil
+            }
+        }
     }
 
     private func itemView(_ item: NativeBottomBarItem) -> some View {
         Button {
+            optimisticToken += 1
+            let token = optimisticToken
+            withAnimation(
+                .spring(response: 0.35, dampingFraction: 0.85)) {
+                optimisticIndex = item.index
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                if optimisticToken == token {
+                    withAnimation(
+                        .spring(response: 0.35,
+                                dampingFraction: 0.85)) {
+                        optimisticIndex = nil
+                    }
+                }
+            }
             onTap(item)
         } label: {
             // Ikon (24) + jarak 2 + label (13) = 39, tepat di
             // tengah pill 50 dengan ruang sama atas dan bawah.
             VStack(spacing: 2) {
-                Image(systemName: item.active
+                Image(systemName: isActive(item)
                       ? (item.activeIcon.isEmpty ? item.icon
                                                  : item.activeIcon)
                       : item.icon)
                     .font(.system(size: iconSize,
-                                  weight: item.active ? .semibold
+                                  weight: isActive(item) ? .semibold
                                                       : .regular))
                     .frame(height: 24)
                     .overlay(alignment: .topTrailing) {
@@ -212,13 +256,13 @@ struct NativeBottomBarView: View {
                     }
                 Text(item.label)
                     .font(.system(size: labelSize,
-                                  weight: item.active ? .bold : .medium))
+                                  weight: isActive(item) ? .bold : .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .allowsTightening(true)
                     .frame(height: 13)
             }
-            .foregroundColor(item.active ? activeColor : inactiveColor)
+            .foregroundColor(isActive(item) ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
             .frame(height: pillHeight)
             .background {
@@ -231,7 +275,7 @@ struct NativeBottomBarView: View {
                 // lingkaran; selisihnya dengan radius kapsul 26
                 // sama dengan inset, jadi sudutnya konsentris.
                 // Berpindah mulus antar menu.
-                if item.active {
+                if isActive(item) {
                     RoundedRectangle(cornerRadius: pillRadius,
                                      style: .continuous)
                         .fill(activePillColor)
@@ -246,6 +290,6 @@ struct NativeBottomBarView: View {
         .accessibilityLabel(item.badge.isEmpty
                             ? item.label
                             : "\(item.label), \(item.badge)")
-        .accessibilityAddTraits(item.active ? [.isSelected] : [])
+        .accessibilityAddTraits(isActive(item) ? [.isSelected] : [])
     }
 }
