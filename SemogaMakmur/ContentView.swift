@@ -13,6 +13,13 @@ struct ContentView: View {
     /// navigasi (v1.1.4). Nil sebelum halaman pertama terdeteksi:
     /// ikuti mode sistem.
     @State private var pageIsDark: Bool?
+    /// Warna backdrop modal/popup webapp yang sedang terbuka
+    /// (v1.1.37), dilaporkan bridge tema. Strip status bar (dan
+    /// header native) dicampur warna ini di atas palette halaman
+    /// supaya area atas ikut digelapkan backdrop seperti halaman
+    /// di belakang modal; nil saat tidak ada modal, strip kembali
+    /// ke warna header/tema halaman.
+    @State private var modalBackdrop: UIColor?
     /// Keadaan header halaman saat ini (layout utama/mobile/login),
     /// dilaporkan bridge header. Dipertahankan selama navigasi sampai
     /// halaman baru terdeteksi, supaya header native tidak berkedip
@@ -42,10 +49,28 @@ struct ContentView: View {
     /// (header utama webapp); gelap halaman mobile/login = navy
     /// #0F1D3A (header halaman mobile webapp).
     private var stripColor: UIColor {
-        guard isDark else { return .white }
-        return headerState.showsNativeHeader
-            ? UIColor(red: 0x1E / 255, green: 0x29 / 255, blue: 0x3B / 255, alpha: 1)
-            : UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
+        let base: UIColor
+        if !isDark {
+            base = .white
+        } else {
+            base = headerState.showsNativeHeader
+                ? UIColor(red: 0x1E / 255, green: 0x29 / 255, blue: 0x3B / 255, alpha: 1)
+                : UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
+        }
+        // Modal terbuka (v1.1.37): campur backdrop di atas warna
+        // dasar, persis seperti backdrop web menggelapkan halaman
+        // di belakang modal. Ikon status bar mengikuti luminansi
+        // hasil campuran lewat themeColorScheme di bawah.
+        guard let backdrop = modalBackdrop else { return base }
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+        base.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        backdrop.getRed(&fr, green: &fg, blue: &fb, alpha: &fa)
+        let a = min(max(fa, 0), 1)
+        return UIColor(red: fr * a + br * (1 - a),
+                       green: fg * a + bg * (1 - a),
+                       blue: fb * a + bb * (1 - a),
+                       alpha: 1)
     }
 
     /// Skema warna mengikuti luminansi tema webapp: tema gelap membuat
@@ -90,8 +115,11 @@ struct ContentView: View {
                                 loadError = nil
                             },
                             themeColor: stripColor,
-                            onThemeColor: { dark in
+                            onThemeColor: { dark, backdrop in
                                 if pageIsDark != dark { pageIsDark = dark }
+                                if modalBackdrop != backdrop {
+                                    modalBackdrop = backdrop
+                                }
                             },
                             onHeaderState: { state in
                                 headerState = state
@@ -120,6 +148,18 @@ struct ContentView: View {
                         .ignoresSafeArea(.container, edges: headerState.layout == .login
                             ? [.top, .bottom, .leading, .trailing]
                             : [.bottom, .leading, .trailing])
+                        // Safe area KEYBOARD juga diabaikan (v1.1.36):
+                        // WKWebView sudah menangani keyboard sendiri
+                        // (visual viewport menyusut, input digeser ke
+                        // atas keyboard) seperti Safari. Bila SwiftUI
+                        // ikut mengecilkan frame webview setinggi
+                        // keyboard, penyusutannya dobel dan sisanya
+                        // tampil sebagai area putih kosong lebar di
+                        // antara konten dan bilah aksesori keyboard
+                        // (laporan Daftar Barang, keyboard terbuka).
+                        // Dengan ini konten rapat sampai bilah
+                        // aksesori Done bawaan iOS.
+                        .ignoresSafeArea(.keyboard, edges: .bottom)
                 }
 
                 // Navbar bawah native (v1.1.30, dinamis v1.1.31),
@@ -144,6 +184,11 @@ struct ContentView: View {
                             })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
+                    // Kapsul sembunyi saat keyboard terbuka; posisinya
+                    // tidak boleh ikut terdorong safe area keyboard
+                    // supaya animasi kembali sesudah keyboard tutup
+                    // tetap dari tepi bawah layar (v1.1.36).
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                     .offset(y: bottomBarState.isVisible ? 0 : 110)
                     .opacity(bottomBarState.isVisible ? 1 : 0)
                     .allowsHitTesting(bottomBarState.isVisible)

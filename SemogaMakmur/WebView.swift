@@ -60,7 +60,8 @@ struct WebView: UIViewRepresentable {
     /// warna lain saat pindah halaman.
     var themeColor: UIColor
     /// Dipanggil saat mode terang/gelap halaman berubah.
-    var onThemeColor: (Bool) -> Void
+    /// (mode gelap, warna backdrop modal terbuka atau nil).
+    var onThemeColor: (Bool, UIColor?) -> Void
     /// Dipanggil saat keadaan header halaman terdeteksi/berubah
     /// (layout utama vs mobile khusus vs login, avatar, titik lonceng).
     var onHeaderState: (NativeHeaderState) -> Void
@@ -3493,6 +3494,12 @@ struct WebView: UIViewRepresentable {
     /// Mode dibaca dari penanda eksplisit webapp (class/data-theme
     /// gelap/terang di html/body), lalu luminansi latar body, lalu
     /// meta theme-color, terakhir prefers-color-scheme.
+    /// v1.1.37: bridge ini juga melaporkan modal/popup yang sedang
+    /// terbuka beserta warna backdrop-nya, supaya strip status bar
+    /// native ikut digelapkan backdrop seperti halaman di belakang
+    /// modal (laporan popup Pengaturan Printer Kasir di POS: strip
+    /// atas tetap putih terang padahal halaman sudah digelapkan).
+    /// Modal tutup: strip kembali ke warna palette halaman.
     private static let themeBridgeScript = """
     (function () {
       if (window.__semogaThemeInstalled) { return; }
@@ -3572,16 +3579,124 @@ struct WebView: UIViewRepresentable {
           return window.matchMedia('(prefers-color-scheme: dark)').matches;
         } catch (e) { return false; }
       }
+      // --- Modal/popup terbuka + warna backdrop (v1.1.37) ---
+      // Warna backdrop dibaca apa adanya (rgba + opacity elemen),
+      // native yang mencampurnya di atas warna strip palette.
+      function parseColorAlpha(text) {
+        if (!text) { return null; }
+        text = String(text).trim().toLowerCase();
+        var m = text.match(/^rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([0-9.]+)\\s*)?\\)$/);
+        if (m) {
+          return {
+            r: +m[1], g: +m[2], b: +m[3],
+            a: m[4] === undefined ? 1 : parseFloat(m[4])
+          };
+        }
+        var hex = parseColor(text);
+        if (hex) { hex.a = 1; return hex; }
+        return null;
+      }
+      function isVisible(el) {
+        if (!el || !el.isConnected) { return false; }
+        var style = window.getComputedStyle ? getComputedStyle(el) : null;
+        if (style) {
+          if (style.display === 'none' || style.visibility === 'hidden') {
+            return false;
+          }
+          if (parseFloat(style.opacity || '1') <= 0.01) { return false; }
+        }
+        var rect = el.getBoundingClientRect
+          ? el.getBoundingClientRect() : null;
+        if (rect && (rect.width <= 0 || rect.height <= 0)) { return false; }
+        return true;
+      }
+      function backdropColorOf(el) {
+        var style = window.getComputedStyle ? getComputedStyle(el) : null;
+        if (!style) { return null; }
+        var color = parseColorAlpha(style.backgroundColor);
+        if (!color) { return null; }
+        var opacity = parseFloat(style.opacity || '1');
+        if (isNaN(opacity)) { opacity = 1; }
+        color.a = color.a * opacity;
+        return color.a >= 0.05 ? color : null;
+      }
+      // Backdrop terlihat: elemen backdrop Bootstrap/custom.
+      function visibleBackdrop() {
+        var els = document.querySelectorAll(
+          '.modal-backdrop, .backdrop, .overlay-backdrop, ' +
+          '[class*="backdrop" i]');
+        for (var i = 0; i < els.length; i++) {
+          if (!isVisible(els[i])) { continue; }
+          var color = backdropColorOf(els[i]);
+          if (color) { return color; }
+        }
+        return null;
+      }
+      // Modal/dialog/popup/sheet yang benar-benar terbuka dan cukup
+      // besar (toast kecil bukan modal). Modal scanner/kamera web
+      // yang disembunyikan bridge native display:none, jadi tidak
+      // terhitung; sesi native-nya sendiri full-screen.
+      function openModal() {
+        var els = document.querySelectorAll(
+          '.modal, [role="dialog"], dialog[open], .popup, .sheet, ' +
+          '[class*="modal" i], [class*="overlay" i]');
+        var vw = window.innerWidth || 0;
+        // Lintasan pertama: wadah modal custom yang sekaligus
+        // backdrop-nya (latar rgba tembus pandang menutupi hampir
+        // seluruh layar) — warnanya yang dipakai, bukan default.
+        // Sheet putih di dalamnya tidak boleh mendahului overlay-nya.
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          if (!isVisible(el)) { continue; }
+          var rect = el.getBoundingClientRect
+            ? el.getBoundingClientRect() : null;
+          var color = backdropColorOf(el);
+          if (color && color.a < 0.95 && rect && vw > 0 &&
+              rect.width >= vw * 0.8) {
+            return color;
+          }
+        }
+        for (var j = 0; j < els.length; j++) {
+          var modal = els[j];
+          if (!isVisible(modal)) { continue; }
+          var mrect = modal.getBoundingClientRect
+            ? modal.getBoundingClientRect() : null;
+          if (mrect && vw > 0 && mrect.width < vw * 0.4) { continue; }
+          return { r: 0, g: 0, b: 0, a: 0.5 };
+        }
+        return null;
+      }
+      function modalBackdrop() {
+        var rootCls = ' ' + ((document.documentElement &&
+          document.documentElement.className) || '') + ' ' +
+          ((document.body && document.body.className) || '') + ' ';
+        // Scanner/kamera foto native full-screen menutupi strip;
+        // modal web di belakangnya sedang disembunyikan bridge.
+        if (rootCls.indexOf(' semoga-native-scanning ') !== -1 ||
+            rootCls.indexOf(' semoga-native-photo ') !== -1) {
+          return null;
+        }
+        return visibleBackdrop() || openModal();
+      }
       var sendTimer = null;
       function send() {
         if (sendTimer) { return; }
         sendTimer = setTimeout(function () {
           sendTimer = null;
           var dark = detectDark();
-          if (dark === lastSent) { return; }
-          lastSent = dark;
+          var backdrop = modalBackdrop();
+          var key = dark + '|' + (backdrop
+            ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
+              backdrop.a.toFixed(3)
+            : 'none');
+          if (key === lastSent) { return; }
+          lastSent = key;
           try {
-            window.webkit.messageHandlers.theme.postMessage({ dark: dark });
+            window.webkit.messageHandlers.theme.postMessage({
+              dark: dark,
+              modalOpen: !!backdrop,
+              backdrop: backdrop
+            });
           } catch (e) {}
         }, 120);
       }
@@ -3592,6 +3707,14 @@ struct WebView: UIViewRepresentable {
           var opts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-bs-theme'] };
           observer.observe(document.documentElement, opts);
           if (document.body) { observer.observe(document.body, opts); }
+          // Modal dibuka/ditutup lewat class/style/childList di
+          // kedalaman berapa pun (v1.1.37); send() ter-throttle
+          // 120ms dan dedupe, jadi mutasi halaman yang ramai
+          // (heartbeat POS) tidak membanjiri native.
+          observer.observe(document.documentElement, {
+            childList: true, subtree: true,
+            attributes: true, attributeFilter: ['class', 'style', 'open']
+          });
         } catch (e) {}
         try {
           var mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -4616,9 +4739,26 @@ struct WebView: UIViewRepresentable {
           'html.semoga-native-bottom-bar ' +
           '[data-semoga-native-empty-spacer] {' +
           'display:none !important;}' +
-          'html.semoga-native-bottom-bar.semoga-keyboard-open ' +
+          'html.semoga-keyboard-open ' +
           '[data-semoga-native-spacer] {' +
-          'padding-bottom:0 !important;margin-bottom:0 !important;}';
+          'padding-bottom:0 !important;margin-bottom:0 !important;}' +
+          // Area putih di atas keyboard (v1.1.36): padding bawah
+          // halaman untuk navbar (92-110px di body/kontainer)
+          // dinolkan selama keyboard terbuka di halaman apa pun,
+          // termasuk halaman tanpa navbar yang tidak melewati
+          // markSpacers. Pulih sendiri saat keyboard tutup
+          // (class dilepas). Konten jadi rapat sampai bilah
+          // aksesori keyboard, tanpa ruang kosong.
+          'html.semoga-keyboard-open body,' +
+          'html.semoga-keyboard-open main,' +
+          'html.semoga-keyboard-open .content,' +
+          'html.semoga-keyboard-open .content-wrapper,' +
+          'html.semoga-keyboard-open .page-content,' +
+          'html.semoga-keyboard-open .main-content {' +
+          'padding-bottom:0 !important;margin-bottom:0 !important;}' +
+          'html.semoga-keyboard-open ' +
+          '[data-semoga-native-empty-spacer] {' +
+          'display:none !important;}';
         (document.head || document.documentElement).appendChild(style);
       }
       function markSpacers() {
@@ -4759,9 +4899,19 @@ struct WebView: UIViewRepresentable {
           currentItemEls = [];
           clearMarks();
           html.classList.remove('semoga-native-bottom-bar');
-          html.classList.remove('semoga-keyboard-open');
+          // Halaman tanpa navbar tetap perlu class keyboard
+          // (v1.1.36): padding bawah halaman dinolkan selama
+          // keyboard terbuka supaya tidak ada area putih kosong
+          // di atas keyboard. Kapsul tetap tidak tampil
+          // (hasNav false); keyboardOpen dilaporkan apa adanya.
+          var keyboardNoNav = keyboardIsOpen();
+          if (keyboardNoNav) {
+            html.classList.add('semoga-keyboard-open');
+          } else {
+            html.classList.remove('semoga-keyboard-open');
+          }
           send({ hasNav: false, items: [], authPage: isAuthPage(),
-                 keyboardOpen: false, scrollHidden: false,
+                 keyboardOpen: keyboardNoNav, scrollHidden: false,
                  scannerOpen: scannerOpen });
           return;
         }
@@ -5908,7 +6058,7 @@ struct WebView: UIViewRepresentable {
         var loadedURL: URL?
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
-        private let onThemeColor: (Bool) -> Void
+        private let onThemeColor: (Bool, UIColor?) -> Void
         private let onHeaderState: (NativeHeaderState) -> Void
         private let onBottomBarState: (NativeBottomBarState) -> Void
 
@@ -5990,7 +6140,7 @@ struct WebView: UIViewRepresentable {
 
         init(onLoadFailure: @escaping (Error) -> Void,
              onLoadSuccess: @escaping () -> Void,
-             onThemeColor: @escaping (Bool) -> Void,
+             onThemeColor: @escaping (Bool, UIColor?) -> Void,
              onHeaderState: @escaping (NativeHeaderState) -> Void,
              onBottomBarState: @escaping (NativeBottomBarState) -> Void) {
             self.onLoadFailure = onLoadFailure
@@ -6587,8 +6737,25 @@ struct WebView: UIViewRepresentable {
 
         private func handleThemeMessage(_ body: [String: Any]) {
             guard let dark = (body["dark"] as? NSNumber)?.boolValue else { return }
+            // Backdrop modal terbuka (v1.1.37): warna rgba apa adanya
+            // dari bridge tema; ContentView mencampurnya di atas
+            // warna strip palette. Modal tutup: nil, strip kembali
+            // ke warna header/tema halaman.
+            var backdrop: UIColor?
+            if let raw = body["backdrop"] as? [String: Any],
+               let r = (raw["r"] as? NSNumber)?.doubleValue,
+               let g = (raw["g"] as? NSNumber)?.doubleValue,
+               let b = (raw["b"] as? NSNumber)?.doubleValue,
+               let a = (raw["a"] as? NSNumber)?.doubleValue,
+               a > 0 {
+                backdrop = UIColor(
+                    red: CGFloat(min(max(r, 0), 255)) / 255,
+                    green: CGFloat(min(max(g, 0), 255)) / 255,
+                    blue: CGFloat(min(max(b, 0), 255)) / 255,
+                    alpha: CGFloat(min(max(a, 0), 1)))
+            }
             DispatchQueue.main.async { [weak self] in
-                self?.onThemeColor(dark)
+                self?.onThemeColor(dark, backdrop)
             }
         }
 
