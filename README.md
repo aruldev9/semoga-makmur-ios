@@ -1717,3 +1717,26 @@ SemogaMakmur/
   string multilini di semua file Swift: backslash
   tunggal tersisa 0, jadi error kelas ini tidak
   muncul lagi di bridge JS lain.
+
+## Perbaikan v1.1.89
+
+- **Overlay feedback Scan Out / Sortir Pengiriman tampil di
+  kamera native**: cara lama hanya membaca dua ID tebakan
+  (`#scannerFeedback.visible`, `#statusToast`) sehingga
+  feedback duplikat/tidak ditemukan webapp tidak pernah
+  sampai ke kamera. Sekarang hasil dibaca dari respons AJAX
+  webapp (fetch/XHR, JSON status/message), elemen
+  feedback/toast/alert apa pun yang baru muncul/berubah
+  dibanding baseline sebelum injeksi, dan elemen berteks
+  frasa hasil (duplikat, tidak ditemukan, berhasil, dll.)
+  — dipantau poll 100 ms + MutationObserver sampai 8 detik
+  sesudah injeksi. Notifikasinya tampil langsung sebagai
+  overlay kartu besar di tengah kamera seperti modul
+  webapp-nya (hijau berhasil, kuning duplikat, merah tidak
+  ditemukan), denyutan mengikuti hasil.
+- **Continuous hanya modul yang butuh**: POS tambah barang,
+  Scan Out, dan Sortir Pengiriman scan beruntun tanpa
+  keluar kamera (keluar hanya lewat X), seperti scanner
+  pada umumnya. Modul scanner lain sekali scan langsung
+  keluar seperti semula. Konteks continuous ditentukan
+  bridge JS dari path/judul halaman.
