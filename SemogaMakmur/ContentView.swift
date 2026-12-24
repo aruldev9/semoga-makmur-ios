@@ -18,6 +18,13 @@ struct ContentView: View {
     /// halaman baru terdeteksi, supaya header native tidak berkedip
     /// muncul-hilang saat pindah halaman layout utama.
     @State private var headerState = NativeHeaderState()
+    /// Keadaan navbar bawah halaman saat ini (punya navbar web
+    /// atau tidak, menu aktif, keyboard, auto-hide scroll),
+    /// dilaporkan bridge navbar bawah (v1.1.30). Dipertahankan
+    /// selama navigasi sampai halaman baru terdeteksi supaya
+    /// kapsul native tidak berkedip muncul-hilang pindah menu;
+    /// menuju login/PIN disembunyikan lebih awal dari petunjuk URL.
+    @State private var bottomBarState = NativeBottomBarState()
     @StateObject private var webController = WebViewController()
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -88,6 +95,9 @@ struct ContentView: View {
                             onHeaderState: { state in
                                 headerState = state
                             },
+                            onBottomBarState: { state in
+                                bottomBarState = state
+                            },
                             controller: webController)
                         .id(reloadToken)
                         // Webview menghormati safe area ATAS saja: header webapp
@@ -109,6 +119,34 @@ struct ContentView: View {
                         .ignoresSafeArea(.container, edges: headerState.layout == .login
                             ? [.top, .bottom, .leading, .trailing]
                             : [.bottom, .leading, .trailing])
+                }
+
+                // Navbar bawah native (v1.1.30), cara Shisen iOS:
+                // kapsul melayang membulat dibungkus
+                // VStack { Spacer(); ... }.ignoresSafeArea(edges:
+                // .bottom) sehingga kapsul turun rapat 14pt dari
+                // tepi fisik bawah mengikuti lengkungan layar,
+                // desainnya desain web (Home/Absen/Scan/Dropship/
+                // Resi). Hanya tampil di halaman yang webapp-nya
+                // punya navbar bawah; auto-hide saat scroll ke
+                // bawah dan sembunyi saat keyboard/form terbuka,
+                // muncul lagi sesudahnya (animasi geser turun).
+                if bottomBarState.hasNav && loadError == nil {
+                    VStack(spacing: 0) {
+                        Spacer()
+                        NativeBottomBarView(
+                            state: bottomBarState,
+                            isDark: isDark,
+                            onTap: { label in
+                                webController.bottomBarTap(label)
+                            })
+                    }
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .offset(y: bottomBarState.isVisible ? 0 : 110)
+                    .opacity(bottomBarState.isVisible ? 1 : 0)
+                    .allowsHitTesting(bottomBarState.isVisible)
+                    .animation(.easeInOut(duration: 0.25),
+                               value: bottomBarState.isVisible)
                 }
 
                 if let loadError = loadError {
