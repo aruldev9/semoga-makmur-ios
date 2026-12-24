@@ -1760,3 +1760,35 @@ SemogaMakmur/
   ikon overlay sudah menunjukkannya. Hasilnya overlay
   menampilkan teks bersih, mis. "No. pesanan tidak
   ditemukan. Cek kembali kode pesanan…".
+
+## Perbaikan v1.1.91
+
+- **Overlay feedback tidak lagi dobel dan selalu tampil
+  setiap hasil scan**: judul dan detail yang sama persis
+  (mis. "Tidak Ditemukan" tampil dua kali dari jembatan
+  web) sekarang cukup tampil sekali sebagai judul; detail
+  yang lebih informatif tetap ditampilkan dan pengulangan
+  judul di awal detail dibuang. Dedupe ini jalan dua lapis:
+  bridge JS (`dedupeFeedbackDetail` di WebView.swift) dan
+  native (`dedupeFeedbackDetail` di NativeScannerView.swift)
+  sebagai penjaga terakhir.
+- **Setiap barcode yang dibaca langsung dicek dan
+  feedback-nya tampil saat itu juga**: kode yang sama hanya
+  ditahan selama masih terus di depan kamera; begitu sempat
+  hilang lalu dibaca lagi, itu scan baru yang langsung
+  dicek (jeda telan 2 detik lama dibuang). Jembatan
+  eksplisit `window.InfiNativeScannerFeedback` kini
+  didefinisikan native di documentStart tanpa anti-dobel
+  berbasis waktu — setiap hasil yang dikirim web langsung
+  tampil, termasuk hasil sama beruntun, dan deteksi
+  otomatis tidak mengirim overlay kedua untuk scan yang
+  sama. Hasil sama beruntun yang toast webapp-nya tampil
+  lagi persis seperti sebelumnya juga tidak lagi tertelan
+  baseline: sesudah jeda singkat tanpa hasil AJAX/jembatan,
+  elemen feedback spesifik itu ditampilkan lagi sebagai
+  overlay. Overlay selalu mengulang pop-nya dari awal pada
+  setiap hasil (juga saat hasil sebelumnya masih tampil),
+  dan timer sembunyi hasil lama tidak bisa menyembunyikan
+  overlay hasil yang lebih baru. Anti-dobel native hanya
+  menahan kejadian sama yang terkirim dua jalur sekaligus
+  dalam 0,25 detik.
