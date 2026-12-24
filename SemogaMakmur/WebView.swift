@@ -97,6 +97,8 @@ struct WebView: UIViewRepresentable {
         return webView
     }
 
+    private static let sharedProcessPool = WKProcessPool()
+
     /// Pabrik WKWebView berkonfigurasi penuh (semua bridge),
     /// dipakai pool keep-alive v1.1.59 untuk membuat satu
     /// webview per menu navbar yang dipertahankan hidup ala
@@ -105,17 +107,23 @@ struct WebView: UIViewRepresentable {
         coordinator: Coordinator,
         themeColor: UIColor,
         interfaceIsDark: Bool) -> WKWebView {
-        // Cache HTTP besar (v1.1.44) untuk permintaan URLSession
-        // native; cache halaman/aset WKWebView sendiri hidup
-        // di WKWebsiteDataStore.default() di bawah dan
+        // Cache HTTP besar (v1.1.44 & v1.1.62) untuk permintaan
+        // URLSession native; cache halaman/aset WKWebView sendiri
+        // hidup di WKWebsiteDataStore.default() di bawah dan
         // mengikuti header server, jadi HTML/data tidak basi.
-        if URLCache.shared.diskCapacity < 128 * 1024 * 1024 {
+        if URLCache.shared.memoryCapacity < 32 * 1024 * 1024 ||
+           URLCache.shared.diskCapacity < 128 * 1024 * 1024 {
             URLCache.shared = URLCache(
-                memoryCapacity: 16 * 1024 * 1024,
+                memoryCapacity: 32 * 1024 * 1024,
                 diskCapacity: 128 * 1024 * 1024,
                 diskPath: "wms-web-cache")
         }
         let config = WKWebViewConfiguration()
+        // Satu process pool bersama antar semua halaman pool
+        // (v1.1.62): berbagi proses WebContent, koneksi HTTP/2,
+        // sesi TLS, dan cache memori aset agar pindah menu
+        // secepat PWA tanpa overhead spawn proses baru.
+        config.processPool = Self.sharedProcessPool
         // Cookie & sesi login persisten antar buka-tutup aplikasi.
         config.websiteDataStore = WKWebsiteDataStore.default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -5203,7 +5211,7 @@ struct WebView: UIViewRepresentable {
       // sehingga lonceng/avatar terasa tidak merespons padahal dropdown-nya
       // terbuka di belakang header native.
       var css = [
-        'html.semoga-header-pending .main-header, html.semoga-header-pending .brand-link { visibility: hidden !important; }',
+        'html.semoga-header-pending .main-header, html.semoga-header-pending .brand-link, html.semoga-header-pending .mobile-header, html.semoga-header-pending .app-header, html.semoga-header-pending .topbar, html.semoga-header-pending .top-bar { visibility: hidden !important; }',
         'html.semoga-native-header .semoga-hidden-web-header { height: 0 !important; min-height: 0 !important; max-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0 !important; border-bottom: 0 !important; overflow: visible !important; visibility: hidden !important; pointer-events: none !important; }',
         'html.semoga-native-header .semoga-hidden-web-header .dropdown-menu { visibility: visible !important; pointer-events: auto !important; z-index: 1050 !important; top: 58px !important; max-height: calc(100vh - 70px) !important; overflow-y: auto !important; }',
         'html.semoga-native-header .semoga-hidden-brand { display: none !important; }',
@@ -5219,14 +5227,13 @@ struct WebView: UIViewRepresentable {
         (document.head || document.documentElement).appendChild(style);
       }
       installStyle();
-      // Selama belum diputuskan, header AdminLTE disembunyikan sesaat
-      // (visibility saja) supaya tidak berkedip di bawah header native.
-      // Keputusan diambil begitu header terdeteksi atau DOMContentLoaded;
-      // pengaman waktu di bawah memastikan class ini tidak pernah menetap.
+      // Pengaman lebih singkat (v1.1.62): bila halaman ternyata
+      // memakai header web kompleks, segera pulihkan begitu
+      // DOMContentLoaded (atau maksimal 800 ms).
       document.documentElement.classList.add('semoga-header-pending');
       setTimeout(function () {
         document.documentElement.classList.remove('semoga-header-pending');
-      }, 1500);
+      }, 800);
 
       function textOf(el) {
         return ((el && el.textContent) || '').replace(/\\s+/g, ' ').trim();
@@ -5531,9 +5538,16 @@ struct WebView: UIViewRepresentable {
         if (header && (bell || avatarImg || brand)) {
           layout = 'main';
         } else if (!final) {
-          // DOM belum lengkap: jangan putuskan mobile/login terlalu dini,
-          // header utama bisa saja belum ter-parse.
-          return;
+          // Deteksi dini header mobile sederhana (v1.1.62) supaya
+          // langsung di-collapse sebelum first paint dan tidak
+          // berkedip ganda di bawah NativeHeaderView.
+          var earlyMobile = findMobileHeader();
+          if (earlyMobile) {
+            layout = 'mobileNative';
+            header = earlyMobile;
+          } else {
+            return;
+          }
         } else if (document.querySelector('input[type="password"]') ||
             (document.querySelector('input[placeholder*="PIN" i], input[placeholder*="pin"], input[name*="pin" i], input[id*="pin" i]') &&
              !document.querySelector('.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav'))) {
@@ -5636,7 +5650,8 @@ struct WebView: UIViewRepresentable {
             // semua tautan) membebani first paint halaman
             // mobile yang tidak punya .main-header sama sekali.
             if (!decided &&
-                document.querySelector('.main-header')) {
+                (document.querySelector('.main-header') ||
+                 document.querySelector('.mobile-header, .app-header, .topbar, .top-bar'))) {
               detect(false);
             }
             if (decided && earlyObserver) {
@@ -10273,7 +10288,7 @@ final class WebPagePool: ObservableObject {
     /// rangka yang sudah jadi; yang diambil fresh hanya
     /// datanya di latar belakang.
     private let maxPages = 6
-    private let staleAfter: TimeInterval = 30
+    private let staleAfter: TimeInterval = 120
 
     init() {
         NotificationCenter.default.addObserver(
@@ -10488,9 +10503,10 @@ final class WebPagePool: ObservableObject {
             self?.prewarmNext()
         }
         prewarmWork = work
-        // Idle dulu: prewarm tidak boleh berebut koneksi/CPU
-        // dengan halaman yang sedang dipakai.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2,
+        // Idle singkat (v1.1.62): segera siapkan rangka menu
+        // lain saat halaman aktif selesai muat, dan tetap
+        // langsung dibatalkan bila pengguna mengetuk menu.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5,
                                       execute: work)
     }
 
@@ -10529,7 +10545,7 @@ final class WebPagePool: ObservableObject {
             self?.prewarmNext()
         }
         prewarmWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2,
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4,
                                       execute: work)
     }
 
@@ -10804,10 +10820,18 @@ final class WebPagePool: ObservableObject {
                     return
                 }
                 guard (result as? String) == "ok" else { return }
-                // Tanpa hook data: reload, tapi tanpa
-                // snapshot penahan — rangka dari cache aset
-                // tampil progresif, data fresh menyusul.
-                page.coordinator.reloadForDataRefresh()
+                // Anti-kedip & ngebut seperti PWA (v1.1.62):
+                // JANGAN memaksa webView.reload() otomatis saat
+                // pindah tab untuk halaman yang masih valid —
+                // full reload tiap 30 dtk menyebabkan halaman dan
+                // header berkedip serta membuang kecepatan pool.
+                // Hanya reload penuh bila halaman memang ditandai
+                // basi eksplisit (login/logout -> lastFinishedAt == nil).
+                if page.coordinator.lastFinishedAt == nil {
+                    page.coordinator.reloadForDataRefresh()
+                } else {
+                    page.coordinator.markRefreshed()
+                }
             }
         }
     }

@@ -490,7 +490,10 @@ final class NativePhotoCameraViewController: UIViewController,
                 device.autoFocusRangeRestriction = forScanner ? .near : .none
             }
             if device.isSmoothAutoFocusSupported {
-                device.isSmoothAutoFocusEnabled = !forScanner
+                // Smooth AF adalah mode lambat khusus rekam video;
+                // untuk foto tajam & scanner harus dimatikan supaya
+                // lensa langsung mengunci fokus cepat.
+                device.isSmoothAutoFocusEnabled = false
             }
             if device.isExposurePointOfInterestSupported {
                 device.exposurePointOfInterest = center
@@ -835,29 +838,16 @@ final class NativePhotoCameraViewController: UIViewController,
         }
         capturing = true
         shutterButton.isEnabled = false
-        // Fokus terkunci dulu sebelum jepret (v1.1.60):
-        // continuous AF yang masih berburu membuat hasil
-        // buram. Kunci .autoFocus di titik fokus saat ini,
-        // tunggu isAdjustingFocus/exposure selesai (maks
-        // 0,7 detik), baru jepret. Sesudah jepret reset
-        // perangkat mengembalikan continuous untuk sesi
-        // berikutnya, jadi tidak bocor blur ke scanner.
+        // Fokus tajam tanpa memicu re-hunt (v1.1.62):
+        // Mengubah focusMode ke .autoFocus saat tombol jepret
+        // ditekan memicu pemindaian fokus ulang dari awal, dan
+        // capture sering terjadi saat lensa baru mulai bergerak
+        // sehingga hasil foto buram. Biarkan .continuousAutoFocus
+        // yang sudah terkunci; tunggu singkat hanya bila lensa
+        // memang sedang menyesuaikan fokus/exposure saat ini.
         if let device = captureDevice,
-           device.isFocusModeSupported(.autoFocus) {
-            sessionQueue.async { [weak self] in
-                do {
-                    try device.lockForConfiguration()
-                    device.focusMode = .autoFocus
-                    if device.isExposureModeSupported(.autoExpose) {
-                        device.exposureMode = .autoExpose
-                    }
-                    device.unlockForConfiguration()
-                } catch { }
-                DispatchQueue.main.async {
-                    self?.waitForFocusThenCapture(
-                        device: device, attempts: 0)
-                }
-            }
+           (device.isAdjustingFocus || device.isAdjustingExposure) {
+            waitForFocusThenCapture(device: device, attempts: 0)
             return
         }
         performCapture()
@@ -867,7 +857,7 @@ final class NativePhotoCameraViewController: UIViewController,
         device: AVCaptureDevice, attempts: Int) {
         guard !finished, capturing else { return }
         if (!device.isAdjustingFocus &&
-            !device.isAdjustingExposure) || attempts >= 14 {
+            !device.isAdjustingExposure) || attempts >= 9 {
             performCapture()
             return
         }

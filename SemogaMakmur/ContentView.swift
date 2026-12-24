@@ -194,6 +194,7 @@ struct ContentView: View {
                             onTapAction: { id in
                                 webController.headerTap("action:" + id)
                             })
+                            .transition(.identity)
                     }
 
                     // Pool keep-alive (v1.1.59): semua halaman
