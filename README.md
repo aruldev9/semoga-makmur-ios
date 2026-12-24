@@ -1194,6 +1194,28 @@ SemogaMakmur/
   elemen dalam dikenali, dan pin native diprioritaskan
   tampil.
 
+## Perbaikan v1.1.48
+
+- **Keadaan kamera tidak bocor antar sesi**: AVCaptureDevice adalah
+  objek bersama, jadi kunci fokus ketuk, zoom, titik
+  fokus/exposure, bias exposure, dan rentang fokus kamera foto
+  (bukti dropship/sejenis) menempel ke scanner berikutnya dan
+  membuatnya blur — begitu juga sebaliknya. Sekarang tiap sesi
+  dibuka, diganti kamera, diulang (Ambil Ulang), dan ditutup,
+  keadaan perangkat direset eksplisit: zoom kembali 1x,
+  fokus/exposure/white-balance continuous di tengah, bias 0,
+  rentang fokus sesuai modul (scanner prioritas dekat, foto
+  normal), senter mati. Ketuk fokus kamera foto juga kembali
+  continuous sesudah 1,2 detik.
+- **Tombol zoom 0,5 / 1 / 2 di kamera foto native**: kapsul gaya
+  kamera iOS di atas tombol jepret, pilihan aktif lingkaran
+  putih. Kamera belakang memakai kamera virtual
+  triple/dual-wide/dual supaya lensa 0,5x ultra-wide dan 2x
+  benar-benar bisa dipilih; tombol hanya tampil sesuai lensa
+  yang tersedia di perangkat (kamera depan satu lensa tanpa
+  bar zoom). Cubit zoom tetap bisa, dan tanda pilihan mengikuti
+  zoom saat ini.
+
 ## Perbaikan v1.1.47
 
 - **Scanner native tidak blur lagi**: fokus/exposure scanner dulu
