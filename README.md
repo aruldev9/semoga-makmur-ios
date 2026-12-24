@@ -1792,3 +1792,31 @@ SemogaMakmur/
   overlay hasil yang lebih baru. Anti-dobel native hanya
   menahan kejadian sama yang terkirim dua jalur sekaligus
   dalam 0,25 detik.
+
+## Perbaikan v1.1.92
+
+- **Feedback scanner cepat dan muncul setiap scan, tidak
+  lagi bergantian** (sebelumnya: scan pertama notif keluar,
+  scan kedua hanya suara tick, scan ketiga notif lagi).
+  Penyebabnya berlapis: helper jembatan di kode web bisa
+  menimpa `window.InfiNativeScannerFeedback` native dengan
+  versi ber-anti-dobel waktu sehingga hasil beruntun
+  tertelan; fallback toast tak berubah baru dilaporkan
+  sesudah 900 ms sehingga scan berikutnya yang datang lebih
+  cepat me-reset jendela pantau; dan pindaian feedback
+  memindai semua div/span/p halaman tiap poll 100 ms
+  (termasuk sebelum injeksi) sehingga feedback terasa
+  lambat. Sekarang versi native jembatan tidak bisa
+  ditimpa helper web (getter selalu mengembalikan versi
+  tanpa anti-dobel), baseline dan poll awal hanya memindai
+  elemen feedback spesifik (pindaian generik menyusul
+  sesudah 300 ms), poll diperapat 33 ms dengan throttle
+  16 ms, fallback hasil sama beruntun dilaporkan sesudah
+  220 ms, jeda antar-scan native diperapat, dan anti-dobel
+  overlay native hanya 0,1 detik untuk kiriman dua jalur
+  sekaligus.
+- **Layar tidak sleep selama kamera ready**: idle timer
+  dimatikan saat kamera scanner maupun kamera foto tampil
+  (`viewWillAppear`) dan dihidupkan lagi sesudah kamera
+  ditutup (`viewWillDisappear`), jadi HP yang dipakai
+  sebagai scanner tetap standby menyala selama kamera siap.
