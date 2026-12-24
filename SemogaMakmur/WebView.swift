@@ -88,6 +88,23 @@ struct WebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        let webView = Self.makeConfiguredWebView(
+            coordinator: context.coordinator,
+            themeColor: themeColor,
+            interfaceIsDark: interfaceIsDark)
+        controller.webView = webView
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    /// Pabrik WKWebView berkonfigurasi penuh (semua bridge),
+    /// dipakai pool keep-alive v1.1.59 untuk membuat satu
+    /// webview per menu navbar yang dipertahankan hidup ala
+    /// tab Shisen. Pemanggil yang memuat URL-nya.
+    static func makeConfiguredWebView(
+        coordinator: Coordinator,
+        themeColor: UIColor,
+        interfaceIsDark: Bool) -> WKWebView {
         // Cache HTTP besar (v1.1.44) untuk permintaan URLSession
         // native; cache halaman/aset WKWebView sendiri hidup
         // di WKWebsiteDataStore.default() di bawah dan
@@ -122,15 +139,15 @@ struct WebView: UIViewRepresentable {
 
         // Bridge geolocation native + penjaga meta viewport.
         let userContentController = WKUserContentController()
-        userContentController.add(context.coordinator, name: "geolocation")
-        userContentController.add(context.coordinator, name: "scanner")
-        userContentController.add(context.coordinator, name: "photoCamera")
-        userContentController.add(context.coordinator, name: "theme")
-        userContentController.add(context.coordinator, name: "header")
-        userContentController.add(context.coordinator, name: "bottomBar")
-        userContentController.add(context.coordinator, name: "bluetooth")
-        userContentController.add(context.coordinator, name: "passkey")
-        userContentController.add(context.coordinator, name: "nativeMap")
+        userContentController.add(coordinator, name: "geolocation")
+        userContentController.add(coordinator, name: "scanner")
+        userContentController.add(coordinator, name: "photoCamera")
+        userContentController.add(coordinator, name: "theme")
+        userContentController.add(coordinator, name: "header")
+        userContentController.add(coordinator, name: "bottomBar")
+        userContentController.add(coordinator, name: "bluetooth")
+        userContentController.add(coordinator, name: "passkey")
+        userContentController.add(coordinator, name: "nativeMap")
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
@@ -226,12 +243,12 @@ struct WebView: UIViewRepresentable {
         // webapp, atau sistem pada mode auto (v1.1.43). Override
         // eksplisit ini mengisolasi webview dari colorScheme root
         // SwiftUI yang hanya mengatur ikon status bar native.
-        applyInterfaceStyle(to: webView)
+        applyInterfaceStyle(interfaceIsDark, to: webView)
         // Skala halaman persis 1 seperti PWA (v1.1.26), tidak ada
         // zoom bawaan yang membuat login/PIN terasa lebih luas.
         webView.pageZoom = 1.0
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
         // Geser dari tepi kiri untuk kembali, seperti Safari.
         webView.allowsBackForwardNavigationGestures = true
 
@@ -249,15 +266,13 @@ struct WebView: UIViewRepresentable {
         applyThemeColor(themeColor, to: webView)
 
         // Pull-to-refresh sengaja TIDAK diaktifkan: mengganggu POS.
-        context.coordinator.webView = webView
-        controller.webView = webView
-        webView.load(URLRequest(url: url))
+        coordinator.webView = webView
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        applyThemeColor(themeColor, to: uiView)
-        applyInterfaceStyle(to: uiView)
+        Self.applyThemeColor(themeColor, to: uiView)
+        Self.applyInterfaceStyle(interfaceIsDark, to: uiView)
         // Muat ulang hanya bila alamat server berubah (dari layar pengaturan).
         if context.coordinator.loadedURL != url {
             context.coordinator.loadedURL = url
@@ -265,7 +280,8 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    private func applyInterfaceStyle(to webView: WKWebView) {
+    static func applyInterfaceStyle(_ interfaceIsDark: Bool,
+                                    to webView: WKWebView) {
         let style: UIUserInterfaceStyle = interfaceIsDark ? .dark : .light
         if webView.overrideUserInterfaceStyle != style {
             webView.overrideUserInterfaceStyle = style
@@ -275,7 +291,7 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
+    static func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
         // updateUIView terpanggil tiap alpha backdrop berubah
         // selama fade sheet; jangan sentuh layer webview bila
         // warnanya sama (v1.1.53).
@@ -6379,7 +6395,11 @@ struct WebView: UIViewRepresentable {
             active: markedActive >= 0 ? i === markedActive
                     : (bestScore >= 0 ? i === bestIndex
                                       : hasActiveMark(itemEls[i])),
-            badge: badgeOf(itemEls[i])
+            badge: badgeOf(itemEls[i]),
+            // Menu ber-data-nav (mis. Dropship) handler-nya
+            // membuka popup, bukan navigasi: pool keep-alive
+            // v1.1.59 tidak boleh membypass klik aslinya.
+            dataNav: itemEls[i].getAttribute('data-nav') || ''
           });
         }
         return items;
@@ -8467,6 +8487,22 @@ struct WebView: UIViewRepresentable {
                              CLLocationManagerDelegate {
         weak var webView: WKWebView?
         var loadedURL: URL?
+        /// Halaman ini yang sedang tampil (v1.1.59 keep-alive
+        /// ala Shisen): hanya halaman aktif yang boleh
+        /// memunculkan scanner/kamera/picker/dialog/peta dan
+        /// melaporkan keadaan ke chrome native. Halaman menu
+        /// lain dipertahankan hidup di latar belakang.
+        var isActivePage = true
+        /// Kapan halaman ini terakhir selesai dimuat, untuk
+        /// memutuskan refresh latar belakang saat ditampilkan
+        /// lagi supaya data tetap fresh.
+        private(set) var lastFinishedAt: Date?
+        /// Hook pool: halaman selesai/gagal dimuat (antrean
+        /// prewarm menu, tukar halaman pending, dsb).
+        var onPageFinished: ((Bool) -> Void)?
+        var isPresentingNative: Bool {
+            scannerPresented || photoCameraPresented
+        }
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
         private let onThemeColor: (Bool, UIColor?, UIColor?, String?) -> Void
@@ -8484,7 +8520,7 @@ struct WebView: UIViewRepresentable {
         /// supaya tidak ada flash putih/lompatan seperti di browser.
         private var snapshotOverlay: UIView?
         private var snapshotTimeout: DispatchWorkItem?
-        private var hasLoadedPage = false
+        private(set) var hasLoadedPage = false
         private var shouldSnapshotNextNavigation = false
         /// Snapshot khusus reload/tarik refresh (v1.1.49): ditahan
         /// sampai halaman baru benar-benar tampil, bukan dilepas
@@ -8588,6 +8624,33 @@ struct WebView: UIViewRepresentable {
             self.onBottomBarState = onBottomBarState
         }
 
+        /// Halaman menu disembunyikan (pindah tab): hentikan
+        /// kerja latar yang boros/berbahaya — watch GPS dan
+        /// overlay peta native tidak boleh jalan di halaman
+        /// yang tidak tampil. Keadaan halaman (scroll, form,
+        /// popup) sendiri dipertahankan apa adanya.
+        func suspendBackgroundWork() {
+            nativeMapManager.clearAll()
+            resetGeolocationState()
+        }
+
+        /// Tandai halaman basi (login/logout di halaman
+        /// lain): refresh latar belakang wajib jalan saat
+        /// halaman ini ditampilkan lagi.
+        func markStale() {
+            lastFinishedAt = nil
+        }
+
+        /// Muat ulang akar menu di webview ini (pengguna
+        /// mengetuk menu yang halamannya sudah bergeser ke
+        /// detail): snapshot halaman lama menutupi sampai
+        /// halaman akar siap, tanpa putih/kedip.
+        func loadMenuRoot(_ url: URL) {
+            shouldSnapshotNextNavigation = true
+            snapshotIsReload = false
+            webView?.load(URLRequest(url: url))
+        }
+
         // MARK: - Navigasi
 
         func webView(_ webView: WKWebView,
@@ -8600,8 +8663,10 @@ struct WebView: UIViewRepresentable {
             let scheme = url.scheme?.lowercased() ?? ""
 
             // Skema non-web (tel:, mailto:, whatsapp:, dsb) -> aplikasi luar.
+            // Halaman menu yang dipertahankan hidup di latar
+            // belakang tidak boleh membuka aplikasi luar.
             if scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob" && scheme != "data" {
-                UIApplication.shared.open(url)
+                if isActivePage { UIApplication.shared.open(url) }
                 decisionHandler(.cancel)
                 return
             }
@@ -8609,7 +8674,7 @@ struct WebView: UIViewRepresentable {
             // Link wa.me / api.whatsapp.com -> buka WhatsApp, jangan di dalam webview.
             if let host = url.host?.lowercased(),
                host == "wa.me" || host.hasSuffix(".whatsapp.com") || host == "whatsapp.com" {
-                UIApplication.shared.open(url)
+                if isActivePage { UIApplication.shared.open(url) }
                 decisionHandler(.cancel)
                 return
             }
@@ -8753,6 +8818,8 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             hasLoadedPage = true
+            lastFinishedAt = Date()
+            onPageFinished?(true)
             if snapshotOverlay != nil, snapshotIsReload {
                 // Halaman baru selesai dimuat, tapi belum tentu
                 // sudah ter-render/berisi (data bisa menyusul
@@ -8874,6 +8941,9 @@ struct WebView: UIViewRepresentable {
 
         private func showSnapshotOverlay(of webView: WKWebView,
                                          isReload: Bool) {
+            // Snapshot halaman latar tidak boleh menutupi
+            // halaman yang sedang tampil (v1.1.59).
+            guard isActivePage else { return }
             removeSnapshotOverlay(animated: false)
             guard let snapshot = webView.snapshotView(afterScreenUpdates: false),
                   let superview = webView.superview else { return }
@@ -8972,6 +9042,7 @@ struct WebView: UIViewRepresentable {
                      withError error: Error) {
             // Navigasi gagal: overlay langsung dibuang supaya layar error tampil.
             removeSnapshotOverlay(animated: false)
+            onPageFinished?(false)
             reportFailure(error)
         }
 
@@ -8979,6 +9050,7 @@ struct WebView: UIViewRepresentable {
                      didFail navigation: WKNavigation!,
                      withError error: Error) {
             removeSnapshotOverlay(animated: false)
+            onPageFinished?(false)
             reportFailure(error)
         }
 
@@ -9002,7 +9074,8 @@ struct WebView: UIViewRepresentable {
                      for navigationAction: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
             // Muat di webview yang sama supaya tidak ada jendela yatim.
-            if let url = navigationAction.request.url {
+            // Halaman latar tidak boleh menavigasi dirinya diam-diam.
+            if isActivePage, let url = navigationAction.request.url {
                 webView.load(URLRequest(url: url))
             }
             return nil
@@ -9019,7 +9092,10 @@ struct WebView: UIViewRepresentable {
                      initiatedByFrame frame: WKFrameInfo,
                      type: WKMediaCaptureType,
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-            decisionHandler(.grant)
+            // Kamera/mikrofon hanya untuk halaman yang tampil:
+            // halaman menu latar (mis. scanout yang di-prewarm)
+            // tidak boleh menyalakan kamera diam-diam.
+            decisionHandler(isActivePage ? .grant : .deny)
         }
 
         // MARK: - Dialog JavaScript (alert/confirm/prompt)
@@ -9084,7 +9160,7 @@ struct WebView: UIViewRepresentable {
         }
 
         private func present(_ alert: UIAlertController, fallback: @escaping () -> Void) {
-            guard let top = topViewController() else {
+            guard isActivePage, let top = topViewController() else {
                 fallback()
                 return
             }
@@ -9096,11 +9172,19 @@ struct WebView: UIViewRepresentable {
         /// Denyutan singkat saat tombol scan diketuk (v1.1.18),
         /// sama di semua modul scanner termasuk POS.
         private func playScanTapHaptic() {
+            guard isActivePage else { return }
             scanTapHaptic.prepare()
             scanTapHaptic.impactOccurred()
         }
 
         private func handleScannerMessage() {
+            // Halaman latar (prewarm menu scan) yang auto-start
+            // scanner dijawab batal, tidak memunculkan kamera
+            // di atas halaman yang sedang dipakai (v1.1.59).
+            guard isActivePage else {
+                evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
+                return
+            }
             // Scanner sudah tampil: panggilan berikutnya bergabung ke
             // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
             // Dulu keadaan ini memanggil __semogaScanCancel yang
@@ -9222,7 +9306,8 @@ struct WebView: UIViewRepresentable {
             // jalur ini; kamera hangat dibuang bila tidak dipakai
             // dalam 60 detik atau sesi lain mengambil alih.
             if (body["action"] as? String) == "prewarm" {
-                guard !photoCameraPresented, !scannerPresented
+                guard isActivePage,
+                      !photoCameraPresented, !scannerPresented
                 else { return }
                 let warmed = warmedPhotoCamera
                     ?? NativePhotoCameraViewController()
@@ -9240,6 +9325,10 @@ struct WebView: UIViewRepresentable {
                     self.warmedPhotoCamera = nil
                     warmed.discardPrewarm()
                 }
+                return
+            }
+            guard isActivePage else {
+                evaluateScannerJS(cancelJS)
                 return
             }
             // Flag nyangkut (presentasi sebelumnya gagal/dismiss
@@ -9348,6 +9437,11 @@ struct WebView: UIViewRepresentable {
             guard let body = message.body as? [String: Any],
                   let action = body["action"] as? String,
                   let id = (body["id"] as? NSNumber)?.intValue else { return }
+            guard isActivePage else {
+                rejectPasskey(id: id, name: "NotAllowedError",
+                              message: "Halaman tidak aktif.")
+                return
+            }
             let requestURL = message.frameInfo.request.url
             let origin: String
             if let url = requestURL, let scheme = url.scheme,
@@ -9469,7 +9563,8 @@ struct WebView: UIViewRepresentable {
                         activeIcon: (raw["activeIcon"] as? String) ?? "",
                         active: (raw["active"] as? NSNumber)?
                             .boolValue ?? false,
-                        badge: (raw["badge"] as? String) ?? ""))
+                        badge: (raw["badge"] as? String) ?? "",
+                        dataNav: (raw["dataNav"] as? String) ?? ""))
                 }
             }
             // v1.1.35: tidak ada fallback menu terakhir. Kapsul
@@ -9620,6 +9715,13 @@ struct WebView: UIViewRepresentable {
                 return
             }
             if message.name == "nativeMap" {
+                // Overlay peta halaman latar tidak boleh
+                // menutupi halaman aktif; peta disinkron ulang
+                // bridge-nya begitu halaman ini ditampilkan.
+                guard isActivePage else {
+                    nativeMapManager.clearAll()
+                    return
+                }
                 nativeMapManager.webView = webView
                 nativeMapManager.handle(
                     body: message.body as? [String: Any] ?? [:])
@@ -9630,6 +9732,20 @@ struct WebView: UIViewRepresentable {
                 return
             }
             if message.name == "bluetooth" {
+                // Pemilih printer hanya dari halaman aktif;
+                // aksi lain (sambung/cetak printer tersimpan)
+                // tetap diteruskan ke bridge halaman ini.
+                let btBody = message.body as? [String: Any] ?? [:]
+                if !isActivePage,
+                   (btBody["action"] as? String) == "requestDevice",
+                   let btId = (btBody["id"] as? NSNumber)?.intValue {
+                    evaluateScannerJS(
+                        "window.__semogaBtReject && " +
+                        "window.__semogaBtReject(\(btId), " +
+                        "{name:'NotAllowedError'," +
+                        "message:'Halaman tidak aktif.'});")
+                    return
+                }
                 bluetoothBridge.handle(
                     body: message.body as? [String: Any] ?? [:])
                 return
@@ -9664,6 +9780,11 @@ struct WebView: UIViewRepresentable {
             }
             let options = body["options"] as? [String: Any] ?? [:]
 
+            if !isActivePage && hasLoadedPage {
+                rejectGeolocation(id: id, code: 2,
+                                  message: "Halaman tidak aktif.")
+                return
+            }
             switch action {
             case "getCurrentPosition":
                 handleGetCurrentPosition(id: id, options: options)
@@ -9998,5 +10119,639 @@ struct WebView: UIViewRepresentable {
                 self?.webView?.evaluateJavaScript(script, completionHandler: nil)
             }
         }
+    }
+}
+
+// MARK: - Pool keep-alive ala Shisen (v1.1.59)
+//
+// Shisen ngebut karena tab SwiftUI-nya dipertahankan hidup:
+// pindah tab menukar view yang sudah jadi, data menyusul
+// async. Cara yang sama diterapkan ke wrapper ini atas
+// permintaan pengguna (arah keep-alive pernah ditolak
+// 2026-12-22 karena kedip; kali ini dibuat tanpa kedip):
+//
+// - Satu WKWebView per menu navbar role yang sedang login,
+//   dipertahankan hidup di hierarki (opacity 0, tidak
+//   menerima sentuhan) dengan frame yang sama persis, jadi
+//   menukar halaman aktif tidak memicu layout/repaint dan
+//   tidak ada putih/kedip. Scroll, form, popup, dan riwayat
+//   back tiap menu tetap utuh seperti tab Shisen.
+// - Menu lain di-prewarm satu per satu saat idle sesudah
+//   halaman pertama selesai, jadi ketukan pertama pun
+//   seketika. Menu scanner tidak di-prewarm (auto-start
+//   kamera) dan menu ber-data-nav (popup Dropship) tetap
+//   memakai klik web aslinya.
+// - Sesudah halaman ditampilkan, data di-refresh di latar
+//   belakang bila sudah basi (>15 detik): reload ditutupi
+//   snapshot halaman yang sama (mekanisme v1.1.49), jadi
+//   yang terlihat tetap konten lama lalu berganti fresh
+//   tanpa putih. Refresh dilewati bila ada modal/form
+//   terisi/keyboard, dan di halaman POS/scan yang datanya
+//   sudah live (heartbeat/scanner).
+// - Hanya halaman aktif yang boleh memunculkan scanner,
+//   kamera, picker printer, Face ID, dialog, dan overlay
+//   peta; halaman latar yang auto-start kamera dijawab
+//   batal dan watch GPS-nya dihentikan saat disembunyikan.
+// - Header/navbar/tema tiap halaman di-cache dan dipulihkan
+//   seketika saat halaman itu ditampilkan lagi, jadi chrome
+//   native diam dan tidak berkedip menunggu deteksi DOM.
+// - Batas 6 halaman (LRU dibuang), peringatan memori
+//   membuang semua halaman latar, login/logout membuat
+//   halaman latar basi, ganti server mereset pool.
+
+/// Satu halaman menu yang dipertahankan hidup.
+final class PooledWebPage: Identifiable {
+    let id = UUID()
+    /// Kunci menu (path ternormalisasi) atau "main" untuk
+    /// halaman awal sebelum menu navbar dikenal.
+    var menuKey: String
+    /// URL akar menu ini.
+    var rootURL: URL
+    /// Path akhir sesudah redirect muat pertama (akar
+    /// sebenarnya, mis. dashboard kasir).
+    var finalRootPath: String?
+    let coordinator: WebView.Coordinator
+    let webView: WKWebView
+    var lastActivatedAt = Date()
+    /// Halaman baru dibuat dari ketukan menu dan menunggu
+    /// selesai dimuat sebelum ditukar tampil (halaman lama
+    /// tetap terlihat, tidak ada putih).
+    var pendingShow = false
+    // Cache chrome halaman ini.
+    var cachedHeader: NativeHeaderState?
+    var cachedBottomBar: NativeBottomBarState?
+    var cachedThemeDark = false
+    var cachedBackdrop: UIColor?
+    var cachedHeaderColor: UIColor?
+    var cachedThemePreference: String?
+    var hasCachedTheme = false
+
+    init(menuKey: String, rootURL: URL,
+         coordinator: WebView.Coordinator, webView: WKWebView) {
+        self.menuKey = menuKey
+        self.rootURL = rootURL
+        self.coordinator = coordinator
+        self.webView = webView
+    }
+
+    var currentPath: String {
+        WebPagePool.normalizedPath(webView.url?.path ?? "")
+    }
+
+    var isAtRoot: Bool {
+        let root = finalRootPath
+            ?? WebPagePool.normalizedPath(rootURL.path)
+        return currentPath == root
+    }
+}
+
+final class WebPagePool: ObservableObject {
+    @Published private(set) var pages: [PooledWebPage] = []
+    @Published private(set) var activeID: UUID?
+
+    // Callback chrome ke ContentView (diisi sekali).
+    var onLoadFailure: (Error) -> Void = { _ in }
+    var onLoadSuccess: () -> Void = {}
+    var onThemeColor: (Bool, UIColor?, UIColor?, String?) -> Void =
+        { _, _, _, _ in }
+    var onHeaderState: (NativeHeaderState) -> Void = { _ in }
+    var onBottomBarState: (NativeBottomBarState) -> Void = { _ in }
+    /// Webview aktif berganti: pegangan header native ikut.
+    var onActiveWebViewChanged: (WKWebView?) -> Void = { _ in }
+
+    private var serverURL: URL?
+    private var themeColor: UIColor = .white
+    private var interfaceIsDark = false
+    private var menuItems: [NativeBottomBarItem] = []
+    private var prewarmQueue: [NativeBottomBarItem] = []
+    private var prewarmWork: DispatchWorkItem?
+    private var prewarmingID: UUID?
+    private var pendingTimeout: DispatchWorkItem?
+    private let maxPages = 6
+    private let staleAfter: TimeInterval = 15
+
+    init() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            // Tekanan memori: buang semua halaman latar,
+            // halaman aktif tidak disentuh.
+            self?.evictHiddenPages(keepMostRecent: false)
+        }
+    }
+
+    var activePage: PooledWebPage? {
+        pages.first { $0.id == activeID }
+    }
+
+    static func normalizedPath(_ path: String) -> String {
+        var p = path.lowercased()
+        if p.hasPrefix("/index.php") {
+            p = String(p.dropFirst("/index.php".count))
+        }
+        if p.count > 1 && p.hasSuffix("/") {
+            p = String(p.dropLast())
+        }
+        if p.isEmpty || p == "/" || p == "/home" {
+            return "/dashboard"
+        }
+        return p
+    }
+
+    // MARK: Mulai / reset
+
+    func start(url: URL, themeColor: UIColor,
+               interfaceIsDark: Bool) {
+        self.themeColor = themeColor
+        self.interfaceIsDark = interfaceIsDark
+        if serverURL == url && !pages.isEmpty { return }
+        reset(url: url)
+    }
+
+    func reset(url: URL) {
+        prewarmWork?.cancel()
+        prewarmWork = nil
+        pendingTimeout?.cancel()
+        pendingTimeout = nil
+        prewarmQueue = []
+        prewarmingID = nil
+        menuItems = []
+        for page in pages {
+            page.webView.stopLoading()
+            page.coordinator.suspendBackgroundWork()
+        }
+        pages = []
+        activeID = nil
+        serverURL = url
+        let page = makePage(menuKey: "main", rootURL: url,
+                            active: true)
+        pages = [page]
+        activeID = page.id
+        onActiveWebViewChanged(page.webView)
+        page.webView.load(URLRequest(url: url))
+    }
+
+    func updateAppearance(themeColor: UIColor,
+                          interfaceIsDark: Bool) {
+        self.themeColor = themeColor
+        self.interfaceIsDark = interfaceIsDark
+    }
+
+    private func makePage(menuKey: String, rootURL: URL,
+                          active: Bool) -> PooledWebPage {
+        // Coordinator dibuat dulu dengan callback yang
+        // menangkap kunci halaman lewat kotak referensi,
+        // karena halaman dan coordinator saling menunjuk.
+        final class Box { weak var page: PooledWebPage? }
+        let box = Box()
+        let coordinator = WebView.Coordinator(
+            onLoadFailure: { [weak self] error in
+                guard let self = self, let page = box.page else {
+                    return
+                }
+                self.handleLoadFailure(page: page, error: error)
+            },
+            onLoadSuccess: { [weak self] in
+                guard let self = self, let page = box.page,
+                      page.id == self.activeID else { return }
+                self.onLoadSuccess()
+            },
+            onThemeColor: { [weak self] dark, backdrop, header,
+                             preference in
+                guard let self = self, let page = box.page else {
+                    return
+                }
+                page.cachedThemeDark = dark
+                page.cachedBackdrop = backdrop
+                if let header = header {
+                    page.cachedHeaderColor = header
+                }
+                page.cachedThemePreference = preference
+                page.hasCachedTheme = true
+                if page.id == self.activeID {
+                    self.onThemeColor(dark, backdrop, header,
+                                      preference)
+                }
+            },
+            onHeaderState: { [weak self] state in
+                guard let self = self, let page = box.page else {
+                    return
+                }
+                page.cachedHeader = state
+                if state.layout == .login {
+                    // Login/logout: halaman latar lain basi,
+                    // wajib refresh saat ditampilkan lagi.
+                    for other in self.pages where other.id != page.id {
+                        other.coordinator.markStale()
+                    }
+                }
+                if page.id == self.activeID {
+                    self.onHeaderState(state)
+                }
+            },
+            onBottomBarState: { [weak self] state in
+                guard let self = self, let page = box.page else {
+                    return
+                }
+                page.cachedBottomBar = state
+                if state.hasNav && !state.items.isEmpty {
+                    self.learnMenuItems(state.items, from: page)
+                }
+                if page.id == self.activeID {
+                    self.onBottomBarState(state)
+                }
+            })
+        coordinator.isActivePage = active
+        let webView = WebView.makeConfiguredWebView(
+            coordinator: coordinator,
+            themeColor: themeColor,
+            interfaceIsDark: interfaceIsDark)
+        let page = PooledWebPage(menuKey: menuKey,
+                                 rootURL: rootURL,
+                                 coordinator: coordinator,
+                                 webView: webView)
+        box.page = page
+        coordinator.onPageFinished = { [weak self, weak page]
+            success in
+            guard let self = self, let page = page else { return }
+            self.handlePageFinished(page: page, success: success)
+        }
+        return page
+    }
+
+    // MARK: Belajar menu + prewarm
+
+    private func learnMenuItems(_ items: [NativeBottomBarItem],
+                                from page: PooledWebPage) {
+        menuItems = items
+        // Halaman awal/aktif yang ternyata akar salah satu
+        // menu mengambil kunci menu itu.
+        if page.menuKey == "main" || page.id == activeID {
+            if let match = items.first(where: {
+                Self.normalizedPath(URL(string: $0.href)?.path ?? "")
+                    == page.currentPath
+            }) {
+                page.menuKey = Self.normalizedPath(
+                    URL(string: match.href)?.path ?? "")
+                page.rootURL = URL(string: match.href) ?? page.rootURL
+                page.finalRootPath = page.currentPath
+            }
+        }
+        schedulePrewarm()
+    }
+
+    private func schedulePrewarm() {
+        guard prewarmWork == nil, prewarmingID == nil,
+              !pages.contains(where: { $0.pendingShow }),
+              let active = activePage,
+              active.coordinator.hasLoadedPage,
+              !active.webView.isLoading,
+              !active.coordinator.isPresentingNative else {
+            return
+        }
+        let wanted = menuItems.filter { item in
+            guard item.dataNav.isEmpty,
+                  let url = URL(string: item.href),
+                  url.scheme == "http" || url.scheme == "https",
+                  url.host == (activePage?.webView.url?.host
+                               ?? serverURL?.host) else {
+                return false
+            }
+            let key = Self.normalizedPath(url.path)
+            // Menu scanner tidak di-prewarm: halamannya
+            // auto-start kamera, ketukan pertamanya memakai
+            // jalur pending (halaman lama tetap tampil).
+            if key.contains("scanout") || key.contains("mobile_scan") {
+                return false
+            }
+            return !pages.contains { $0.menuKey == key }
+        }
+        guard !wanted.isEmpty else { return }
+        prewarmQueue = wanted
+        let work = DispatchWorkItem { [weak self] in
+            self?.prewarmNext()
+        }
+        prewarmWork = work
+        // Idle dulu: prewarm tidak boleh berebut koneksi/CPU
+        // dengan halaman yang sedang dipakai.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2,
+                                      execute: work)
+    }
+
+    private func prewarmNext() {
+        prewarmWork = nil
+        guard prewarmingID == nil,
+              !pages.contains(where: { $0.pendingShow }),
+              let active = activePage,
+              !active.webView.isLoading,
+              !active.coordinator.isPresentingNative,
+              pages.count < maxPages,
+              !prewarmQueue.isEmpty else {
+            if !prewarmQueue.isEmpty { schedulePrewarmRetry() }
+            return
+        }
+        let item = prewarmQueue.removeFirst()
+        guard let url = URL(string: item.href) else {
+            prewarmNext()
+            return
+        }
+        let key = Self.normalizedPath(url.path)
+        guard !pages.contains(where: { $0.menuKey == key }) else {
+            prewarmNext()
+            return
+        }
+        let page = makePage(menuKey: key, rootURL: url,
+                            active: false)
+        pages.append(page)
+        prewarmingID = page.id
+        page.webView.load(URLRequest(url: url))
+    }
+
+    private func schedulePrewarmRetry() {
+        guard prewarmWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.prewarmNext()
+        }
+        prewarmWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2,
+                                      execute: work)
+    }
+
+    private func handlePageFinished(page: PooledWebPage,
+                                    success: Bool) {
+        if page.finalRootPath == nil && success {
+            page.finalRootPath = page.currentPath
+        }
+        if prewarmingID == page.id {
+            prewarmingID = nil
+            page.coordinator.suspendBackgroundWork()
+            if !success {
+                // Prewarm gagal: buang, ketukan menu nanti
+                // mencoba lagi lewat jalur pending.
+                pages.removeAll { $0.id == page.id }
+            }
+            if !prewarmQueue.isEmpty {
+                schedulePrewarmRetry()
+            }
+            return
+        }
+        if page.pendingShow {
+            page.pendingShow = false
+            pendingTimeout?.cancel()
+            pendingTimeout = nil
+            switchTo(page, refreshIfStale: false)
+            if !success {
+                // Halaman tujuan gagal: tampilkan supaya layar
+                // error + Coba Lagi bekerja seperti biasa.
+                // (Pesan error diteruskan handleLoadFailure.)
+            }
+            return
+        }
+        if page.id == activeID {
+            schedulePrewarm()
+        }
+    }
+
+    private func handleLoadFailure(page: PooledWebPage,
+                                   error: Error) {
+        if page.id == activeID || page.pendingShow {
+            onLoadFailure(error)
+        }
+    }
+
+    // MARK: Ketukan menu navbar
+
+    /// Tangani ketukan menu lewat pool. Mengembalikan false
+    /// bila ketukan harus diteruskan ke klik web aslinya
+    /// (menu popup ber-data-nav, href tidak valid, atau
+    /// menu yang sedang aktif di akarnya — perilaku web
+    /// seperti reload/scroll dipertahankan).
+    func activate(item: NativeBottomBarItem) -> Bool {
+        guard item.dataNav.isEmpty,
+              let url = URL(string: item.href),
+              url.scheme == "http" || url.scheme == "https",
+              url.host == (activePage?.webView.url?.host
+                           ?? serverURL?.host) else {
+            return false
+        }
+        let key = Self.normalizedPath(url.path)
+        // Batalkan pending sebelumnya: ketukan terakhir menang.
+        for page in pages where page.pendingShow {
+            page.pendingShow = false
+            page.coordinator.isActivePage = false
+        }
+        pendingTimeout?.cancel()
+        pendingTimeout = nil
+
+        if let existing = pages.first(where: { $0.menuKey == key }) {
+            if existing.id == activeID {
+                if existing.isAtRoot {
+                    return false
+                }
+                // Menu yang sama tapi halaman sudah bergeser
+                // ke detail: kembali ke akar menu.
+                existing.coordinator.loadMenuRoot(existing.rootURL)
+                return true
+            }
+            switchTo(existing, refreshIfStale: true)
+            if !existing.isAtRoot {
+                existing.coordinator.loadMenuRoot(existing.rootURL)
+            }
+            return true
+        }
+
+        // Halaman aktif ternyata sudah di akar menu ini
+        // (navigasi lewat tautan): ambil kuncinya, tanpa tukar.
+        if let active = activePage, active.currentPath == key {
+            active.menuKey = key
+            active.rootURL = url
+            active.finalRootPath = key
+            return false
+        }
+
+        // Menu belum pernah dibuka: buat halamannya, halaman
+        // lama tetap tampil sampai yang baru selesai dimuat
+        // (tidak ada putih), lalu tukar seketika.
+        evictIfNeeded()
+        let page = makePage(menuKey: key, rootURL: url,
+                            active: true)
+        page.pendingShow = true
+        pages.append(page)
+        // Halaman lama berhenti jadi aktif untuk presentasi
+        // native (scanner halaman tujuan boleh tampil),
+        // tapi tetap terlihat sampai tukar.
+        activePage?.coordinator.isActivePage = false
+        activePage?.coordinator.suspendBackgroundWork()
+        page.webView.load(URLRequest(url: url))
+        let timeout = DispatchWorkItem { [weak self, weak page] in
+            guard let self = self, let page = page,
+                  page.pendingShow else { return }
+            page.pendingShow = false
+            self.switchTo(page, refreshIfStale: false)
+        }
+        pendingTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5,
+                                      execute: timeout)
+        return true
+    }
+
+    private func switchTo(_ page: PooledWebPage,
+                          refreshIfStale: Bool) {
+        for other in pages where other.id != page.id {
+            if other.coordinator.isActivePage {
+                other.coordinator.isActivePage = false
+                other.coordinator.suspendBackgroundWork()
+            }
+        }
+        page.coordinator.isActivePage = true
+        page.lastActivatedAt = Date()
+        activeID = page.id
+        onActiveWebViewChanged(page.webView)
+        // Chrome dipulihkan dari cache halaman ini seketika:
+        // header/navbar/tema tidak menunggu deteksi DOM.
+        if page.hasCachedTheme {
+            onThemeColor(page.cachedThemeDark,
+                         page.cachedBackdrop,
+                         page.cachedHeaderColor,
+                         page.cachedThemePreference)
+        }
+        if let header = page.cachedHeader {
+            onHeaderState(header)
+        }
+        if let bar = page.cachedBottomBar {
+            var restored = bar
+            restored.keyboardOpen = false
+            restored.scannerOpen = false
+            onBottomBarState(restored)
+        } else if !menuItems.isEmpty {
+            // Belum ada cache navbar: gambar menu yang dikenal
+            // dengan menu ini aktif, bridge halaman menyusul.
+            var items = menuItems
+            for i in items.indices {
+                let itemKey = Self.normalizedPath(
+                    URL(string: items[i].href)?.path ?? "")
+                items[i] = NativeBottomBarItem(
+                    index: items[i].index, label: items[i].label,
+                    href: items[i].href, icon: items[i].icon,
+                    activeIcon: items[i].activeIcon,
+                    active: itemKey == page.menuKey,
+                    badge: items[i].badge,
+                    dataNav: items[i].dataNav)
+            }
+            onBottomBarState(NativeBottomBarState(
+                hasNav: true, items: items,
+                keyboardOpen: false, scannerOpen: false))
+        }
+        onLoadSuccess()
+        evictIfNeeded()
+        if refreshIfStale {
+            scheduleBackgroundRefresh(page)
+        }
+        schedulePrewarm()
+    }
+
+    /// Data tetap fresh: halaman yang ditampilkan lagi
+    /// sesudah basi di-reload di latar belakang sesudah
+    /// tampil (snapshot halaman yang sama menutupi, jadi
+    /// tidak putih/kedip), kecuali ada modal/form terisi
+    /// atau halaman live POS/scan.
+    private func scheduleBackgroundRefresh(_ page: PooledWebPage) {
+        let finished = page.coordinator.lastFinishedAt
+        guard finished == nil ||
+              Date().timeIntervalSince(finished!) > staleAfter,
+              !page.webView.isLoading,
+              !page.coordinator.isPresentingNative else {
+            return
+        }
+        let path = page.currentPath
+        if path.contains("/pos") || path.contains("scanout")
+            || path.contains("mobile_scan") {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            [weak self, weak page] in
+            guard let self = self, let page = page,
+                  page.id == self.activeID,
+                  !page.webView.isLoading,
+                  !page.coordinator.isPresentingNative else {
+                return
+            }
+            let guardScript = """
+            (function () {
+              var modal = document.querySelector(
+                '.modal.show, .modal.in, dialog[open], ' +
+                '[aria-modal="true"]');
+              if (modal) { return 'modal'; }
+              var ae = document.activeElement;
+              if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) {
+                return 'focus';
+              }
+              var fields = document.querySelectorAll(
+                'input[type="text"], input[type="number"], ' +
+                'input[type="password"], input[type="tel"], ' +
+                'textarea');
+              for (var i = 0; i < fields.length; i++) {
+                if (fields[i].value &&
+                    fields[i].value.trim() !== '' &&
+                    fields[i].offsetParent !== null) {
+                  return 'form';
+                }
+              }
+              return 'ok';
+            })()
+            """
+            page.webView.evaluateJavaScript(guardScript) {
+                [weak page] result, _ in
+                guard let page = page,
+                      (result as? String) == "ok",
+                      !page.webView.isLoading else { return }
+                page.webView.reload()
+            }
+        }
+    }
+
+    // MARK: Eviksi
+
+    private func evictIfNeeded() {
+        while pages.count > maxPages {
+            guard let victim = pages
+                .filter({ $0.id != activeID && !$0.pendingShow
+                          && $0.id != prewarmingID })
+                .min(by: { $0.lastActivatedAt < $1.lastActivatedAt })
+            else { return }
+            remove(victim)
+        }
+    }
+
+    private func evictHiddenPages(keepMostRecent: Bool) {
+        let hidden = pages.filter { $0.id != activeID }
+            .sorted { $0.lastActivatedAt > $1.lastActivatedAt }
+        for (index, page) in hidden.enumerated() {
+            if keepMostRecent && index == 0 { continue }
+            remove(page)
+        }
+    }
+
+    private func remove(_ page: PooledWebPage) {
+        page.webView.stopLoading()
+        page.coordinator.suspendBackgroundWork()
+        pages.removeAll { $0.id == page.id }
+    }
+}
+
+/// Representable satu halaman pool: webview yang sama
+/// dipertahankan SwiftUI selama halaman hidup di pool.
+struct PooledWebPageView: UIViewRepresentable {
+    let page: PooledWebPage
+    var themeColor: UIColor
+    var interfaceIsDark: Bool
+
+    func makeUIView(context: Context) -> WKWebView {
+        page.webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        WebView.applyThemeColor(themeColor, to: uiView)
+        WebView.applyInterfaceStyle(interfaceIsDark, to: uiView)
     }
 }

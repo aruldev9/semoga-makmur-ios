@@ -46,6 +46,11 @@ struct ContentView: View {
     /// menuju login/PIN disembunyikan lebih awal dari petunjuk URL.
     @State private var bottomBarState = NativeBottomBarState()
     @StateObject private var webController = WebViewController()
+    /// Pool keep-alive ala Shisen (v1.1.59): satu webview per
+    /// menu navbar dipertahankan hidup, pindah menu menukar
+    /// halaman yang sudah jadi seketika, data di-refresh di
+    /// latar belakang sesudah tampil.
+    @StateObject private var pagePool = WebPagePool()
     @Environment(\.colorScheme) private var systemColorScheme
 
     /// Palette tetap hasil inspeksi webapp (v1.1.4). Aplikasi tidak lagi
@@ -191,77 +196,51 @@ struct ContentView: View {
                             })
                     }
 
-                    WebView(url: url,
-                            onLoadFailure: { error in
-                                loadError = error.localizedDescription
-                            },
-                            onLoadSuccess: {
-                                loadError = nil
-                            },
+                    // Pool keep-alive (v1.1.59): semua halaman
+                    // menu yang sudah dibuka tetap hidup di
+                    // tumpukan ini dengan frame yang sama
+                    // persis; yang aktif opacity 1, sisanya
+                    // opacity 0 tanpa sentuhan. Menukar menu
+                    // tidak memicu layout/repaint/muat ulang,
+                    // jadi seketika dan tanpa putih/kedip
+                    // seperti tab Shisen.
+                    ZStack {
+                        ForEach(pagePool.pages) { page in
+                            PooledWebPageView(
+                                page: page,
+                                themeColor: stripColor,
+                                interfaceIsDark: webInterfaceIsDark)
+                                .opacity(page.id == pagePool.activeID
+                                         ? 1 : 0)
+                                .allowsHitTesting(
+                                    page.id == pagePool.activeID)
+                                .accessibilityHidden(
+                                    page.id != pagePool.activeID)
+                                .zIndex(page.id == pagePool.activeID
+                                        ? 1 : 0)
+                                .frame(maxWidth: .infinity,
+                                       maxHeight: .infinity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity)
+                    .animation(nil, value: pagePool.activeID)
+                    .onAppear {
+                        wirePagePool(url: url)
+                    }
+                    .onChange(of: webInterfaceIsDark) { dark in
+                        pagePool.updateAppearance(
                             themeColor: stripColor,
-                            interfaceIsDark: webInterfaceIsDark,
-                            onThemeColor: { dark, backdrop, header,
-                                            preference in
-                                // Popup buka/tutup (v1.1.55): JS
-                                // hanya mengirim perubahan keadaan
-                                // + warna/alpha TARGET backdrop
-                                // sekali; overlay native di atas
-                                // strip+header dianimasikan SwiftUI
-                                // easeInOut 0,30 detik seirama fade
-                                // popup web, mulus 60fps tanpa
-                                // sampling warna per frame.
-                                if pageThemePreference != preference {
-                                    pageThemePreference = preference
-                                }
-                                if pageIsDark != dark {
-                                    pageIsDark = dark
-                                }
-                                if let header = header,
-                                   pageHeaderColor != header {
-                                    pageHeaderColor = header
-                                }
-                                let open = backdrop != nil
-                                if open, let backdrop = backdrop {
-                                    var r: CGFloat = 0, g: CGFloat = 0
-                                    var b: CGFloat = 0, a: CGFloat = 0
-                                    backdrop.getRed(&r, green: &g,
-                                                    blue: &b, alpha: &a)
-                                    modalOverlayColor = UIColor(
-                                        red: r, green: g, blue: b,
-                                        alpha: 1)
-                                    let target = Double(
-                                        min(max(a, 0.35), 0.65))
-                                    if !modalIsOpen ||
-                                        abs(modalOverlayOpacity - target) > 0.01 {
-                                        withAnimation(
-                                            .easeInOut(duration: 0.30)) {
-                                            modalOverlayOpacity = target
-                                        }
-                                    }
-                                } else if modalIsOpen ||
-                                            modalOverlayOpacity > 0 {
-                                    withAnimation(
-                                        .easeInOut(duration: 0.28)) {
-                                        modalOverlayOpacity = 0
-                                    }
-                                }
-                                modalIsOpen = open
-                            },
-                            onHeaderState: { state in
-                                // Dedupe (v1.1.58): state sama
-                                // tidak boleh memicu render ulang
-                                // header/webview tiap laporan.
-                                if headerState != state {
-                                    headerState = state
-                                }
-                            },
-                            onBottomBarState: { state in
-                                if bottomBarState != state {
-                                    bottomBarState = state
-                                }
-                            },
-                            controller: webController)
-                        .id(reloadToken)
+                            interfaceIsDark: dark)
+                    }
+                    .onChange(of: reloadToken) { _ in
+                        // Coba Lagi / ganti server: pool
+                        // direset, halaman awal dimuat ulang.
+                        pagePool.updateAppearance(
+                            themeColor: stripColor,
+                            interfaceIsDark: webInterfaceIsDark)
+                        pagePool.reset(url: url)
+                    }
                         // Webview menghormati safe area ATAS saja: header webapp
                         // mulai di bawah notch/status bar (webapp ternyata tidak
                         // memakai env(safe-area-inset-top), jadi full-screen
@@ -314,7 +293,13 @@ struct ContentView: View {
                             state: bottomBarState,
                             isDark: isDark,
                             onTap: { item in
-                                webController.bottomBarTap(item)
+                                // Pool keep-alive dulu (tukar
+                                // halaman seketika); menu popup
+                                // ber-data-nav dan menu aktif
+                                // tetap klik web aslinya.
+                                if !pagePool.activate(item: item) {
+                                    webController.bottomBarTap(item)
+                                }
                             })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
@@ -398,6 +383,77 @@ struct ContentView: View {
             }
         }
         .environment(\.colorScheme, themeColorScheme)
+    }
+
+
+    /// Sambungkan callback pool ke state chrome dan mulai
+    /// halaman pertama (v1.1.59). Isi callback sama persis
+    /// dengan jalur webview tunggal sebelumnya; pool hanya
+    /// meneruskan laporan halaman yang sedang aktif dan
+    /// memulihkan cache chrome saat menu ditukar.
+    private func wirePagePool(url: URL) {
+        pagePool.onLoadFailure = { error in
+            loadError = error.localizedDescription
+        }
+        pagePool.onLoadSuccess = {
+            loadError = nil
+        }
+        pagePool.onThemeColor = { dark, backdrop, header,
+                                  preference in
+            if pageThemePreference != preference {
+                pageThemePreference = preference
+            }
+            if pageIsDark != dark {
+                pageIsDark = dark
+            }
+            if let header = header,
+               pageHeaderColor != header {
+                pageHeaderColor = header
+            }
+            let open = backdrop != nil
+            if open, let backdrop = backdrop {
+                var r: CGFloat = 0, g: CGFloat = 0
+                var b: CGFloat = 0, a: CGFloat = 0
+                backdrop.getRed(&r, green: &g,
+                                blue: &b, alpha: &a)
+                modalOverlayColor = UIColor(
+                    red: r, green: g, blue: b,
+                    alpha: 1)
+                let target = Double(
+                    min(max(a, 0.35), 0.65))
+                if !modalIsOpen ||
+                    abs(modalOverlayOpacity - target) > 0.01 {
+                    withAnimation(
+                        .easeInOut(duration: 0.30)) {
+                        modalOverlayOpacity = target
+                    }
+                }
+            } else if modalIsOpen ||
+                        modalOverlayOpacity > 0 {
+                withAnimation(
+                    .easeInOut(duration: 0.28)) {
+                    modalOverlayOpacity = 0
+                }
+            }
+            modalIsOpen = open
+        }
+        pagePool.onHeaderState = { state in
+            if headerState != state {
+                headerState = state
+            }
+        }
+        pagePool.onBottomBarState = { state in
+            if bottomBarState != state {
+                bottomBarState = state
+            }
+        }
+        pagePool.onActiveWebViewChanged = { webView in
+            webController.webView = webView
+        }
+        pagePool.start(url: url,
+                       themeColor: stripColor,
+                       interfaceIsDark: webInterfaceIsDark)
+        webController.webView = pagePool.activePage?.webView
     }
 
     private func errorOverlay(message: String) -> some View {

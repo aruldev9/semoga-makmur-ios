@@ -56,6 +56,11 @@ struct NativeBottomBarItem: Identifiable, Equatable {
     let activeIcon: String
     let active: Bool
     let badge: String
+    /// Atribut data-nav item web (v1.1.59): menu ber-data-nav
+    /// (mis. Dropship) handler-nya membuka popup, jadi
+    /// ketukannya tetap diteruskan ke klik web aslinya dan
+    /// tidak dibypass pool keep-alive.
+    var dataNav: String = ""
 
     var id: String { "\(index)-\(href)-\(label)" }
 }
