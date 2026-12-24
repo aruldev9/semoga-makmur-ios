@@ -13,8 +13,16 @@ import AudioToolbox
 final class NativeScannerViewController: UIViewController,
                                          AVCaptureMetadataOutputObjectsDelegate {
 
-    /// Dipanggil sekali saat barcode/QR terbaca.
+    /// Dipanggil sekali saat barcode/QR terbaca (mode sekali).
     var onResult: ((String) -> Void)?
+    /// Dipanggil berulang tanpa menutup kamera (mode kontinu).
+    var onContinuousResult: ((String) -> Void)?
+    /// Mode kontinu: kamera tetap terbuka setelah scan berhasil.
+    var continuousMode: Bool = false {
+        didSet {
+            if isViewLoaded { updateModeButton() }
+        }
+    }
     /// Dipanggil saat pengguna menutup scanner tanpa hasil.
     var onCancel: (() -> Void)?
 
@@ -39,8 +47,13 @@ final class NativeScannerViewController: UIViewController,
     private let focusIndicatorView = UIView()
     private var pinchStartZoom: CGFloat = 1
     private let hintLabel = UILabel()
+    private let statusPillLabel = UILabel()
+    private let modeButton = UIButton(type: .system)
     private let torchButton = UIButton(type: .system)
     private let deniedView = UIView()
+    private var lastContinuousValue: String = ""
+    private var lastContinuousAt: Date = .distantPast
+    private var lastAnyScanAt: Date = .distantPast
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -245,6 +258,26 @@ final class NativeScannerViewController: UIViewController,
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchDown)
         view.addSubview(closeButton)
 
+        // Tombol mode Kontinu / Sekali (tengah atas).
+        modeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        modeButton.layer.cornerRadius = 16
+        modeButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+        modeButton.translatesAutoresizingMaskIntoConstraints = false
+        modeButton.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
+        updateModeButton()
+        view.addSubview(modeButton)
+
+        // Pill status hasil scan (mode kontinu).
+        statusPillLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        statusPillLabel.textColor = .white
+        statusPillLabel.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.90)
+        statusPillLabel.textAlignment = .center
+        statusPillLabel.layer.cornerRadius = 16
+        statusPillLabel.clipsToBounds = true
+        statusPillLabel.alpha = 0
+        statusPillLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(statusPillLabel)
+
         // Tombol senter (kanan atas).
         torchButton.setImage(UIImage(systemName: "bolt.slash.fill"), for: .normal)
         torchButton.tintColor = .white
@@ -265,6 +298,16 @@ final class NativeScannerViewController: UIViewController,
             torchButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             torchButton.widthAnchor.constraint(equalToConstant: 48),
             torchButton.heightAnchor.constraint(equalToConstant: 48),
+
+            modeButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            modeButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            modeButton.heightAnchor.constraint(equalToConstant: 32),
+
+            statusPillLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            statusPillLabel.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -14),
+            statusPillLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            statusPillLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+            statusPillLabel.heightAnchor.constraint(equalToConstant: 34),
 
             hintLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             hintLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -48),
@@ -567,6 +610,22 @@ final class NativeScannerViewController: UIViewController,
               let value = object.stringValue, !value.isEmpty else {
             return
         }
+        if continuousMode {
+            let now = Date()
+            if now.timeIntervalSince(lastAnyScanAt) < 0.45 { return }
+            if value == lastContinuousValue && now.timeIntervalSince(lastContinuousAt) < 2.0 { return }
+            lastAnyScanAt = now
+            lastContinuousValue = value
+            lastContinuousAt = now
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, !self.finished else { return }
+                self.onContinuousResult?(value)
+                self.showContinuousToast(code: value)
+                self.successHaptic.notificationOccurred(.success)
+                AudioServicesPlaySystemSound(1057)
+            }
+            return
+        }
         finishLock.lock()
         let alreadyFinished = finished
         if !alreadyFinished { finished = true }
@@ -575,15 +634,35 @@ final class NativeScannerViewController: UIViewController,
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             let callback = self.onResult
-            // Callback SEBELUM dismiss (v1.1.19): bridge JS
-            // membersihkan modal/backdrop web di belakang scanner
-            // native, jadi saat dismiss selesai halaman sudah bersih
-            // dan hasil langsung tampil. Bunyi/getaran SESUDAHNYA
-            // (v1.1.71): umpan balik tidak boleh mendahului hasil.
             callback?(value)
             self.dismiss(animated: false)
             self.successHaptic.notificationOccurred(.success)
             AudioServicesPlaySystemSound(1057)
+        }
+    }
+
+    @objc private func modeTapped() {
+        continuousMode.toggle()
+        updateModeButton()
+    }
+
+    private func updateModeButton() {
+        if continuousMode {
+            modeButton.setTitle("Scan Kontinu", for: .normal)
+            modeButton.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.85)
+            modeButton.setTitleColor(.white, for: .normal)
+        } else {
+            modeButton.setTitle("Scan Sekali", for: .normal)
+            modeButton.backgroundColor = UIColor.black.withAlphaComponent(0.50)
+            modeButton.setTitleColor(.white, for: .normal)
+        }
+    }
+
+    private func showContinuousToast(code: String) {
+        statusPillLabel.text = "  ✓ Terbaca: \(code)  "
+        statusPillLabel.alpha = 1
+        UIView.animate(withDuration: 0.25, delay: 1.4, options: .beginFromCurrentState) {
+            self.statusPillLabel.alpha = 0
         }
     }
 

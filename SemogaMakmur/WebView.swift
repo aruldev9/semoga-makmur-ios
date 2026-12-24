@@ -3171,6 +3171,9 @@ struct WebView: UIViewRepresentable {
       window.__semogaScannerPresented = function () {
         sessionAcked = true;
       };
+      window.__semogaScanContinuousResult = function (value) {
+        injectResult(value);
+      };
       window.__semogaScanResult = function (value) {
         // Tutup sesi + mulai jendela abaikan SEBELUM injeksi: handler OK
         // webapp bisa langsung mencoba membuka kamera lagi secara
@@ -8652,10 +8655,23 @@ struct WebView: UIViewRepresentable {
             // Pakai scanner hangat bila ada (v1.1.71).
             let scanner = warmedScanner ?? NativeScannerViewController()
             warmedScanner = nil
-            // Full-screen sungguhan, diset SEBELUM present. Menyetelnya
-            // di viewDidLoad terlambat (presentasi sudah ditentukan
-            // sebagai sheet) sehingga UI kamera tidak memenuhi layar.
+            // Aktifkan mode scan kontinu otomatis di halaman sortir/picking/rak/opname
+            // agar kamera tidak menutup sendiri setiap selesai scan satu barang (v1.1.83).
+            let currentPath = (webView?.url?.path ?? "").lowercased()
+            scanner.continuousMode = currentPath.contains("scanout")
+                || currentPath.contains("mobile_scan")
+                || currentPath.contains("picking/scan")
+                || currentPath.contains("rack_transfer")
+                || currentPath.contains("stock_audit")
+                || currentPath.contains("stock_opname")
             scanner.modalPresentationStyle = .fullScreen
+            scanner.onContinuousResult = { [weak self] value in
+                guard let self = self else { return }
+                guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+                      let jsonArray = String(data: data, encoding: .utf8) else { return }
+                let literal = String(jsonArray.dropFirst().dropLast())
+                self.evaluateScannerJS("window.__semogaScanContinuousResult && window.__semogaScanContinuousResult(\(literal));")
+            }
             scanner.onResult = { [weak self] value in
                 guard let self = self else { return }
                 self.scannerPresented = false
