@@ -8654,13 +8654,32 @@ struct WebView: UIViewRepresentable {
             lastFinishedAt = nil
         }
 
+        /// Refresh data lunak (v1.1.61) berhasil tanpa muat
+        /// ulang rangka: halaman dianggap fresh lagi.
+        func markRefreshed() {
+            lastFinishedAt = Date()
+        }
+
+        /// Reload khusus refresh data latar (v1.1.61) tidak
+        /// boleh ditahan snapshot: rangka tampil dari cache
+        /// halaman yang sama dan data fresh melukis
+        /// progresif, bukan menunggu didFinish + poll.
+        private var suppressNextReloadSnapshot = false
+        func reloadForDataRefresh() {
+            suppressNextReloadSnapshot = true
+            removeSnapshotOverlay(animated: false)
+            webView?.reload()
+        }
+
         /// Muat ulang akar menu di webview ini (pengguna
         /// mengetuk menu yang halamannya sudah bergeser ke
-        /// detail): snapshot halaman lama menutupi sampai
-        /// halaman akar siap, tanpa putih/kedip.
+        /// detail). Tanpa snapshot penahan (v1.1.61):
+        /// konten akar melukis progresif seketika mengikuti
+        /// ketukan, snapshot lama membuat konten terasa
+        /// tertinggal dari pill navbar.
         func loadMenuRoot(_ url: URL) {
-            shouldSnapshotNextNavigation = true
-            snapshotIsReload = false
+            shouldSnapshotNextNavigation = false
+            removeSnapshotOverlay(animated: false)
             webView?.load(URLRequest(url: url))
         }
 
@@ -8728,7 +8747,13 @@ struct WebView: UIViewRepresentable {
                     // snapshot dan laporan tema dibekukan selama
                     // tarikan (v1.1.46).
                     shouldSnapshotNextNavigation = false
-                    showSnapshotOverlay(of: webView, isReload: true)
+                    if suppressNextReloadSnapshot {
+                        suppressNextReloadSnapshot = false
+                        removeSnapshotOverlay(animated: false)
+                    } else {
+                        showSnapshotOverlay(of: webView,
+                                            isReload: true)
+                    }
                 default:
                     break
                 }
@@ -8802,16 +8827,15 @@ struct WebView: UIViewRepresentable {
             // laporan pengguna. Snapshot reload ditahan sampai
             // didFinish + pemeriksaan kesiapan konten.
             if snapshotOverlay != nil, !snapshotIsReload {
-                // Snapshot ditahan sampai halaman baru siap
-                // terlukis (v1.1.58): fade tepat di commit
-                // (v1.1.57) membuka halaman yang belum ter-render
-                // — header web sempat terlihat lalu diganti
-                // header native, terbaca sebagai kedip tiap
-                // pindah menu. Poll ringan readyState (50ms,
-                // maks ~0,9 detik sejalan pengaman snapshot)
-                // lalu fade cepat; didFinish tetap mem-fade
-                // bila datang lebih dulu.
-                pollMenuSnapshotReady(attempt: 0)
+                // Konten seketika (v1.1.61): snapshot dilepas
+                // tepat di commit, tanpa poll readyState.
+                // Poll v1.1.58 menahan konten lama sampai
+                // dokumen interactive sehingga konten terasa
+                // tertinggal dari pill navbar yang sudah
+                // berpindah; header web sudah disembunyikan
+                // bridge sejak documentStart, jadi tidak ada
+                // kedip header yang perlu ditunggu.
+                fadeOutSnapshotOverlay()
             }
         }
 
@@ -8907,16 +8931,19 @@ struct WebView: UIViewRepresentable {
                 var ready = false
                 if let value = result as? String {
                     let parts = value.split(separator: "|")
-                    if parts.count == 2, parts[0] == "complete",
+                    if parts.count == 2,
+                       parts[0] != "loading",
                        let textLength = Int(parts[1]) {
                         ready = textLength >= 20
                     }
                 }
                 let streak = ready ? readyStreak + 1 : 0
-                // ~40 x 150ms = 6 detik batas menunggu konten;
-                // pengaman 10 detik di showSnapshotOverlay tetap
-                // menjadi batas terakhir.
-                if streak >= 2 || attempt >= 40 {
+                // Konten seketika (v1.1.61): cukup dokumen
+                // interactive + teks tampil, sekali cek.
+                // Menunggu complete + dua streak v1.1.49
+                // menahan konten fresh di belakang snapshot
+                // lama berdetik-detik.
+                if streak >= 1 || attempt >= 40 {
                     self.releaseReloadSnapshot()
                     return
                 }
@@ -8926,7 +8953,7 @@ struct WebView: UIViewRepresentable {
                 }
                 self.snapshotReadyPoll = poll
                 DispatchQueue.main.asyncAfter(
-                    deadline: .now() + 0.15, execute: poll)
+                    deadline: .now() + 0.05, execute: poll)
             }
         }
 
@@ -8934,10 +8961,9 @@ struct WebView: UIViewRepresentable {
         /// selesai sangat cepat, tahan sebentar (total tampil
         /// minimal 0,35 detik) supaya tidak berkedip sekejap.
         private func releaseReloadSnapshot() {
-            let shownFor = snapshotShownAt.map {
-                Date().timeIntervalSince($0)
-            } ?? 1
-            let wait = max(0, 0.35 - shownFor)
+            // Tanpa tahan minimum (v1.1.61): konten fresh
+            // tampil begitu siap, tidak ditahan 0,35 detik.
+            let wait: TimeInterval = 0
             if wait <= 0 {
                 fadeOutSnapshotOverlay()
                 return
@@ -10168,7 +10194,7 @@ struct WebView: UIViewRepresentable {
 // - Header/navbar/tema tiap halaman di-cache dan dipulihkan
 //   seketika saat halaman itu ditampilkan lagi, jadi chrome
 //   native diam dan tidak berkedip menunggu deteksi DOM.
-// - Batas 6 halaman (LRU dibuang), peringatan memori
+// - Batas 6 rangka menu (LRU dibuang), peringatan memori
 //   membuang semua halaman latar, login/logout membuat
 //   halaman latar basi, ganti server mereset pool.
 
@@ -10240,8 +10266,14 @@ final class WebPagePool: ObservableObject {
     private var prewarmWork: DispatchWorkItem?
     private var prewarmingID: UUID?
     private var pendingTimeout: DispatchWorkItem?
-    private let maxPages = 3
-    private let staleAfter: TimeInterval = 15
+    /// Rangka menu di-cache (v1.1.61, arahan pengguna):
+    /// shell tiap menu navbar dipertahankan hidup (maks 6,
+    /// halaman latar isHidden sungguhan v1.1.60 sehingga
+    /// tidak render/timer), pindah menu tinggal tukar
+    /// rangka yang sudah jadi; yang diambil fresh hanya
+    /// datanya di latar belakang.
+    private let maxPages = 6
+    private let staleAfter: TimeInterval = 30
 
     init() {
         NotificationCenter.default.addObserver(
@@ -10414,16 +10446,17 @@ final class WebPagePool: ObservableObject {
     }
 
     private func schedulePrewarm() {
-        // Ringan (v1.1.60): prewarm semua menu dimatikan.
-        // Memuat 4 halaman webapp berat di latar belakang
-        // sesudah login membuat aplikasi terasa makan RAM
-        // besar dan transisi lemot (laporan pengguna).
-        // Menu yang belum pernah dibuka memakai jalur
-        // pending (halaman lama tetap tampil sampai tujuan
-        // selesai), sesudah itu dipertahankan di pool
-        // kecil (maks 3) jadi bolak-balik menu terakhir
-        // tetap seketika seperti Shisen.
-        return
+        // Cache rangka (v1.1.61): rangka menu lain dimuat
+        // SATU PER SATU saat idle dan dipertahankan hidup
+        // tersembunyi (isHidden), supaya ketukan menu
+        // berikutnya menukar rangka yang sudah jadi
+        // seketika — tidak muat rangka lagi tiap pindah.
+        // Beda dari v1.1.59 yang berat: halaman latar
+        // sekarang isHidden sungguhan (render/rAF berhenti,
+        // timer di-throttle), prewarm berhenti total saat
+        // pengguna mengetuk menu (lihat activate), dan
+        // hanya jalan saat halaman aktif sudah selesai
+        // dimuat serta tidak menampilkan scanner/kamera.
         guard prewarmWork == nil, prewarmingID == nil,
               !pages.contains(where: { $0.pendingShow }),
               let active = activePage,
@@ -10457,7 +10490,7 @@ final class WebPagePool: ObservableObject {
         prewarmWork = work
         // Idle dulu: prewarm tidak boleh berebut koneksi/CPU
         // dengan halaman yang sedang dipakai.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2,
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2,
                                       execute: work)
     }
 
@@ -10496,7 +10529,7 @@ final class WebPagePool: ObservableObject {
             self?.prewarmNext()
         }
         prewarmWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2,
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2,
                                       execute: work)
     }
 
@@ -10558,7 +10591,20 @@ final class WebPagePool: ObservableObject {
             return false
         }
         let key = Self.normalizedPath(url.path)
-        // Batalkan pending sebelumnya: ketukan terakhir menang.
+        // Ketukan pengguna menang atas cache rangka latar:
+        // prewarm menu lain yang sedang jalan dibatalkan
+        // supaya tidak berebut koneksi/CPU dengan konten
+        // menu yang diketuk (v1.1.61). Rangka menu tujuan
+        // sendiri dipertahankan dan langsung ditukar.
+        prewarmWork?.cancel()
+        prewarmWork = nil
+        prewarmQueue = []
+        if let warmingID = prewarmingID,
+           let warming = pages.first(where: { $0.id == warmingID }),
+           warming.menuKey != key {
+            prewarmingID = nil
+            remove(warming)
+        }
         for page in pages where page.pendingShow {
             page.pendingShow = false
             page.coordinator.isActivePage = false
@@ -10576,8 +10622,15 @@ final class WebPagePool: ObservableObject {
                 existing.coordinator.loadMenuRoot(existing.rootURL)
                 return true
             }
+            // Rangka tujuan mungkin masih di-cache di latar
+            // (prewarm belum selesai): tukar SEKETIKA juga,
+            // konten melukis progresif di tempatnya, tidak
+            // menunggu didFinish (v1.1.61).
+            if prewarmingID == existing.id {
+                prewarmingID = nil
+            }
             switchTo(existing, refreshIfStale: true)
-            if !existing.isAtRoot {
+            if !existing.isAtRoot && !existing.webView.isLoading {
                 existing.coordinator.loadMenuRoot(existing.rootURL)
             }
             return true
@@ -10592,29 +10645,22 @@ final class WebPagePool: ObservableObject {
             return false
         }
 
-        // Menu belum pernah dibuka: buat halamannya, halaman
-        // lama tetap tampil sampai yang baru selesai dimuat
-        // (tidak ada putih), lalu tukar seketika.
+        // Menu belum punya rangka ter-cache: buat halamannya
+        // dan tukar SEKETIKA mengikuti ketukan (v1.1.61),
+        // sama cepatnya dengan pill navbar. Jalur pending
+        // lama menunggu didFinish (semua aset+data selesai)
+        // sebelum konten diganti — itulah delay parah yang
+        // dilaporkan: pill sudah pindah, konten tertinggal
+        // di menu lama. Sekarang rangka tujuan melukis
+        // progresif dari cache aset begitu HTML tiba, lalu
+        // rangka itu dipertahankan di pool untuk ketukan
+        // berikutnya.
         evictIfNeeded()
         let page = makePage(menuKey: key, rootURL: url,
                             active: true)
-        page.pendingShow = true
         pages.append(page)
-        // Halaman lama berhenti jadi aktif untuk presentasi
-        // native (scanner halaman tujuan boleh tampil),
-        // tapi tetap terlihat sampai tukar.
-        activePage?.coordinator.isActivePage = false
-        activePage?.coordinator.suspendBackgroundWork()
+        switchTo(page, refreshIfStale: false)
         page.webView.load(URLRequest(url: url))
-        let timeout = DispatchWorkItem { [weak self, weak page] in
-            guard let self = self, let page = page,
-                  page.pendingShow else { return }
-            page.pendingShow = false
-            self.switchTo(page, refreshIfStale: false)
-        }
-        pendingTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5,
-                                      execute: timeout)
         return true
     }
 
@@ -10666,7 +10712,11 @@ final class WebPagePool: ObservableObject {
                 keyboardOpen: false, scannerOpen: false))
         }
         onLoadSuccess()
-        evictStaleHiddenPages()
+        // Rangka menu tidak dibuang karena umur (v1.1.61):
+        // eviksi >90 detik v1.1.60 membuat menu yang lama
+        // tidak dibuka harus muat rangka lagi dari nol.
+        // Yang membuang rangka hanya batas pool (LRU) dan
+        // peringatan memori.
         evictIfNeeded()
         if refreshIfStale {
             scheduleBackgroundRefresh(page)
@@ -10674,11 +10724,12 @@ final class WebPagePool: ObservableObject {
         schedulePrewarm()
     }
 
-    /// Data tetap fresh: halaman yang ditampilkan lagi
-    /// sesudah basi di-reload di latar belakang sesudah
-    /// tampil (snapshot halaman yang sama menutupi, jadi
-    /// tidak putih/kedip), kecuali ada modal/form terisi
-    /// atau halaman live POS/scan.
+    /// Rangka dari cache, data fresh (v1.1.61): halaman
+    /// yang ditampilkan lagi sesudah basi menampilkan
+    /// rangkanya seketika, lalu datanya di-refresh di
+    /// latar belakang — hook data webapp bila ada, reload
+    /// tanpa snapshot penahan bila tidak — kecuali ada
+    /// modal/form terisi atau halaman live POS/scan.
     private func scheduleBackgroundRefresh(_ page: PooledWebPage) {
         let finished = page.coordinator.lastFinishedAt
         guard finished == nil ||
@@ -10692,8 +10743,10 @@ final class WebPagePool: ObservableObject {
             || path.contains("mobile_scan") {
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            [weak self, weak page] in
+        // Tanpa jeda tampil (v1.1.61): rangka sudah tampil
+        // seketika, data fresh menyusul di latar belakang
+        // dan tidak menghalangi.
+        DispatchQueue.main.async { [weak self, weak page] in
             guard let self = self, let page = page,
                   page.id == self.activeID,
                   !page.webView.isLoading,
@@ -10721,15 +10774,40 @@ final class WebPagePool: ObservableObject {
                   return 'form';
                 }
               }
+              // Data saja yang fresh (v1.1.61): bila webapp
+              // menyediakan hook refresh data, pakai itu —
+              // rangka/CSS/layout tidak dimuat ulang sama
+              // sekali. Event semoga:refresh-data juga
+              // disiarkan untuk halaman yang mendengarnya.
+              try {
+                document.dispatchEvent(new CustomEvent(
+                  'semoga:refresh-data'));
+              } catch (e) {}
+              var hooks = ['refreshData', 'reloadData',
+                'loadData', 'fetchData', 'updateData',
+                'refreshPageData'];
+              for (var h = 0; h < hooks.length; h++) {
+                if (typeof window[hooks[h]] === 'function') {
+                  try { window[hooks[h]](); } catch (e) {}
+                  return 'soft';
+                }
+              }
               return 'ok';
             })()
             """
             page.webView.evaluateJavaScript(guardScript) {
                 [weak page] result, _ in
                 guard let page = page,
-                      (result as? String) == "ok",
                       !page.webView.isLoading else { return }
-                page.webView.reload()
+                if (result as? String) == "soft" {
+                    page.coordinator.markRefreshed()
+                    return
+                }
+                guard (result as? String) == "ok" else { return }
+                // Tanpa hook data: reload, tapi tanpa
+                // snapshot penahan — rangka dari cache aset
+                // tampil progresif, data fresh menyusul.
+                page.coordinator.reloadForDataRefresh()
             }
         }
     }
@@ -10744,18 +10822,6 @@ final class WebPagePool: ObservableObject {
                 .min(by: { $0.lastActivatedAt < $1.lastActivatedAt })
             else { return }
             remove(victim)
-        }
-    }
-
-    /// Buang agresif (v1.1.60): halaman latar yang tidak
-    /// dipakai >90 detik dibuang, RAM-nya lepas; ketukan
-    /// menu itu lagi memakai jalur pending.
-    private func evictStaleHiddenPages() {
-        let cutoff = Date().addingTimeInterval(-90)
-        for page in pages where page.id != activeID
-            && !page.pendingShow
-            && page.lastActivatedAt < cutoff {
-            remove(page)
         }
     }
 
