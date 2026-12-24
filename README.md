@@ -944,3 +944,46 @@ SemogaMakmur/
   memicu deteksi langsung), pembersihan class menyusul.
   Scanner, kamera foto, printer Bluetooth, Face ID, peta,
   header, dan viewport tidak diubah.
+
+## Perbaikan v1.1.35
+
+- **Tab kategori POS terdeteksi sebagai navbar**: di menu POS
+  tab kategori barang (Semua, AKI, ASLI, BAN, CAIRAN) ikut
+  terdeteksi deteksi generik dan kapsul native menutupi bilah
+  keranjang. Koreksi pengguna: tidak semua menu menampilkan
+  navbar. Sekarang kapsul native **hanya** dari
+  `nav.mobile-bottom-nav` persis yang memang ditampilkan
+  halaman itu — deteksi generik dan fallback menu terakhir
+  (v1.1.33) dihapus, di JS maupun native. Halaman tanpa navbar
+  tetap tanpa kapsul, dan halaman yang sengaja menyembunyikan
+  navbar (mis. purchase-add, purchase-invoice, sales-payment:
+  `.mobile-bottom-nav { display:none !important }`) dihormati.
+  Pengecualian hanya class `scanner-active`/
+  `infi-native-scanner-active` tertinggal: sesudah scanner
+  tutup kapsul kembali di halaman ber-navbar. Di POS kapsul
+  hanya tampil bila POS memang menampilkan
+  `nav.mobile-bottom-nav`, tab kategori tetap web seperti
+  semula, dan bilah keranjang/checkout fixed yang masuk zona
+  kapsul digeser naik ke atas kapsul (dipulihkan saat kapsul
+  hilang). Scanner, kamera foto, printer Bluetooth, Face ID,
+  peta, header, dan viewport tidak diubah.
+
+## Perbaikan v1.1.36
+
+- **Area putih kosong di atas keyboard**: di Daftar Barang
+  dengan keyboard terbuka ada area putih lebar di antara konten
+  dan bilah aksesori keyboard (auto-hide navbar sudah oke).
+  Penyebabnya penyusutan dobel: SwiftUI ikut mengecilkan frame
+  webview setinggi keyboard (safe area keyboard), padahal
+  WKWebView sudah menangani keyboard sendiri seperti Safari
+  (visual viewport menyusut, input digeser ke atas keyboard).
+  Sekarang webview dan kapsul navbar mengabaikan safe area
+  keyboard (`.ignoresSafeArea(.keyboard, edges: .bottom)`),
+  jadi konten rapat sampai bilah aksesori Done bawaan iOS —
+  bilah itu tetap ada untuk menutup keyboard. Ditambah:
+  padding bawah halaman untuk navbar dinolkan selama keyboard
+  terbuka di halaman apa pun, termasuk halaman tanpa navbar
+  (sebelumnya class keyboard hanya dipasang di halaman
+  ber-navbar), dan pulih saat keyboard tutup. Auto-hide
+  navbar, scanner, kamera foto, printer Bluetooth, Face ID,
+  peta, dan header tidak diubah.
