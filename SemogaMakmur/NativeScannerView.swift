@@ -33,6 +33,8 @@ final class NativeScannerViewController: UIViewController,
     private let successHaptic = UINotificationFeedbackGenerator()
 
     private let aimFrameView = UIView()
+    private let focusIndicatorView = UIView()
+    private var pinchStartZoom: CGFloat = 1
     private let hintLabel = UILabel()
     private let torchButton = UIButton(type: .system)
     private let deniedView = UIView()
@@ -57,6 +59,12 @@ final class NativeScannerViewController: UIViewController,
         view.backgroundColor = .black
         successHaptic.prepare()
         buildInterface()
+        // Ketuk untuk fokus + cubit untuk zoom: barcode kecil/jauh
+        // bisa dibantu manual bila fokus otomatis lambat mengunci.
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapToFocus(_:)))
+        view.addGestureRecognizer(tap)
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchZoom(_:)))
+        view.addGestureRecognizer(pinch)
         checkCameraPermissionAndStart()
     }
 
@@ -73,6 +81,7 @@ final class NativeScannerViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        NotificationCenter.default.removeObserver(self)
         stopSession()
         setTorch(on: false)
     }
@@ -87,7 +96,14 @@ final class NativeScannerViewController: UIViewController,
         aimFrameView.isUserInteractionEnabled = false
         view.addSubview(aimFrameView)
 
-        hintLabel.text = "Arahkan kamera ke barcode / QR"
+        focusIndicatorView.layer.borderColor = UIColor.systemYellow.cgColor
+        focusIndicatorView.layer.borderWidth = 2
+        focusIndicatorView.layer.cornerRadius = 8
+        focusIndicatorView.isUserInteractionEnabled = false
+        focusIndicatorView.alpha = 0
+        view.addSubview(focusIndicatorView)
+
+        hintLabel.text = "Arahkan kamera ke barcode / QR • ketuk untuk fokus"
         hintLabel.textColor = .white
         hintLabel.font = .systemFont(ofSize: 16, weight: .medium)
         hintLabel.textAlignment = .center
@@ -234,8 +250,16 @@ final class NativeScannerViewController: UIViewController,
             self.session.beginConfiguration()
             self.session.sessionPreset = .high
 
-            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera,
+            // Kamera virtual (triple/dual-wide) dulu: iPhone Pro bisa
+            // beralih sendiri ke ultra-wide untuk fokus makro jarak
+            // dekat, jadi barcode yang ditempel dekat tidak blur.
+            // Kamera wide tunggal jarak fokus minimumnya lebih jauh.
+            guard let device = AVCaptureDevice.default(.builtInTripleCamera,
                                                        for: .video, position: .back)
+                    ?? AVCaptureDevice.default(.builtInDualWideCamera,
+                                               for: .video, position: .back)
+                    ?? AVCaptureDevice.default(.builtInWideAngleCamera,
+                                               for: .video, position: .back)
                     ?? AVCaptureDevice.default(for: .video),
                   let input = try? AVCaptureDeviceInput(device: device),
                   self.session.canAddInput(input) else {
@@ -245,6 +269,7 @@ final class NativeScannerViewController: UIViewController,
             }
             self.captureDevice = device
             self.session.addInput(input)
+            self.configureFocusExposure(device)
 
             let output = AVCaptureMetadataOutput()
             guard self.session.canAddOutput(output) else {
@@ -288,6 +313,142 @@ final class NativeScannerViewController: UIViewController,
                 self.session.startRunning()
             }
         }
+    }
+
+    /// Fokus + exposure tajam dan cepat untuk barcode jarak dekat.
+    /// Dulu tidak disetel sama sekali: mode bawaan perangkat bisa
+    /// mengunci fokus di jarak jauh / berburu pelan (smooth AF),
+    /// sehingga barcode dekat tampak blur dan lama terbaca.
+    private func configureFocusExposure(_ device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let center = CGPoint(x: 0.5, y: 0.5)
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = center
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            // Smooth AF membuat fokus bergerak pelan seperti video;
+            // scanner butuh kunci fokus secepatnya.
+            if device.isSmoothAutoFocusSupported {
+                device.isSmoothAutoFocusEnabled = false
+            }
+            // Prioritaskan jarak dekat (barcode/resi di tangan),
+            // tanpa mengunci jarak jauh sepenuhnya.
+            if device.isAutoFocusRangeRestrictionSupported {
+                device.autoFocusRangeRestriction = .near
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = center
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+            if device.isLowLightBoostSupported {
+                device.automaticallyEnablesLowLightBoostWhenAvailable = true
+            }
+            // Pantau perubahan area subjek: bila kamera digerakkan
+            // jauh, fokus/exposure di tengah dipicu ulang.
+            device.isSubjectAreaChangeMonitoringEnabled = true
+        } catch {
+            // Gagal menyetel fokus bukan alasan menggagalkan scan:
+            // mode bawaan perangkat tetap dipakai.
+        }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(subjectAreaChanged),
+            name: AVCaptureDevice.subjectAreaDidChangeNotification,
+            object: device)
+    }
+
+    @objc private func subjectAreaChanged() {
+        guard let device = captureDevice, !finished else { return }
+        do {
+            try device.lockForConfiguration()
+            let center = CGPoint(x: 0.5, y: 0.5)
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = center
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = center
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+        } catch { }
+    }
+
+    @objc private func tapToFocus(_ gesture: UITapGestureRecognizer) {
+        guard let device = captureDevice, let preview = previewLayer,
+              !finished else { return }
+        let point = gesture.location(in: view)
+        let devicePoint = preview.captureDevicePointConverted(fromLayerPoint: point)
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = devicePoint
+            }
+            if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = devicePoint
+            }
+            if device.isExposureModeSupported(.autoExpose) {
+                device.exposureMode = .autoExpose
+            }
+            device.unlockForConfiguration()
+        } catch { }
+        // Indikator kuning di titik ketuk, lalu memudar.
+        focusIndicatorView.frame = CGRect(x: point.x - 36, y: point.y - 36,
+                                          width: 72, height: 72)
+        focusIndicatorView.alpha = 1
+        focusIndicatorView.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
+        UIView.animate(withDuration: 0.25, animations: {
+            self.focusIndicatorView.transform = .identity
+        }, completion: { _ in
+            UIView.animate(withDuration: 0.4, delay: 0.35, animations: {
+                self.focusIndicatorView.alpha = 0
+            })
+        })
+        // Sesudah fokus ketuk mengunci, kembali continuous supaya
+        // barcode yang digeser tetap diikuti fokusnya.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, !self.finished,
+                  let device = self.captureDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+            } catch { }
+        }
+    }
+
+    @objc private func pinchZoom(_ gesture: UIPinchGestureRecognizer) {
+        guard let device = captureDevice, !finished else { return }
+        if gesture.state == .began {
+            pinchStartZoom = device.videoZoomFactor
+        }
+        let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 4)
+        let target = max(1, min(pinchStartZoom * gesture.scale, maxZoom))
+        do {
+            try device.lockForConfiguration()
+            device.videoZoomFactor = target
+            device.unlockForConfiguration()
+        } catch { }
     }
 
     private func stopSession() {
