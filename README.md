@@ -1288,3 +1288,32 @@ SemogaMakmur/
   tidak pernah menabrak pill. Dulu kartu dibuat menggeser
   frame contentView sehingga melebar keluar layar dan pill
   accessory berada di luar kartu.
+
+## Perbaikan v1.1.51
+
+- **Navbar tidak dobel lagi**: navbar web
+  (`nav.mobile-bottom-nav`) sekarang selalu tersembunyi oleh
+  CSS menyeluruh yang dipasang sejak documentStart, sebelum
+  lukisan pertama. Dulu hanya nav yang sempat ditandai
+  deteksi yang disembunyikan, jadi duplikat hasil render
+  ulang atau nav yang muncul lagi saat popup/modal dibuka
+  (mis. Data Dropship) tampil berdampingan dengan kapsul
+  native. Deteksi halaman yang sengaja tanpa navbar tetap
+  bekerja lewat pengukuran probe sinkron, dan semua nav
+  ditandai, bukan hanya yang dipilih.
+- **Tombol Kamera dropship seketika**: begitu form Data
+  Dropship tampil, sesi kamera native dipanaskan lebih dulu
+  di latar belakang (konfigurasi + startRunning), jadi
+  ketukan Kamera tinggal menampilkan preview yang sudah
+  hidup tanpa jeda. Kamera hangat yang tidak dipakai dibuang
+  sesudah 60 detik dan perangkat dikembalikan netral;
+  prompt izin tidak pernah muncul hanya karena form dibuka.
+  Sampel fade strip juga tidak lagi berjalan pada ketukan
+  Kamera/Ambil Ulang.
+- **Fade strip barengan backdrop**: laporan tema kini
+  tepi-depan seketika (dulu menunggu timer 30ms), sampel
+  transisi dirapatkan sejak frame pertama, ambang alpha
+  awal diturunkan, dan strip native menerapkan alpha
+  backdrop seketika tanpa animasi 0,28 detik yang membuat
+  strip selalu tertinggal. Transisi putih ke pudar tidak
+  lagi terlihat terpisah dari backdrop popup.
