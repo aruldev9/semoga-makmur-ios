@@ -1647,8 +1647,8 @@ struct WebView: UIViewRepresentable {
       // dari Daftar Barang/scanout. Pencocokan tidak peka huruf
       // besar/kecil supaya varian redaksi tetap tertangkap.
       var MANUAL_PLACEHOLDERS = ['ketik nomor resi', 'ketik barcode',
-        'ketik kode barang', 'masukkan barcode', 'scan / ketik',
-        'ketik sku', 'ketik no. resi', 'ketik no resi'];
+        'ketik barcode / resi', 'ketik kode barang', 'masukkan barcode',
+        'scan / ketik', 'ketik sku', 'ketik no. resi', 'ketik no resi'];
       // Judul modal scanner berbeda per modul (v1.1.17): Daftar
       // Barang memakai "Scanner Daftar Barang", bukan "Scanner
       // Barcode"/"Scanner Scan Out", dan menu lain kemungkinan
@@ -3174,10 +3174,6 @@ struct WebView: UIViewRepresentable {
       var feedbackTimer = null;
       var lastFeedbackKey = '';
       function pollNativeFeedback() {
-        if (!sessionActive) {
-          if (feedbackTimer) { clearInterval(feedbackTimer); feedbackTimer = null; }
-          return;
-        }
         try {
           var fb = document.getElementById('scannerFeedback');
           if (fb && fb.classList && fb.classList.contains('visible')) {
@@ -3227,7 +3223,7 @@ struct WebView: UIViewRepresentable {
         feedbackTimer = setInterval(function () {
           ticks++;
           pollNativeFeedback();
-          if (ticks >= 40 || !sessionActive) {
+          if (ticks >= 40) {
             clearInterval(feedbackTimer);
             feedbackTimer = null;
           }
