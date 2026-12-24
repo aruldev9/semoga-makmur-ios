@@ -671,7 +671,9 @@ final class BluetoothDevicePickerViewController: UITableViewController {
         }
         tableView.separatorStyle = .none
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 76
+        tableView.estimatedRowHeight = 86
+        tableView.register(BluetoothDeviceCell.self,
+                           forCellReuseIdentifier: "device")
         tableView.contentInset = UIEdgeInsets(top: 14, left: 0,
                                               bottom: 14, right: 0)
         tableView.tableHeaderView = headerView()
@@ -765,57 +767,18 @@ final class BluetoothDevicePickerViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView,
                             cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "device")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "device")
-        cell.backgroundColor = .clear
-        cell.contentView.backgroundColor = .systemBackground
-        cell.contentView.layer.cornerRadius = 18
-        cell.contentView.layer.borderWidth = 1
-        cell.contentView.layer.borderColor = UIColor.separator.cgColor
-        cell.contentView.clipsToBounds = true
-        // Kartu mengambang: inset isi sel dari tepi tabel.
-        cell.contentView.frame = cell.contentView.frame.insetBy(
-            dx: 16, dy: 5)
+        let cell = tableView.dequeueReusableCell(
+            withIdentifier: "device", for: indexPath)
+            as! BluetoothDeviceCell
+        cell.webBlue = webBlue
+        cell.webBlueSoft = webBlueSoft
         if devices.isEmpty {
-            cell.textLabel?.text = statusText
-            cell.textLabel?.font = .systemFont(ofSize: 15)
-            cell.textLabel?.textColor = .secondaryLabel
-            cell.textLabel?.numberOfLines = 0
-            cell.detailTextLabel?.text = nil
-            cell.imageView?.image = UIImage(
-                systemName: "antenna.radiowaves.left.and.right")
-            cell.imageView?.tintColor = webBlue
-            cell.accessoryType = .none
+            cell.configureStatus(statusText)
             cell.selectionStyle = .none
         } else {
             let device = devices[indexPath.row]
-            cell.textLabel?.text = device.name
-            cell.textLabel?.font = .systemFont(ofSize: 16,
-                                               weight: .semibold)
-            cell.textLabel?.textColor = .label
-            cell.detailTextLabel?.text =
-                "Bluetooth • Sinyal \(device.rssi) dBm"
-            cell.detailTextLabel?.font = .systemFont(ofSize: 13)
-            cell.detailTextLabel?.textColor = .secondaryLabel
-            cell.imageView?.image = UIImage(systemName: "printer.fill")
-            cell.imageView?.tintColor = webBlue
-            let pill = UILabel()
-            pill.text = "  Pilih  "
-            pill.font = .systemFont(ofSize: 13, weight: .semibold)
-            pill.textColor = .white
-            pill.backgroundColor = webBlue
-            pill.layer.cornerRadius = 14
-            pill.clipsToBounds = true
-            pill.sizeToFit()
-            pill.frame.size.height = 28
-            cell.accessoryView = pill
+            cell.configureDevice(name: device.name, rssi: device.rssi)
             cell.selectionStyle = .default
-            cell.selectedBackgroundView = {
-                let v = UIView()
-                v.backgroundColor = webBlueSoft
-                v.layer.cornerRadius = 18
-                return v
-            }()
         }
         return cell
     }
@@ -825,5 +788,174 @@ final class BluetoothDevicePickerViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         guard indexPath.row < devices.count else { return }
         onSelect?(devices[indexPath.row].id)
+    }
+}
+
+/// Sel kartu perangkat Ganti Printer (v1.1.50). Dulu kartu
+/// dibuat dengan menggeser frame contentView di cellForRowAt:
+/// layout tabel mengembalikan frame itu dan accessoryView
+/// (pill Pilih) dihitung dari tepi sel, jadi kartu melebar
+/// keluar layar dan pill-nya di luar kartu. Sekarang kartu
+/// adalah subview sungguhan dengan constraint: margin 16pt
+/// dari tepi layar, pill Pilih di dalam kartu kanan dengan
+/// margin 16pt, label tidak pernah menabrak pill, jarak
+/// antar kartu konsisten 10pt (5 atas + 5 bawah tiap sel).
+final class BluetoothDeviceCell: UITableViewCell {
+    var webBlue: UIColor = .systemBlue
+    var webBlueSoft: UIColor = .systemBlue.withAlphaComponent(0.12)
+
+    private let card = UIView()
+    private let iconBox = UIView()
+    private let iconView = UIImageView()
+    private let nameLabel = UILabel()
+    private let detailLabel = UILabel()
+    private let pillLabel = UILabel()
+
+    override init(style: UITableViewCell.CellStyle,
+                  reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 18
+        card.layer.borderWidth = 1
+        card.layer.borderColor = UIColor.separator.cgColor
+        card.clipsToBounds = true
+        card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+
+        iconBox.layer.cornerRadius = 14
+        iconBox.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(iconBox)
+        iconView.contentMode = .center
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconBox.addSubview(iconView)
+
+        nameLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        nameLabel.textColor = .label
+        nameLabel.numberOfLines = 1
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(nameLabel)
+
+        detailLabel.font = .systemFont(ofSize: 13)
+        detailLabel.textColor = .secondaryLabel
+        detailLabel.numberOfLines = 1
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(detailLabel)
+
+        pillLabel.text = "Pilih"
+        pillLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        pillLabel.textColor = .white
+        pillLabel.textAlignment = .center
+        pillLabel.layer.cornerRadius = 14
+        pillLabel.clipsToBounds = true
+        pillLabel.translatesAutoresizingMaskIntoConstraints = false
+        pillLabel.setContentCompressionResistancePriority(
+            .required, for: .horizontal)
+        card.addSubview(pillLabel)
+
+        selectedBackgroundView = {
+            let v = UIView()
+            v.backgroundColor = .clear
+            return v
+        }()
+
+        NSLayoutConstraint.activate([
+            // Kartu di dalam margin layar, jarak antar kartu
+            // konsisten: 5pt atas + 5pt bawah tiap sel.
+            card.leadingAnchor.constraint(
+                equalTo: contentView.leadingAnchor, constant: 16),
+            card.trailingAnchor.constraint(
+                equalTo: contentView.trailingAnchor, constant: -16),
+            card.topAnchor.constraint(
+                equalTo: contentView.topAnchor, constant: 5),
+            card.bottomAnchor.constraint(
+                equalTo: contentView.bottomAnchor, constant: -5),
+            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 72),
+
+            iconBox.leadingAnchor.constraint(
+                equalTo: card.leadingAnchor, constant: 14),
+            iconBox.centerYAnchor.constraint(
+                equalTo: card.centerYAnchor),
+            iconBox.widthAnchor.constraint(equalToConstant: 48),
+            iconBox.heightAnchor.constraint(equalToConstant: 48),
+            iconView.centerXAnchor.constraint(
+                equalTo: iconBox.centerXAnchor),
+            iconView.centerYAnchor.constraint(
+                equalTo: iconBox.centerYAnchor),
+
+            // Pill Pilih di dalam kartu, kanan, margin 16pt.
+            pillLabel.trailingAnchor.constraint(
+                equalTo: card.trailingAnchor, constant: -16),
+            pillLabel.centerYAnchor.constraint(
+                equalTo: card.centerYAnchor),
+            pillLabel.widthAnchor.constraint(equalToConstant: 62),
+            pillLabel.heightAnchor.constraint(equalToConstant: 28),
+
+            nameLabel.leadingAnchor.constraint(
+                equalTo: iconBox.trailingAnchor, constant: 12),
+            nameLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: pillLabel.leadingAnchor,
+                constant: -12),
+            nameLabel.topAnchor.constraint(
+                equalTo: card.topAnchor, constant: 14),
+            detailLabel.leadingAnchor.constraint(
+                equalTo: nameLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: pillLabel.leadingAnchor,
+                constant: -12),
+            detailLabel.topAnchor.constraint(
+                equalTo: nameLabel.bottomAnchor, constant: 3),
+            detailLabel.bottomAnchor.constraint(
+                lessThanOrEqualTo: card.bottomAnchor, constant: -14)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        card.backgroundColor = highlighted ? webBlueSoft : .systemBackground
+    }
+
+    override func setSelected(_ selected: Bool, animated: Bool) {
+        super.setSelected(selected, animated: animated)
+        card.backgroundColor = selected ? webBlueSoft : .systemBackground
+    }
+
+    func configureDevice(name: String, rssi: Int) {
+        iconBox.backgroundColor = webBlueSoft
+        iconView.image = UIImage(
+            systemName: "printer.fill",
+            withConfiguration: UIImage.SymbolConfiguration(
+                pointSize: 20, weight: .medium))
+        iconView.tintColor = webBlue
+        nameLabel.text = name
+        nameLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        nameLabel.textColor = .label
+        nameLabel.numberOfLines = 1
+        detailLabel.text = "Bluetooth • Sinyal \(rssi) dBm"
+        detailLabel.isHidden = false
+        pillLabel.backgroundColor = webBlue
+        pillLabel.isHidden = false
+    }
+
+    func configureStatus(_ text: String) {
+        iconBox.backgroundColor = webBlueSoft
+        iconView.image = UIImage(
+            systemName: "antenna.radiowaves.left.and.right",
+            withConfiguration: UIImage.SymbolConfiguration(
+                pointSize: 20, weight: .medium))
+        iconView.tintColor = webBlue
+        nameLabel.text = text
+        nameLabel.font = .systemFont(ofSize: 15)
+        nameLabel.textColor = .secondaryLabel
+        nameLabel.numberOfLines = 0
+        detailLabel.text = nil
+        detailLabel.isHidden = true
+        pillLabel.isHidden = true
     }
 }

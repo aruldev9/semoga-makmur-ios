@@ -4151,6 +4151,69 @@ struct WebView: UIViewRepresentable {
         return visibleBackdrop() || customOverlayBackdrop() ||
           openModal();
       }
+      // Indikator loading bawaan web saat tarik refresh
+      // disembunyikan (v1.1.50): snapshot reload sudah punya
+      // spinner native, jadi indikator web yang ikut tertangkap
+      // membuat loading dobel. Selector class yang lazim
+      // disembunyikan selalu; elemen indikator custom tanpa
+      // class itu dikenali heuristik saat tarikan (lingkaran
+      // kecil tetap di tengah atas, tanpa tombol/teks).
+      var refreshIndicatorStyle = document.createElement('style');
+      refreshIndicatorStyle.textContent =
+        '[class*="pull-refresh" i], [class*="pull_to_refresh" i], ' +
+        '[id*="pull-refresh" i], [class*="ptr-" i], ' +
+        '[class*="refresh-indicator" i], ' +
+        '[id*="refresh-indicator" i], ' +
+        '[class*="pull-indicator" i] ' +
+        '{ visibility: hidden !important; opacity: 0 !important; }';
+      (document.head || document.documentElement)
+        .appendChild(refreshIndicatorStyle);
+      var hiddenRefreshIndicators = [];
+      function hideWebRefreshIndicator() {
+        var vw = window.innerWidth || 0;
+        if (!vw) { return; }
+        var els = document.querySelectorAll('body > div, body > span');
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          if (!el.getBoundingClientRect || !window.getComputedStyle) {
+            continue;
+          }
+          var style = getComputedStyle(el);
+          if (style.position !== 'fixed' &&
+              style.position !== 'absolute') { continue; }
+          var rect = el.getBoundingClientRect();
+          if (rect.width < 24 || rect.width > 84 ||
+              rect.height < 24 || rect.height > 84) { continue; }
+          if (rect.top < -10 || rect.top > 260) { continue; }
+          if (Math.abs((rect.left + rect.width / 2) - vw / 2) > 64) {
+            continue;
+          }
+          if (el.querySelector('button, a[href], input, select')) {
+            continue;
+          }
+          var text = (el.textContent || '').replace(/\\s+/g, '');
+          if (text.length > 2) { continue; }
+          var cls = ((el.className && el.className.toString()) || '') +
+            ' ' + (el.id || '');
+          var hasIcon = !!el.querySelector('svg, i, img');
+          if (!hasIcon &&
+              !/refresh|loading|spinner|pull/i.test(cls)) { continue; }
+          if (hiddenRefreshIndicators.indexOf(el) === -1) {
+            hiddenRefreshIndicators.push(el);
+          }
+          el.style.setProperty('visibility', 'hidden', 'important');
+          el.style.setProperty('opacity', '0', 'important');
+        }
+      }
+      function restoreWebRefreshIndicator() {
+        hiddenRefreshIndicators.forEach(function (el) {
+          if (el.style) {
+            el.style.removeProperty('visibility');
+            el.style.removeProperty('opacity');
+          }
+        });
+        hiddenRefreshIndicators = [];
+      }
       var sendTimer = null;
       // Tarik refresh (v1.1.46): saat halaman ditarik ke bawah
       // dari posisi atas, header web bergeser turun dan probe
@@ -4195,7 +4258,7 @@ struct WebView: UIViewRepresentable {
               header: header
             });
           } catch (e) {}
-        }, 60);
+        }, 30);
       }
       // Optimisasi v1.1.38: mutasi DOM yang tidak menyangkut
       // tema/modal/backdrop (heartbeat stok/harga POS, timer,
@@ -4266,12 +4329,19 @@ struct WebView: UIViewRepresentable {
         // Ketukan yang membuka/menutup popup: periksa ulang
         // sesudah transisi singkat supaya strip berubah
         // seketika, tidak menunggu mutasi berikutnya.
-        document.addEventListener('click', function () {
-          setTimeout(send, 50);
-          setTimeout(send, 320);
-        }, true);
+        // Popup dibuka/ditutup: sampel alpha backdrop selama
+        // transisi fade web (~300ms) supaya strip native
+        // mengikuti pudarnya bertahap, bukan melompat di akhir
+        // (v1.1.50). send() dedupe, jadi sampel yang tidak
+        // berubah tidak terkirim.
+        function sendDuringTransition() {
+          [0, 50, 100, 160, 240, 340, 500].forEach(function (ms) {
+            setTimeout(send, ms);
+          });
+        }
+        document.addEventListener('click', sendDuringTransition, true);
         document.addEventListener('keydown', function (e) {
-          if (e && e.key === 'Escape') { setTimeout(send, 50); }
+          if (e && e.key === 'Escape') { sendDuringTransition(); }
         }, true);
         document.addEventListener('touchstart', function (e) {
           var y = window.scrollY ||
@@ -4285,12 +4355,17 @@ struct WebView: UIViewRepresentable {
           }
           if (e.touches[0].clientY - pullTouchY > 6) {
             pullFrozen = true;
+            hideWebRefreshIndicator();
           }
         }, { passive: true, capture: true });
         function pullEnd() {
           pullTouchY = null;
           if (!pullFrozen) { return; }
           pullFrozen = false;
+          // Indikator web tetap disembunyikan sampai snapshot
+          // reload native terpasang, baru dipulihkan untuk
+          // tarikan berikutnya bila halaman tidak jadi reload.
+          setTimeout(restoreWebRefreshIndicator, 900);
           setTimeout(send, 350);
         }
         document.addEventListener('touchend', pullEnd,
@@ -4322,6 +4397,7 @@ struct WebView: UIViewRepresentable {
       var decided = false;
       var cachedHeader = null;
       var cachedBrand = null;
+      var cachedMobileHeader = null;
 
       // CSS penyembunyi header web. Hanya aktif bila JS memutuskan halaman
       // ini layout utama (class semoga-native-header di <html>) dan hanya
@@ -4462,17 +4538,172 @@ struct WebView: UIViewRepresentable {
         } catch (e) {}
       }
 
+      // Header mobile sederhana yang bisa diganti native
+      // (v1.1.50): bilah atas dalam aliran halaman (static/
+      // relative/sticky, bukan fixed melayang) berisi judul +
+      // tombol ikon yang semuanya dikenali (kembali/menu/
+      // bell/avatar/plus/cari/dll). Header kompleks (input
+      // cari, tab, pill teks, ikon tak dikenal, POS) tetap
+      // header web apa adanya — lebih baik tidak menyentuh
+      // daripada menghilangkan aksi halaman.
+      var ACTION_ICONS = [
+        [/arrow-left|chevron-left|angle-left|kembali|back/i, 'back', 'chevron.left'],
+        [/bars|hamburger|\\bmenu\\b/i, 'menu', 'line.3.horizontal'],
+        [/bell|notifikasi|notification/i, 'bell', 'bell'],
+        [/plus|add-line|tambah/i, 'plus', 'plus'],
+        [/search|magnifying|cari/i, 'search', 'magnifyingglass'],
+        [/ellipsis|dots|more|lainnya/i, 'more', 'ellipsis'],
+        [/barcode|scan/i, 'scan', 'barcode.viewfinder'],
+        [/camera|kamera/i, 'camera', 'camera'],
+        [/print|cetak/i, 'print', 'printer'],
+        [/filter|sliders/i, 'filter', 'line.3.horizontal.decrease'],
+        [/refresh|rotate|sync/i, 'refresh', 'arrow.clockwise'],
+        [/times|xmark|close|tutup/i, 'close', 'xmark'],
+        [/cog|gear|setting|pengaturan/i, 'settings', 'gearshape'],
+        [/share|bagikan/i, 'share', 'square.and.arrow.up'],
+        [/download|unduh/i, 'download', 'arrow.down.circle'],
+        [/upload|unggah/i, 'upload', 'arrow.up.circle'],
+        [/history|clock|riwayat/i, 'history', 'clock.arrow.circlepath'],
+        [/video|cctv/i, 'video', 'video'],
+        [/trash|hapus/i, 'delete', 'trash'],
+        [/pen|edit|pencil/i, 'edit', 'pencil'],
+        [/calendar|kalender/i, 'calendar', 'calendar']
+      ];
+      function actionKindOf(el) {
+        var img = el.querySelector ? el.querySelector('img') : null;
+        if (img && (/avatar|user/i.test(img.className || '') ||
+            /avatar|user/i.test(img.getAttribute('alt') || ''))) {
+          return { kind: 'avatar', icon: 'avatar' };
+        }
+        var hint = ((el.getAttribute('aria-label') || '') + ' ' +
+          (el.getAttribute('title') || '') + ' ' +
+          (el.className && el.className.toString()) + ' ' +
+          (el.id || '') + ' ' +
+          Array.prototype.map.call(
+            el.querySelectorAll('i, svg, span'),
+            function (n) {
+              return (n.className && n.className.toString()) || '';
+            }).join(' '));
+        for (var i = 0; i < ACTION_ICONS.length; i++) {
+          if (ACTION_ICONS[i][0].test(hint)) {
+            return { kind: ACTION_ICONS[i][1], icon: ACTION_ICONS[i][2] };
+          }
+        }
+        return null;
+      }
+      function findMobileHeader() {
+        if (cachedMobileHeader && cachedMobileHeader.isConnected) {
+          return cachedMobileHeader;
+        }
+        var vw = window.innerWidth || 0;
+        if (!vw) { return null; }
+        var candidates = document.querySelectorAll(
+          'header, .mobile-header, .app-header, .topbar, .top-bar, ' +
+          '[class*="header" i]');
+        for (var i = 0; i < candidates.length; i++) {
+          var el = candidates[i];
+          var cls = (el.className && el.className.toString()) || '';
+          if (/card|modal|table|accordion|tab|bottom|drawer|sidebar/i
+                .test(cls)) { continue; }
+          if (el.closest && el.closest(
+                '.modal, nav.mobile-bottom-nav, aside')) { continue; }
+          var rect = el.getBoundingClientRect
+            ? el.getBoundingClientRect() : null;
+          if (!rect || rect.top < -4 || rect.top > 12 ||
+              rect.width < vw * 0.9 || rect.height < 44 ||
+              rect.height > 96) { continue; }
+          var style = window.getComputedStyle
+            ? getComputedStyle(el) : null;
+          if (!style || style.display === 'none' ||
+              style.visibility === 'hidden') { continue; }
+          // Hanya header dalam aliran: collapse-nya digantikan
+          // persis header native di atas webview. Header fixed/
+          // absolute melayang di atas konten + spacer halaman,
+          // menyembunyikannya bisa menggeser konten.
+          if (style.position === 'fixed' ||
+              style.position === 'absolute') { continue; }
+          if (el.querySelector('input, select, textarea')) { continue; }
+          var titleEl = el.querySelector(
+            'h1, h2, h3, [class*="title" i], strong');
+          var title = textOf(titleEl);
+          if (!title || title.length < 2 || title.length > 60) {
+            continue;
+          }
+          var buttons = el.querySelectorAll(
+            'a, button, [role="button"]');
+          if (buttons.length > 5) { continue; }
+          var ok = true;
+          for (var b = 0; b < buttons.length; b++) {
+            var bRect = buttons[b].getBoundingClientRect();
+            if (bRect.width <= 0 || bRect.height <= 0) { continue; }
+            // Tombol berteks panjang (pill Lunas, UMUM, tab)
+            // bukan aksi ikon sederhana.
+            if (textOf(buttons[b]).length > 2 &&
+                !buttons[b].querySelector('img')) { ok = false; break; }
+            if (!actionKindOf(buttons[b])) { ok = false; break; }
+          }
+          if (!ok) { continue; }
+          cachedMobileHeader = el;
+          return el;
+        }
+        return null;
+      }
+      function mobileHeaderState(el) {
+        var titleEl = el.querySelector(
+          'h1, h2, h3, [class*="title" i], strong');
+        var title = textOf(titleEl);
+        var subtitle = '';
+        var subs = el.querySelectorAll(
+          'small, [class*="subtitle" i], [class*="sub-title" i], p');
+        for (var i = 0; i < subs.length; i++) {
+          var t = textOf(subs[i]);
+          if (t && t !== title && t.length <= 60) { subtitle = t; break; }
+        }
+        var leading = '', leadingId = '', trailing = [];
+        var buttons = el.querySelectorAll('a, button, [role="button"]');
+        var vw = window.innerWidth || 0;
+        for (var b = 0; b < buttons.length; b++) {
+          var btn = buttons[b];
+          var rect = btn.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) { continue; }
+          var action = actionKindOf(btn);
+          if (!action) { continue; }
+          var id = 'h' + b;
+          btn.setAttribute('data-semoga-header-action', id);
+          var label = btn.getAttribute('aria-label') ||
+            btn.getAttribute('title') || action.kind;
+          if (!leading && rect.left < vw * 0.25 &&
+              (action.kind === 'back' || action.kind === 'menu')) {
+            leading = action.kind;
+            leadingId = id;
+          } else {
+            trailing.push({
+              id: id, icon: action.icon, label: label,
+              badge: action.kind === 'bell' && bellHasIndicator(btn)
+            });
+          }
+        }
+        var avatarImg = findAvatarImg(el);
+        return {
+          pageTitle: title, pageSubtitle: subtitle,
+          leadingAction: leading, leadingActionId: leadingId,
+          trailingActions: trailing,
+          avatarURL: avatarImg
+            ? (avatarImg.currentSrc || avatarImg.src || '') : ''
+        };
+      }
+
       function applyLayout(layout, header) {
         var html = document.documentElement;
         html.classList.remove('semoga-header-pending');
-        if (layout === 'main' && header) {
+        if ((layout === 'main' || layout === 'mobileNative') && header) {
           html.classList.remove('semoga-web-header');
           html.classList.add('semoga-native-header');
           header.classList.add('semoga-hidden-web-header');
           // Brand link di luar sidebar (tampil di kiri atas pada layout
           // utama) ikut disembunyikan; brand di dalam sidebar/drawer
           // dibiarkan supaya drawer tetap utuh.
-          var brand = findBrandLink();
+          var brand = layout === 'main' ? findBrandLink() : null;
           if (brand && !(brand.closest && brand.closest('.main-sidebar, aside'))) {
             brand.classList.add('semoga-hidden-brand');
           }
@@ -4509,9 +4740,15 @@ struct WebView: UIViewRepresentable {
           // punya navigasi bawah tetap layout mobile biasa.
           layout = 'login';
         } else {
-          // Halaman mobile khusus (scanout/picking/dengan navigasi bawah)
-          // dan halaman tak dikenal: header web tampil apa adanya.
-          layout = 'mobile';
+          // Halaman mobile: header sederhana diganti native
+          // (v1.1.50); header kompleks/tak dikenal tetap web.
+          var mobileHeader = findMobileHeader();
+          if (mobileHeader) {
+            layout = 'mobileNative';
+            header = mobileHeader;
+          } else {
+            layout = 'mobile';
+          }
         }
 
         decided = true;
@@ -4521,12 +4758,21 @@ struct WebView: UIViewRepresentable {
         var brandText = textOf(brand);
         if (brandText && brandText.length < 60) { title = brandText.toUpperCase(); }
 
+        var mobile = layout === 'mobileNative' && header
+          ? mobileHeaderState(header) : null;
         send({
           layout: layout,
           title: title,
-          avatarURL: avatarImg ? (avatarImg.currentSrc || avatarImg.src || '') : '',
-          userName: header ? userNameOf(header, avatarImg) : '',
-          bellDot: bellHasIndicator(bell)
+          avatarURL: (mobile && mobile.avatarURL) ||
+            (avatarImg ? (avatarImg.currentSrc || avatarImg.src || '') : ''),
+          userName: layout === 'main' && header
+            ? userNameOf(header, avatarImg) : '',
+          bellDot: bellHasIndicator(bell),
+          pageTitle: mobile ? mobile.pageTitle : '',
+          pageSubtitle: mobile ? mobile.pageSubtitle : '',
+          leadingAction: mobile ? mobile.leadingAction : '',
+          leadingActionId: mobile ? mobile.leadingActionId : '',
+          trailingActions: mobile ? mobile.trailingActions : []
         });
         return layout;
       }
@@ -4536,6 +4782,16 @@ struct WebView: UIViewRepresentable {
       window.__semogaHeaderTap = function (action) {
         var header = findMainHeader() || document;
         var el = null;
+        if (action && action.indexOf('action:') === 0) {
+          el = document.querySelector(
+            '[data-semoga-header-action="' +
+            action.substring(7) + '"]');
+          if (el) {
+            window.__semogaSuppressScanTapUntil = Date.now() + 500;
+            el.click();
+          }
+          return;
+        }
         if (action === 'bell') {
           el = findBell(header) || findBell(document);
         } else if (action === 'avatar') {
@@ -4600,6 +4856,9 @@ struct WebView: UIViewRepresentable {
           var observer = new MutationObserver(schedule);
           if (layout === 'main' && cachedHeader) {
             observer.observe(cachedHeader, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'src'] });
+          }
+          if (layout === 'mobileNative' && cachedMobileHeader) {
+            observer.observe(cachedMobileHeader, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'src'] });
           }
           observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
         } catch (e) {}
@@ -7552,11 +7811,12 @@ struct WebView: UIViewRepresentable {
             // ini hanya mendahului supaya transisinya tidak berkedip.
             if navigationAction.targetFrame?.isMainFrame == true {
                 let path = url.path.lowercased()
-                if path.contains("scanout") || path.contains("mobile_scan") {
-                    var state = NativeHeaderState()
-                    state.layout = .mobile
-                    onHeaderState(state)
-                } else if path.contains("login") || path.contains("/auth")
+                // scanout/mobile_scan tidak lagi disembunyikan
+                // lebih awal (v1.1.50): header native sebelumnya
+                // dipertahankan lalu judul/aksi berganti fade ke
+                // header mobile native halaman tujuan, tanpa
+                // kedip hilang-muncul.
+                if path.contains("login") || path.contains("/auth")
                     || path.contains("/pin") || path.contains("pin_lock")
                     || path.contains("lockscreen") {
                     var state = NativeHeaderState()
@@ -8185,6 +8445,26 @@ struct WebView: UIViewRepresentable {
                 state.userName = name
             }
             state.bellHasIndicator = (body["bellDot"] as? NSNumber)?.boolValue ?? false
+            state.pageTitle = (body["pageTitle"] as? String) ?? ""
+            state.pageSubtitle = (body["pageSubtitle"] as? String) ?? ""
+            state.leadingAction = (body["leadingAction"] as? String) ?? ""
+            state.leadingActionId =
+                (body["leadingActionId"] as? String) ?? ""
+            // Aksi kanan header mobile (v1.1.50), parse manual
+            // NSArray/NSDictionary seperti navbar bawah.
+            if let rawActions = body["trailingActions"] as? NSArray {
+                state.trailingActions = rawActions.compactMap { element in
+                    guard let raw = element as? NSDictionary,
+                          let id = raw["id"] as? String,
+                          let icon = raw["icon"] as? String,
+                          !id.isEmpty, !icon.isEmpty else { return nil }
+                    return NativeHeaderAction(
+                        id: id, icon: icon,
+                        label: (raw["label"] as? String) ?? icon,
+                        badge: (raw["badge"] as? NSNumber)?.boolValue
+                            ?? false)
+                }
+            }
             DispatchQueue.main.async { [weak self] in
                 self?.onHeaderState(state)
             }

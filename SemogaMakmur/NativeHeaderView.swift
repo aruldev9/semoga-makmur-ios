@@ -12,10 +12,23 @@ import UIKit
 ///   native disembunyikan, header web tampil apa adanya.
 /// - login: halaman login, tidak ada header apa pun.
 /// - unknown: belum terdeteksi (halaman pertama sedang dimuat).
+/// Satu tombol aksi header mobile yang diganti native
+/// (v1.1.50): ikon SF Symbol hasil pemetaan bridge JS dari
+/// ikon web, ketukan diteruskan ke elemen web aslinya.
+struct NativeHeaderAction: Equatable, Identifiable {
+    var id: String
+    var icon: String
+    var label: String
+    var badge: Bool = false
+}
+
 struct NativeHeaderState: Equatable {
     enum Layout: String, Equatable {
         case unknown
         case main
+        /// Header mobile sederhana (judul + kembali/menu +
+        /// aksi ikon yang dikenali) diganti native (v1.1.50).
+        case mobileNative
         case mobile
         case login
     }
@@ -26,8 +39,18 @@ struct NativeHeaderState: Equatable {
     var avatarURL: URL?
     var userName: String?
     var bellHasIndicator: Bool = false
+    /// Judul/subjudul halaman mobile (layout mobileNative).
+    var pageTitle: String = ""
+    var pageSubtitle: String = ""
+    /// Aksi kiri header mobile: "back"/"menu"/"" (tanpa aksi).
+    var leadingAction: String = ""
+    var leadingActionId: String = ""
+    /// Aksi kanan header mobile (bell/avatar/plus/dll).
+    var trailingActions: [NativeHeaderAction] = []
 
-    var showsNativeHeader: Bool { layout == .main }
+    var showsNativeHeader: Bool {
+        layout == .main || layout == .mobileNative
+    }
 
     var avatarInitial: String {
         let name = (userName ?? "").trimmingCharacters(in: .whitespaces)
@@ -49,6 +72,9 @@ struct NativeHeaderView: View {
     var onTapBrand: () -> Void
     var onTapBell: () -> Void
     var onTapAvatar: () -> Void
+    /// Ketukan aksi header mobile diteruskan ke elemen web
+    /// aslinya menurut id aksi dari bridge JS (v1.1.50).
+    var onTapAction: (String) -> Void = { _ in }
 
     private var isDarkBackground: Bool {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -67,6 +93,98 @@ struct NativeHeaderView: View {
     }
 
     var body: some View {
+        Group {
+            if state.layout == .mobileNative {
+                mobileHeader
+            } else {
+                mainHeader
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 58)
+        .frame(maxWidth: .infinity)
+        .background(Color(backgroundColor))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(isDarkBackground ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+                .frame(height: 0.5)
+        }
+        // Transisi antar halaman mulus (v1.1.50): judul/aksi
+        // berganti dengan fade singkat, warna latar mengikuti
+        // animasi strip di ContentView, tidak kedip/patah.
+        .animation(.easeInOut(duration: 0.25), value: state)
+        .animation(.easeInOut(duration: 0.28), value: backgroundColor)
+    }
+
+    /// Header mobile native: kembali/menu kiri, judul +
+    /// subjudul mengikuti web, aksi kanan (bell/avatar/plus/
+    /// dll) persis urutan web. Desain sama web: latar strip,
+    /// teks utama, garis bawah tipis.
+    private var mobileHeader: some View {
+        HStack(spacing: 6) {
+            if !state.leadingAction.isEmpty {
+                Button {
+                    onTapAction(state.leadingActionId)
+                } label: {
+                    Image(systemName: state.leadingAction == "back"
+                          ? "chevron.left" : "line.3.horizontal")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundColor(primaryTextColor)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(state.leadingAction == "back"
+                                    ? "Kembali" : "Menu")
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.pageTitle.isEmpty ? state.title : state.pageTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(primaryTextColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if !state.pageSubtitle.isEmpty {
+                    Text(state.pageSubtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(secondaryTextColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .id(state.pageTitle + "|" + state.pageSubtitle)
+            .transition(.opacity)
+            Spacer(minLength: 8)
+            ForEach(state.trailingActions) { action in
+                Button {
+                    onTapAction(action.id)
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        if action.icon == "avatar" {
+                            avatarView.frame(width: 36, height: 36)
+                        } else {
+                            Image(systemName: action.icon)
+                                .font(.system(size: 20, weight: .regular))
+                                .foregroundColor(primaryTextColor)
+                                .frame(width: 40, height: 40)
+                        }
+                        if action.badge {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().stroke(
+                                    Color(backgroundColor), lineWidth: 1.5))
+                                .offset(x: -6, y: 6)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(action.label)
+            }
+        }
+    }
+
+    private var mainHeader: some View {
         HStack(spacing: 10) {
             Button(action: onTapBrand) {
                 HStack(spacing: 10) {
@@ -125,15 +243,6 @@ struct NativeHeaderView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Profil")
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 58)
-        .frame(maxWidth: .infinity)
-        .background(Color(backgroundColor))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(isDarkBackground ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
-                .frame(height: 0.5)
         }
     }
 

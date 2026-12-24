@@ -162,7 +162,13 @@ struct ContentView: View {
                             backgroundColor: stripColor,
                             onTapBrand: { webController.headerTap("brand") },
                             onTapBell: { webController.headerTap("bell") },
-                            onTapAvatar: { webController.headerTap("avatar") })
+                            onTapAvatar: { webController.headerTap("avatar") },
+                            onTapAction: { id in
+                                webController.headerTap("action:" + id)
+                            })
+                        .transition(.opacity)
+                        .animation(.easeInOut(duration: 0.25),
+                                   value: headerState.showsNativeHeader)
                     }
 
                     WebView(url: url,
@@ -176,16 +182,24 @@ struct ContentView: View {
                             interfaceIsDark: webInterfaceIsDark,
                             onThemeColor: { dark, backdrop, header,
                                             preference in
-                                if pageThemePreference != preference {
-                                    pageThemePreference = preference
-                                }
-                                if pageIsDark != dark { pageIsDark = dark }
-                                if modalBackdrop != backdrop {
-                                    modalBackdrop = backdrop
-                                }
-                                if let header = header,
-                                   pageHeaderColor != header {
-                                    pageHeaderColor = header
+                                // Fade strip/header mengikuti backdrop
+                                // popup (v1.1.50): perubahan warna
+                                // dianimasikan, tidak melompat patah
+                                // saat popup dibuka/ditutup.
+                                withAnimation(.easeInOut(duration: 0.28)) {
+                                    if pageThemePreference != preference {
+                                        pageThemePreference = preference
+                                    }
+                                    if pageIsDark != dark {
+                                        pageIsDark = dark
+                                    }
+                                    if modalBackdrop != backdrop {
+                                        modalBackdrop = backdrop
+                                    }
+                                    if let header = header,
+                                       pageHeaderColor != header {
+                                        pageHeaderColor = header
+                                    }
                                 }
                             },
                             onHeaderState: { state in

@@ -46,6 +46,12 @@ final class NativePhotoCameraViewController: UIViewController,
     /// Preset zoom perangkat aktif: label tampilan + videoZoomFactor.
     private var zoomPresets: [(label: String, factor: CGFloat)] = []
     private var pinchStartZoom: CGFloat = 1
+    /// Target zoom preset yang sedang diramp (v1.1.50): tanda
+    /// pilihan mengikuti target sejak ketukan, bukan menunggu
+    /// ramp selesai, dan KVO videoZoomFactor memperbaruinya
+    /// selama ramp/cubit berjalan.
+    private var zoomTargetFactor: CGFloat?
+    private var zoomObservation: NSKeyValueObservation?
 
     // Layar hasil foto native: foto full-screen + Ambil Ulang/
     // Simpan/close native. TANPA live watermark native (v1.1.11):
@@ -94,6 +100,9 @@ final class NativePhotoCameraViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        zoomObservation?.invalidate()
+        zoomObservation = nil
+        captureDevice?.cancelVideoZoomRamp()
         NotificationCenter.default.removeObserver(self)
         stopSession()
         setTorch(on: false)
@@ -340,6 +349,7 @@ final class NativePhotoCameraViewController: UIViewController,
             defer { device.unlockForConfiguration() }
             let center = CGPoint(x: 0.5, y: 0.5)
             let wide = wideZoomFactor(for: device)
+            device.cancelVideoZoomRamp()
             device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
                                          min(wide, device.maxAvailableVideoZoomFactor))
             if device.isFocusPointOfInterestSupported {
@@ -379,6 +389,8 @@ final class NativePhotoCameraViewController: UIViewController,
     /// maksimum mencapai 2x lensa utama. Kamera depan tanpa
     /// pilihan (satu lensa) menyembunyikan bar.
     private func rebuildZoomButtons(for device: AVCaptureDevice) {
+        zoomTargetFactor = nil
+        observeZoomFactor(of: device)
         zoomButtons.forEach { $0.removeFromSuperview() }
         zoomButtons.removeAll()
         zoomPresets.removeAll()
@@ -425,11 +437,32 @@ final class NativePhotoCameraViewController: UIViewController,
         updateZoomButtonSelection()
     }
 
-    /// Tandai preset terdekat dengan zoom saat ini (juga sesudah
-    /// cubit zoom): lingkaran putih teks hitam, sisanya putih.
+    /// Ikuti videoZoomFactor selama ramp/cubit (v1.1.50):
+    /// tanpa ini tanda pilihan baru berubah sesudah ramp
+    /// selesai dan perpindahan terasa patah, tidak seperti
+    /// kamera bawaan iOS.
+    private func observeZoomFactor(of device: AVCaptureDevice) {
+        zoomObservation?.invalidate()
+        zoomObservation = device.observe(
+            \.videoZoomFactor, options: [.new]
+        ) { [weak self] device, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let target = self.zoomTargetFactor,
+                   abs(log(max(device.videoZoomFactor, 0.01) / target)) < 0.01 {
+                    self.zoomTargetFactor = nil
+                }
+                self.updateZoomButtonSelection()
+            }
+        }
+    }
+
+    /// Tandai preset terdekat dengan zoom saat ini / target ramp
+    /// (juga sesudah cubit zoom): lingkaran putih teks hitam,
+    /// sisanya putih, berpindah dengan fade singkat.
     private func updateZoomButtonSelection() {
         guard let device = captureDevice else { return }
-        let current = device.videoZoomFactor
+        let current = zoomTargetFactor ?? device.videoZoomFactor
         var bestIndex = 0
         var bestDistance = CGFloat.greatestFiniteMagnitude
         for (index, preset) in zoomPresets.enumerated() {
@@ -439,10 +472,17 @@ final class NativePhotoCameraViewController: UIViewController,
                 bestIndex = index
             }
         }
-        for (index, button) in zoomButtons.enumerated() {
-            let selected = index == bestIndex
-            button.backgroundColor = selected ? .white : .clear
-            button.setTitleColor(selected ? .black : .white, for: .normal)
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.curveEaseInOut, .allowUserInteraction]) {
+            for (index, button) in self.zoomButtons.enumerated() {
+                let selected = index == bestIndex
+                button.backgroundColor = selected ? .white : .clear
+                button.setTitleColor(selected ? .black : .white,
+                                     for: .normal)
+                button.transform = selected
+                    ? CGAffineTransform(scaleX: 1.06, y: 1.06)
+                    : .identity
+            }
         }
     }
 
@@ -452,16 +492,28 @@ final class NativePhotoCameraViewController: UIViewController,
         setZoom(zoomPresets[sender.tag].factor, on: device, animated: true)
     }
 
-    /// Pasang zoom dengan ramp halus gaya kamera iOS.
+    /// Pasang zoom dengan ramp halus gaya kamera iOS (v1.1.50).
+    /// Rate lama 4 octave/detik terlalu cepat (0,5->1 selesai
+    /// ~0,25 detik dan terasa melompat, apalagi saat lensa
+    /// virtual berpindah). Rate sekarang dihitung dari jarak
+    /// zoom supaya perpindahan selalu ~0,55 detik dengan
+    /// batas wajar, ramp lama dibatalkan dulu supaya ketukan
+    /// beruntun tidak saling melawan.
     private func setZoom(_ factor: CGFloat, on device: AVCaptureDevice,
                          animated: Bool) {
         let clamped = max(device.minAvailableVideoZoomFactor,
                           min(factor, device.maxAvailableVideoZoomFactor))
         do {
             try device.lockForConfiguration()
+            device.cancelVideoZoomRamp()
             if animated {
-                device.ramp(toVideoZoomFactor: clamped, withRate: 4)
+                zoomTargetFactor = clamped
+                let octaves = abs(log2(max(clamped, 0.01) /
+                                       max(device.videoZoomFactor, 0.01)))
+                let rate = Float(min(max(octaves / 0.55, 0.7), 2.4))
+                device.ramp(toVideoZoomFactor: clamped, withRate: rate)
             } else {
+                zoomTargetFactor = nil
                 device.videoZoomFactor = clamped
             }
             device.unlockForConfiguration()
@@ -474,12 +526,17 @@ final class NativePhotoCameraViewController: UIViewController,
               previewContainer.isHidden else { return }
         if gesture.state == .began {
             pinchStartZoom = device.videoZoomFactor
+            // Cubit mengambil alih dari ramp preset yang berjalan.
+            device.cancelVideoZoomRamp()
+            zoomTargetFactor = nil
         }
         let maxZoom = min(device.maxAvailableVideoZoomFactor,
                           wideZoomFactor(for: device) * 10)
         let target = max(device.minAvailableVideoZoomFactor,
                          min(pinchStartZoom * gesture.scale, maxZoom))
-        setZoom(target, on: device, animated: false)
+        if abs(target - device.videoZoomFactor) > 0.001 {
+            setZoom(target, on: device, animated: false)
+        }
     }
 
     /// Area subjek berubah jauh: lepas kunci fokus ketuk,
