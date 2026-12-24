@@ -7383,6 +7383,19 @@ struct WebView: UIViewRepresentable {
         private var snapshotTimeout: DispatchWorkItem?
         private var hasLoadedPage = false
         private var shouldSnapshotNextNavigation = false
+        /// Snapshot khusus reload/tarik refresh (v1.1.49): ditahan
+        /// sampai halaman baru benar-benar tampil, bukan dilepas
+        /// saat commit seperti pindah menu. Tanpa ini webview
+        /// kosong putih selama reload (laporan pengguna), karena
+        /// sejak v1.1.46 reload sengaja tanpa snapshot supaya
+        /// header tidak kedip — kedipnya sekarang dicegah laporan
+        /// tema yang dibekukan selama tarikan + snapshot hanya
+        /// menutupi area webview, header/navbar native di atasnya
+        /// tidak ikut tertutup maupun berubah.
+        private var snapshotIsReload = false
+        private var snapshotShownAt: Date?
+        private var snapshotSpinner: UIView?
+        private var snapshotReadyPoll: DispatchWorkItem?
 
         // MARK: Scanner native
         private var scannerPresented = false
@@ -7504,11 +7517,29 @@ struct WebView: UIViewRepresentable {
                navigationAction.targetFrame?.isMainFrame == true,
                scheme == "http" || scheme == "https" {
                 switch navigationAction.navigationType {
-                // Reload (tarik refresh webapp) dilewati (v1.1.46):
-                // snapshot crossfade di bawah header native yang
-                // diam membuat header terasa berkedip saat refresh.
                 case .linkActivated, .formSubmitted, .formResubmitted:
                     shouldSnapshotNextNavigation = true
+                    snapshotIsReload = false
+                    // Navigasi biasa mengambil alih overlay reload
+                    // yang mungkin masih tampil: spinner refresh
+                    // tidak boleh tertinggal di transisi menu.
+                    snapshotSpinner?.removeFromSuperview()
+                    snapshotSpinner = nil
+                case .reload:
+                    // Reload/tarik refresh (v1.1.49): snapshot
+                    // diambil SEKARANG, sebelum navigasi dimulai,
+                    // selagi halaman lama (termasuk indikator
+                    // refresh webapp) masih tampil utuh. Menunggu
+                    // didStartProvisionalNavigation berisiko
+                    // menangkap halaman yang sudah dikosongkan
+                    // webview. Overlay ditahan sampai halaman baru
+                    // siap tampil (lihat didFinish), jadi tidak ada
+                    // putih kosong dan tidak ada kedip header:
+                    // header/navbar native berada di luar area
+                    // snapshot dan laporan tema dibekukan selama
+                    // tarikan (v1.1.46).
+                    shouldSnapshotNextNavigation = false
+                    showSnapshotOverlay(of: webView, isReload: true)
                 default:
                     break
                 }
@@ -7575,7 +7606,12 @@ struct WebView: UIViewRepresentable {
             // supaya halaman baru terasa muncul nyaris seketika. Latar
             // webview sudah sewarna palette tema, jadi tidak ada flash
             // putih. didFinish tetap mem-fade bila datang lebih dulu.
-            if snapshotOverlay != nil {
+            // Kecuali reload (v1.1.49): commit bukan tanda halaman
+            // baru sudah tampil — sesudah commit pun webview bisa
+            // masih kosong putih menunggu render/data, persis
+            // laporan pengguna. Snapshot reload ditahan sampai
+            // didFinish + pemeriksaan kesiapan konten.
+            if snapshotOverlay != nil, !snapshotIsReload {
                 snapshotTimeout?.cancel()
                 let fade = DispatchWorkItem { [weak self] in
                     self?.fadeOutSnapshotOverlay()
@@ -7587,20 +7623,108 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView,
                      didStartProvisionalNavigation navigation: WKNavigation!) {
+            // Overlay reload sudah dipasang di decidePolicyFor
+            // sebelum halaman lama dikosongkan; jangan tangkap
+            // ulang di sini, yang tertangkap bisa halaman kosong.
+            if snapshotOverlay != nil, snapshotIsReload {
+                shouldSnapshotNextNavigation = false
+                return
+            }
             guard shouldSnapshotNextNavigation else { return }
             shouldSnapshotNextNavigation = false
-            showSnapshotOverlay(of: webView)
+            showSnapshotOverlay(of: webView, isReload: false)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             hasLoadedPage = true
-            fadeOutSnapshotOverlay()
+            if snapshotOverlay != nil, snapshotIsReload {
+                // Halaman baru selesai dimuat, tapi belum tentu
+                // sudah ter-render/berisi (data bisa menyusul
+                // lewat AJAX): periksa kesiapan konten dulu,
+                // baru lepas snapshot halus (v1.1.49).
+                pollReloadSnapshotReady(attempt: 0, readyStreak: 0)
+            } else {
+                fadeOutSnapshotOverlay()
+            }
             onLoadSuccess()
+        }
+
+        /// Pemeriksaan kesiapan halaman sesudah reload (v1.1.49):
+        /// snapshot halaman lama baru dilepas bila dokumen selesai
+        /// dimuat DAN isinya benar-benar tampil (teks terlihat
+        /// cukup), dua kali berturut-turut supaya render pertama
+        /// sempat terlukis. Halaman kosong yang hanya berisi
+        /// tombol melayang (mis. "AI") belum dianggap siap.
+        /// Batas percobaan memastikan snapshot tidak menggantung
+        /// di halaman yang memang minim teks.
+        private func pollReloadSnapshotReady(attempt: Int,
+                                             readyStreak: Int) {
+            guard snapshotOverlay != nil, snapshotIsReload else { return }
+            guard let webView = webView else {
+                fadeOutSnapshotOverlay()
+                return
+            }
+            let script = """
+            (function () {
+              var text = (document.body && document.body.innerText || '')
+                .replace(/\\s+/g, ' ').trim();
+              return document.readyState + '|' + text.length;
+            })()
+            """
+            webView.evaluateJavaScript(script) { [weak self] result, _ in
+                guard let self = self,
+                      self.snapshotOverlay != nil,
+                      self.snapshotIsReload else { return }
+                var ready = false
+                if let value = result as? String {
+                    let parts = value.split(separator: "|")
+                    if parts.count == 2, parts[0] == "complete",
+                       let textLength = Int(parts[1]) {
+                        ready = textLength >= 20
+                    }
+                }
+                let streak = ready ? readyStreak + 1 : 0
+                // ~40 x 150ms = 6 detik batas menunggu konten;
+                // pengaman 10 detik di showSnapshotOverlay tetap
+                // menjadi batas terakhir.
+                if streak >= 2 || attempt >= 40 {
+                    self.releaseReloadSnapshot()
+                    return
+                }
+                let poll = DispatchWorkItem { [weak self] in
+                    self?.pollReloadSnapshotReady(
+                        attempt: attempt + 1, readyStreak: streak)
+                }
+                self.snapshotReadyPoll = poll
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.15, execute: poll)
+            }
+        }
+
+        /// Lepas snapshot reload dengan fade halus; bila refresh
+        /// selesai sangat cepat, tahan sebentar (total tampil
+        /// minimal 0,35 detik) supaya tidak berkedip sekejap.
+        private func releaseReloadSnapshot() {
+            let shownFor = snapshotShownAt.map {
+                Date().timeIntervalSince($0)
+            } ?? 1
+            let wait = max(0, 0.35 - shownFor)
+            if wait <= 0 {
+                fadeOutSnapshotOverlay()
+                return
+            }
+            let release = DispatchWorkItem { [weak self] in
+                self?.fadeOutSnapshotOverlay()
+            }
+            snapshotReadyPoll = release
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + wait, execute: release)
         }
 
         // MARK: Snapshot crossfade antar halaman
 
-        private func showSnapshotOverlay(of webView: WKWebView) {
+        private func showSnapshotOverlay(of webView: WKWebView,
+                                         isReload: Bool) {
             removeSnapshotOverlay(animated: false)
             guard let snapshot = webView.snapshotView(afterScreenUpdates: false),
                   let superview = webView.superview else { return }
@@ -7610,21 +7734,72 @@ struct WebView: UIViewRepresentable {
             snapshot.isUserInteractionEnabled = false
             superview.addSubview(snapshot)
             snapshotOverlay = snapshot
-            // Pengaman: overlay tidak pernah menggantung lebih dari
-            // 0,9 detik, misalnya commit tidak kunjung datang.
+            snapshotIsReload = isReload
+            snapshotShownAt = Date()
+            if isReload {
+                // Indikator refresh tetap terlihat bergerak:
+                // indikator webapp ikut tertangkap di snapshot
+                // (diam), jadi spinner native kecil di tengah atas
+                // meneruskannya selama halaman baru dimuat.
+                let pill = UIView(frame: CGRect(
+                    x: snapshot.bounds.midX - 22, y: 14,
+                    width: 44, height: 44))
+                pill.autoresizingMask = [.flexibleLeftMargin,
+                                         .flexibleRightMargin]
+                pill.backgroundColor = lastThemeDark
+                    ? UIColor.black.withAlphaComponent(0.55)
+                    : UIColor.white.withAlphaComponent(0.92)
+                pill.layer.cornerRadius = 22
+                pill.layer.shadowColor = UIColor.black.cgColor
+                pill.layer.shadowOpacity = 0.12
+                pill.layer.shadowRadius = 6
+                pill.layer.shadowOffset = CGSize(width: 0, height: 2)
+                let spinner = UIActivityIndicatorView(style: .medium)
+                spinner.color = lastThemeDark
+                    ? .white : UIColor.systemGray
+                spinner.center = CGPoint(x: 22, y: 22)
+                spinner.startAnimating()
+                pill.addSubview(spinner)
+                snapshot.addSubview(pill)
+                snapshotSpinner = pill
+            }
+            // Pengaman: overlay pindah menu tidak pernah
+            // menggantung lebih dari 0,9 detik. Overlay reload
+            // ditahan sampai halaman baru siap, jadi pengamannya
+            // 10 detik — cukup untuk server lambat, tetap tidak
+            // menggantung selamanya bila navigasi macet.
             let timeout = DispatchWorkItem { [weak self] in
                 self?.fadeOutSnapshotOverlay()
             }
             snapshotTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: timeout)
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + (isReload ? 10 : 0.9),
+                execute: timeout)
         }
 
         private func fadeOutSnapshotOverlay() {
             snapshotTimeout?.cancel()
             snapshotTimeout = nil
-            guard let overlay = snapshotOverlay else { return }
+            snapshotReadyPoll?.cancel()
+            snapshotReadyPoll = nil
+            guard let overlay = snapshotOverlay else {
+                snapshotIsReload = false
+                snapshotShownAt = nil
+                snapshotSpinner = nil
+                return
+            }
+            // Reload dilepas lebih halus (0,28 detik) daripada
+            // pindah menu (0,12 detik): halaman yang sama muncul
+            // kembali, bukan halaman lain yang menggantikan.
+            let duration = snapshotIsReload ? 0.28 : 0.12
             snapshotOverlay = nil
-            UIView.animate(withDuration: 0.12, animations: {
+            snapshotIsReload = false
+            snapshotShownAt = nil
+            snapshotSpinner = nil
+            UIView.animate(withDuration: duration,
+                           delay: 0,
+                           options: [.curveEaseOut],
+                           animations: {
                 overlay.alpha = 0
             }, completion: { _ in
                 overlay.removeFromSuperview()
@@ -7634,8 +7809,13 @@ struct WebView: UIViewRepresentable {
         private func removeSnapshotOverlay(animated: Bool) {
             snapshotTimeout?.cancel()
             snapshotTimeout = nil
+            snapshotReadyPoll?.cancel()
+            snapshotReadyPoll = nil
             snapshotOverlay?.removeFromSuperview()
             snapshotOverlay = nil
+            snapshotIsReload = false
+            snapshotShownAt = nil
+            snapshotSpinner = nil
         }
 
         func webView(_ webView: WKWebView,
