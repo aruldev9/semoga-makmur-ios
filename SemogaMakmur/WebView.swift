@@ -3917,8 +3917,19 @@ struct WebView: UIViewRepresentable {
       var ACTIVE_TOKENS = ['active', 'current', 'selected', 'is-active',
         'nav-active', 'menu-active', 'tab-active'];
       var editableFocused = false;
+      var focusAt = 0;
       var keyboardOpen = false;
       var scrollHidden = false;
+      var scrollHiddenUntil = 0;
+      // Menu navbar terakhir yang diketahui role ini (v1.1.33):
+      // halaman aplikasi mobile yang tidak memuat nav web tetap
+      // menampilkan kapsul dari menu ini; login/PIN membersihkannya.
+      var lastKnownItems = [];
+      try {
+        lastKnownItems = JSON.parse(
+          sessionStorage.getItem('semogaBottomBarItems') || '[]');
+        if (!lastKnownItems.length) { lastKnownItems = []; }
+      } catch (e) { lastKnownItems = []; }
       var blurTimer = null;
       var scanTimer = null;
       var scrollIdleTimer = null;
@@ -4449,6 +4460,49 @@ struct WebView: UIViewRepresentable {
       function isLoginPage() {
         return !!document.querySelector('input[type="password"]');
       }
+      // Halaman auth sungguhan (login/PIN): URL auth atau field
+      // password yang BENAR-BENAR terlihat. Modal password
+      // tersembunyi di dashboard bukan halaman auth (v1.1.32/33).
+      function isAuthPage() {
+        var path = String(window.location.pathname || '').toLowerCase();
+        if (path.indexOf('login') >= 0 || path.indexOf('/auth') >= 0 ||
+            path.indexOf('/pin') >= 0 ||
+            path.indexOf('pin_lock') >= 0 ||
+            path.indexOf('lockscreen') >= 0) {
+          return true;
+        }
+        var pw = document.querySelectorAll('input[type="password"]');
+        for (var i = 0; i < pw.length; i++) {
+          var rect = null;
+          try { rect = pw[i].getBoundingClientRect(); } catch (e) {}
+          if (rect && rect.width > 0 && rect.height > 0 &&
+              rect.bottom > 0 && rect.top < window.innerHeight) {
+            return true;
+          }
+        }
+        return false;
+      }
+      // Keyboard hanya dianggap terbuka bila elemen editable
+      // BENAR-BENAR fokus saat ini (dihitung ulang tiap detect,
+      // tidak pernah macet oleh elemen yang hilang via PJAX) dan
+      // viewport menyusut karenanya — atau sesaat sesudah fokus
+      // sebelum animasi keyboard selesai. Penyusutan viewport
+      // tanpa fokus (header native muncul, safe area, baseline
+      // halaman login full-screen) tidak pernah menyembunyikan
+      // kapsul (penyebab paling mungkin v1.1.32 tidak tampil).
+      function keyboardIsOpen() {
+        editableFocused = isEditable(document.activeElement);
+        if (!editableFocused) { return false; }
+        if (!window.visualViewport || !baselineHeight) { return true; }
+        if (keyboardOpen) { return true; }
+        return Date.now() - focusAt < 700;
+      }
+      function scrollIsHidden() {
+        if (scrollHidden && Date.now() > scrollHiddenUntil) {
+          scrollHidden = false;
+        }
+        return scrollHidden;
+      }
       function normalizePath(path) {
         path = String(path || '/').toLowerCase();
         if (path.length > 1 &&
@@ -4619,7 +4673,7 @@ struct WebView: UIViewRepresentable {
         lastSent = key;
         try {
           window.webkit.messageHandlers.bottomBar.postMessage(state);
-        } catch (e) {}
+        } catch (e) { lastSent = ''; }
       }
       function detect() {
         installStyle();
@@ -4633,10 +4687,52 @@ struct WebView: UIViewRepresentable {
         if (!nav) {
           currentNav = null;
           currentItemEls = [];
+          clearMarks();
+          if (isAuthPage()) {
+            lastKnownItems = [];
+            try {
+              sessionStorage.removeItem('semogaBottomBarItems');
+            } catch (e) {}
+            html.classList.remove('semoga-native-bottom-bar');
+            html.classList.remove('semoga-keyboard-open');
+            send({ hasNav: false, items: [], authPage: true,
+                   keyboardOpen: false, scrollHidden: false });
+            return;
+          }
+          if (lastKnownItems.length) {
+            // Halaman aplikasi mobile tanpa nav web (mis. sebagian
+            // halaman kunjungan): kapsul tetap tampil dari menu
+            // terakhir role ini; ketukan menavigasi href-nya.
+            html.classList.add('semoga-native-bottom-bar');
+            markSpacers();
+            var fbKeyboard = keyboardIsOpen();
+            if (fbKeyboard) {
+              html.classList.add('semoga-keyboard-open');
+            } else {
+              html.classList.remove('semoga-keyboard-open');
+            }
+            var current = normalizePath(window.location.pathname);
+            var fbItems = lastKnownItems.map(function (item, idx) {
+              var copy = {};
+              for (var k in item) { copy[k] = item[k]; }
+              copy.index = idx;
+              var itemPath = '';
+              try {
+                itemPath = normalizePath(
+                  new URL(copy.href, window.location.href).pathname);
+              } catch (e) {}
+              copy.active = !!itemPath && (itemPath === current ||
+                current.indexOf(itemPath + '/') === 0);
+              return copy;
+            });
+            send({ hasNav: true, items: fbItems, authPage: false,
+                   fallback: true, keyboardOpen: fbKeyboard,
+                   scrollHidden: scrollIsHidden() && !fbKeyboard });
+            return;
+          }
           html.classList.remove('semoga-native-bottom-bar');
           html.classList.remove('semoga-keyboard-open');
-          clearMarks();
-          send({ hasNav: false, items: [],
+          send({ hasNav: false, items: [], authPage: false,
                  keyboardOpen: false, scrollHidden: false });
           return;
         }
@@ -4646,15 +4742,23 @@ struct WebView: UIViewRepresentable {
         html.classList.add('semoga-native-bottom-bar');
         nav.container.setAttribute('data-semoga-native-nav', '1');
         markSpacers();
-        var keyboard = editableFocused || keyboardOpen;
+        var keyboard = keyboardIsOpen();
         if (keyboard) {
           html.classList.add('semoga-keyboard-open');
         } else {
           html.classList.remove('semoga-keyboard-open');
         }
-        send({ hasNav: true, items: buildItems(nav.itemEls),
+        var builtItems = buildItems(nav.itemEls);
+        if (builtItems.length) {
+          lastKnownItems = builtItems;
+          try {
+            sessionStorage.setItem('semogaBottomBarItems',
+              JSON.stringify(builtItems));
+          } catch (e) {}
+        }
+        send({ hasNav: true, items: builtItems, authPage: false,
                keyboardOpen: keyboard,
-               scrollHidden: scrollHidden && !keyboard });
+               scrollHidden: scrollIsHidden() && !keyboard });
       }
       function scheduleDetect(delay) {
         if (scanTimer) { clearTimeout(scanTimer); }
@@ -4717,14 +4821,20 @@ struct WebView: UIViewRepresentable {
         if (!vv) { return; }
         var height = vv.height || 0;
         if (!height) { return; }
-        if (height > baselineHeight) { baselineHeight = height; }
-        keyboardOpen = baselineHeight - height > 120;
+        editableFocused = isEditable(document.activeElement);
+        if (!editableFocused) {
+          if (height > baselineHeight) { baselineHeight = height; }
+          keyboardOpen = false;
+        } else {
+          keyboardOpen = baselineHeight - height > 120;
+        }
         detect();
       }
       document.addEventListener('focusin', function (event) {
         if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
         if (isEditable(event.target)) {
           editableFocused = true;
+          focusAt = Date.now();
           detect();
         }
       }, true);
@@ -4749,15 +4859,15 @@ struct WebView: UIViewRepresentable {
 
       document.addEventListener('scroll', function (event) {
         var target = event.target;
-        var y = 0;
-        if (target === document || target === document.documentElement ||
-            target === document.body || !target) {
-          y = window.scrollY || document.documentElement.scrollTop || 0;
-        } else if (typeof target.scrollTop === 'number') {
-          y = target.scrollTop;
-        } else {
+        // Hanya scroll dokumen utama: scroll kontainer dalam
+        // (daftar, peta) tidak boleh menyembunyikan kapsul.
+        if (target !== document &&
+            target !== document.documentElement &&
+            target !== document.body && target) {
           return;
         }
+        var y = window.scrollY ||
+          document.documentElement.scrollTop || 0;
         if (lastScrollY === null) { lastScrollY = y; return; }
         var delta = y - lastScrollY;
         lastScrollY = y;
@@ -4765,14 +4875,20 @@ struct WebView: UIViewRepresentable {
         if (y < 40) { next = false; }
         else if (delta > 10 && y > 90) { next = true; }
         else if (delta < -6) { next = false; }
-        if (scrollIdleTimer) { clearTimeout(scrollIdleTimer); }
-        scrollIdleTimer = setTimeout(function () {
-          scrollIdleTimer = null;
-          if (scrollHidden) {
-            scrollHidden = false;
-            detect();
-          }
-        }, 900);
+        if (next && !scrollHidden) {
+          // Auto-hide kedaluwarsa sendiri maks 1,2 detik dan tidak
+          // diperpanjang event scroll berikutnya, jadi kapsul
+          // tidak bisa macet tersembunyi.
+          scrollHiddenUntil = Date.now() + 1200;
+          if (scrollIdleTimer) { clearTimeout(scrollIdleTimer); }
+          scrollIdleTimer = setTimeout(function () {
+            scrollIdleTimer = null;
+            if (scrollHidden) {
+              scrollHidden = false;
+              detect();
+            }
+          }, 1250);
+        }
         if (next !== scrollHidden) {
           scrollHidden = next;
           detect();
@@ -4812,6 +4928,15 @@ struct WebView: UIViewRepresentable {
       // Navbar yang dirender ulang webapp (termasuk ganti role)
       // ikut terbaca; hanya childList yang diamati supaya tanda
       // kita sendiri (atribut) tidak memicu putaran.
+      // Detak penyembuh: keadaan fokus/keyboard/scroll yang macet
+      // (elemen hilang via PJAX, bfcache, baseline viewport) pulih
+      // sendiri paling lambat 1 detik.
+      setInterval(function () { detect(); }, 1000);
+      window.addEventListener('pageshow', function () {
+        scrollHidden = false;
+        lastSent = '';
+        scheduleDetect(0);
+      });
       try {
         var observer = new MutationObserver(function () {
           scheduleDetect(120);
@@ -5763,6 +5888,10 @@ struct WebView: UIViewRepresentable {
         private let onThemeColor: (Bool) -> Void
         private let onHeaderState: (NativeHeaderState) -> Void
         private let onBottomBarState: (NativeBottomBarState) -> Void
+        /// Menu navbar terakhir yang diketahui role ini (v1.1.33):
+        /// kapsul tidak boleh hilang hanya karena satu pesan JS
+        /// items-nya kosong/tidak terparse; dibersihkan di auth.
+        private var lastKnownBottomBarItems: [NativeBottomBarItem] = []
 
         // MARK: Transisi halaman (snapshot crossfade)
         /// Overlay snapshot halaman sebelumnya selama halaman baru dimuat,
@@ -6388,16 +6517,23 @@ struct WebView: UIViewRepresentable {
         private func handleBottomBarMessage(_ body: [String: Any]) {
             var state = NativeBottomBarState()
             state.hasNav = (body["hasNav"] as? NSNumber)?.boolValue ?? false
+            let authPage = (body["authPage"] as? NSNumber)?.boolValue
+                ?? false
             // Daftar menu persis yang dirender webapp untuk role
-            // yang sedang login (v1.1.31): label/tautan/urutan/
-            // aktif/ikon/badge apa adanya dari DOM.
-            if let rawItems = body["items"] as? [[String: Any]] {
-                state.items = rawItems.enumerated().compactMap {
-                    offset, raw in
-                    guard let label = raw["label"] as? String,
-                          !label.isEmpty else { return nil }
+            // yang sedang login (v1.1.31). Parse manual lewat
+            // NSArray/NSDictionary: cast bersarang
+            // [[String: Any]] atas body WKScriptMessage tidak
+            // diandalkan — bila cast itu gagal, items kosong dan
+            // kapsul tidak tampil padahal navbar web sudah
+            // disembunyikan JS (dugaan v1.1.32).
+            var parsed: [NativeBottomBarItem] = []
+            if let rawItems = body["items"] as? NSArray {
+                for (offset, element) in rawItems.enumerated() {
+                    guard let raw = element as? NSDictionary,
+                          let label = raw["label"] as? String,
+                          !label.isEmpty else { continue }
                     let icon = (raw["icon"] as? String) ?? ""
-                    return NativeBottomBarItem(
+                    parsed.append(NativeBottomBarItem(
                         index: (raw["index"] as? NSNumber)?.intValue
                             ?? offset,
                         label: label,
@@ -6406,10 +6542,26 @@ struct WebView: UIViewRepresentable {
                         activeIcon: (raw["activeIcon"] as? String) ?? "",
                         active: (raw["active"] as? NSNumber)?
                             .boolValue ?? false,
-                        badge: (raw["badge"] as? String) ?? "")
+                        badge: (raw["badge"] as? String) ?? ""))
                 }
             }
-            if state.items.isEmpty { state.hasNav = false }
+            if authPage {
+                lastKnownBottomBarItems = []
+                state.hasNav = false
+                state.items = []
+            } else if !parsed.isEmpty {
+                lastKnownBottomBarItems = parsed
+                state.items = parsed
+                state.hasNav = true
+            } else if !lastKnownBottomBarItems.isEmpty {
+                // Halaman mobile tanpa nav web / pesan items kosong:
+                // tampilkan menu terakhir role ini, jangan hilang.
+                state.items = lastKnownBottomBarItems
+                state.hasNav = true
+            } else {
+                state.items = []
+                state.hasNav = false
+            }
             state.keyboardOpen =
                 (body["keyboardOpen"] as? NSNumber)?.boolValue ?? false
             state.scrollHidden =
