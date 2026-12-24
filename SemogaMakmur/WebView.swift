@@ -86,6 +86,7 @@ struct WebView: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "header")
         userContentController.add(context.coordinator, name: "bluetooth")
         userContentController.add(context.coordinator, name: "passkey")
+        userContentController.add(context.coordinator, name: "nativeMap")
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
@@ -141,6 +142,12 @@ struct WebView: UIViewRepresentable {
         // "Login Biometrik" webapp yang sudah ada dibuat bekerja.
         userContentController.addUserScript(WKUserScript(
             source: Self.passkeyBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+        // Peta native Apple Maps di atas kontainer Leaflet/OSM
+        // webapp (v1.1.28, kunjungan/trip kurir/modul peta lain).
+        userContentController.addUserScript(WKUserScript(
+            source: Self.nativeMapBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Prefetch ringan halaman menu bawah saat idle (v1.1.3).
@@ -4364,6 +4371,619 @@ struct WebView: UIViewRepresentable {
     })();
     """
 
+    /// Peta native Apple Maps (v1.1.28). Webapp memakai peta
+    /// OpenStreetMap/Leaflet di beberapa modul (kunjungan, trip
+    /// kurir, dan lainnya). Skrip ini mendeteksi kontainer
+    /// .leaflet-container (dan iframe embed OpenStreetMap),
+    /// menyembunyikan tile OSM-nya, lalu mengirim posisi/ukuran,
+    /// pusat, zoom, marker, dan polyline/polygon/circle ke
+    /// NativeMapOverlayManager yang menaruh MKMapView persis di
+    /// tempat yang sama. Instance Leaflet ditangkap saat window.L
+    /// dimuat; bila Leaflet dibundel lokal, pusat/zoom/marker
+    /// dibaca dari tile dan ikon marker DOM. Ketuk/geser/zoom di
+    /// peta native kembali sebagai klik/move Leaflet, jadi handler
+    /// webapp (pilih lokasi, isi koordinat) tetap yang bekerja.
+    /// Thumbnail peta yang sudah terbakar di canvas/foto watermark
+    /// dropship tidak disentuh (bukan kontainer Leaflet).
+    private static let nativeMapBridgeScript = """
+    (function () {
+      if (window.__semogaNativeMapInstalled) { return; }
+      window.__semogaNativeMapInstalled = true;
+
+      var entries = {};
+      var sequence = 0;
+      var scheduled = false;
+
+      function post(message) {
+        try {
+          window.webkit.messageHandlers.nativeMap.postMessage(message);
+        } catch (e) {}
+      }
+
+      function isNumber(value) {
+        return typeof value === 'number' && isFinite(value);
+      }
+
+      function validLatLng(lat, lng) {
+        return isNumber(lat) && isNumber(lng) &&
+          lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+      }
+
+      function normalizeLatLng(value) {
+        if (!value) { return null; }
+        var lat;
+        var lng;
+        if (Array.isArray(value)) {
+          lat = Number(value[0]);
+          lng = Number(value[1]);
+        } else {
+          lat = Number(value.lat);
+          lng = Number(value.lng != null ? value.lng : value.lon);
+        }
+        return validLatLng(lat, lng) ? { lat: lat, lng: lng } : null;
+      }
+
+      function stripHTML(value) {
+        if (value == null) { return ''; }
+        var text = String(value);
+        try {
+          var holder = document.createElement('div');
+          holder.innerHTML = text;
+          text = holder.textContent || holder.innerText || '';
+        } catch (e) {}
+        return text.replace(/\\s+/g, ' ').trim().slice(0, 120);
+      }
+
+      function ensureStyle() {
+        if (document.getElementById('semoga-native-map-style')) { return; }
+        var style = document.createElement('style');
+        style.id = 'semoga-native-map-style';
+        style.textContent =
+          '.semoga-native-map .leaflet-tile-pane,' +
+          '.semoga-native-map .leaflet-tile { opacity: 0 !important; }' +
+          '.semoga-native-map { background: transparent !important; }';
+        (document.head || document.documentElement).appendChild(style);
+      }
+
+      function flattenLatLngs(value, output) {
+        if (!value) { return; }
+        var single = normalizeLatLng(value);
+        if (single) {
+          if (output.length < 1000) { output.push(single); }
+          return;
+        }
+        if (Array.isArray(value)) {
+          for (var i = 0; i < value.length; i++) {
+            flattenLatLngs(value[i], output);
+          }
+        }
+      }
+
+      function collectLayers(map) {
+        var markers = [];
+        var paths = [];
+        if (!map || typeof map.eachLayer !== 'function') {
+          return { markers: markers, paths: paths };
+        }
+        function visit(layer) {
+          if (!layer || markers.length >= 200 && paths.length >= 50) { return; }
+          try {
+            if (typeof layer.eachLayer === 'function' &&
+                typeof layer.getLatLng !== 'function' &&
+                typeof layer.getLatLngs !== 'function') {
+              layer.eachLayer(visit);
+              return;
+            }
+            if (typeof layer.getLatLng === 'function') {
+              var point = normalizeLatLng(layer.getLatLng());
+              if (!point) { return; }
+              if (typeof layer.getRadius === 'function' &&
+                  isNumber(Number(layer.getRadius()))) {
+                if (paths.length < 50) {
+                  paths.push({
+                    type: 'circle',
+                    center: point,
+                    radius: Number(layer.getRadius())
+                  });
+                }
+              } else if (markers.length < 200) {
+                var title = '';
+                if (layer.options && layer.options.title) {
+                  title = stripHTML(layer.options.title);
+                }
+                if (!title && typeof layer.getPopup === 'function') {
+                  var popup = layer.getPopup();
+                  if (popup && typeof popup.getContent === 'function') {
+                    title = stripHTML(popup.getContent());
+                  }
+                }
+                if (!title && typeof layer.getTooltip === 'function') {
+                  var tooltip = layer.getTooltip();
+                  if (tooltip && typeof tooltip.getContent === 'function') {
+                    title = stripHTML(tooltip.getContent());
+                  }
+                }
+                markers.push({ lat: point.lat, lng: point.lng, title: title });
+              }
+              return;
+            }
+            if (typeof layer.getLatLngs === 'function' && paths.length < 50) {
+              var points = [];
+              flattenLatLngs(layer.getLatLngs(), points);
+              if (points.length >= 2) {
+                paths.push({
+                  type: layer.options && layer.options.fill ? 'polygon' : 'polyline',
+                  points: points
+                });
+              }
+            }
+          } catch (e) {}
+        }
+        try { map.eachLayer(visit); } catch (e) {}
+        return { markers: markers, paths: paths };
+      }
+
+      function worldToLatLng(px, py, zoom) {
+        var scale = 256 * Math.pow(2, zoom);
+        var lng = px / scale * 360 - 180;
+        var n = Math.PI - 2 * Math.PI * py / scale;
+        var lat = 180 / Math.PI * Math.atan(
+          0.5 * (Math.exp(n) - Math.exp(-n)));
+        return validLatLng(lat, lng) ? { lat: lat, lng: lng } : null;
+      }
+
+      function latLngToWorld(point, zoom) {
+        var scale = 256 * Math.pow(2, zoom);
+        var sin = Math.sin(point.lat * Math.PI / 180);
+        sin = Math.max(-0.9999, Math.min(0.9999, sin));
+        return {
+          x: (point.lng + 180) / 360 * scale,
+          y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale
+        };
+      }
+
+      // Cadangan bila instance Leaflet tidak tertangkap (mis. Leaflet
+      // dibundel lokal, bukan window.L): pusat/zoom dibaca dari tile
+      // OSM yang sedang tampil, marker dari posisi ikonnya.
+      function deriveFromTiles(el, rect) {
+        var tiles = el.querySelectorAll('.leaflet-tile, img[src*="tile"]');
+        for (var i = 0; i < tiles.length; i++) {
+          var src = tiles[i].src || tiles[i].getAttribute('src') || '';
+          var match = src.match(/\\/(\\d{1,2})\\/(\\d+)\\/(\\d+)(?:@2x)?\\.(?:png|jpe?g|webp)/i);
+          if (!match) { continue; }
+          var zoom = Number(match[1]);
+          var tileX = Number(match[2]);
+          var tileY = Number(match[3]);
+          var tileRect = tiles[i].getBoundingClientRect();
+          if (!tileRect.width || !tileRect.height) { continue; }
+          var scaleX = 256 / tileRect.width;
+          var scaleY = 256 / tileRect.height;
+          var centerPx = tileX * 256 +
+            (rect.width / 2 - (tileRect.left - rect.left)) * scaleX;
+          var centerPy = tileY * 256 +
+            (rect.height / 2 - (tileRect.top - rect.top)) * scaleY;
+          var center = worldToLatLng(centerPx, centerPy, zoom);
+          if (!center) { continue; }
+          var markers = [];
+          var icons = el.querySelectorAll('.leaflet-marker-icon');
+          for (var j = 0; j < icons.length && markers.length < 200; j++) {
+            var iconRect = icons[j].getBoundingClientRect();
+            if (!iconRect.width && !iconRect.height) { continue; }
+            // Titik jangkar ikon marker Leaflet ada di tengah-bawah.
+            var dx = iconRect.left + iconRect.width / 2 -
+              (rect.left + rect.width / 2);
+            var dy = iconRect.bottom - (rect.top + rect.height / 2);
+            var marker = worldToLatLng(centerPx + dx, centerPy + dy, zoom);
+            if (marker) {
+              markers.push({
+                lat: marker.lat,
+                lng: marker.lng,
+                title: stripHTML(icons[j].getAttribute('title') || '')
+              });
+            }
+          }
+          return { center: center, zoom: zoom, markers: markers, paths: [] };
+        }
+        return null;
+      }
+
+      function deriveFromOSMIframe(el) {
+        var src = el.src || el.getAttribute('src') || '';
+        if (src.indexOf('openstreetmap') === -1) { return null; }
+        try {
+          var url = new URL(src, window.location.href);
+          var marker = (url.searchParams.get('marker') || '').split(',');
+          var center = normalizeLatLng([Number(marker[0]), Number(marker[1])]);
+          var bbox = (url.searchParams.get('bbox') || '').split(',').map(Number);
+          var zoom = 15;
+          if (bbox.length === 4 && bbox.every(isNumber) && bbox[2] > bbox[0]) {
+            if (!center) {
+              center = normalizeLatLng([(bbox[1] + bbox[3]) / 2,
+                (bbox[0] + bbox[2]) / 2]);
+            }
+            var rect = el.getBoundingClientRect();
+            zoom = Math.log2(360 / (bbox[2] - bbox[0]) *
+              Math.max(rect.width, 1) / 256);
+            zoom = Math.max(2, Math.min(19, zoom));
+          }
+          if (!center) { return null; }
+          return {
+            center: center,
+            zoom: zoom,
+            markers: marker.length === 2 ? [{
+              lat: center.lat, lng: center.lng, title: ''
+            }] : [],
+            paths: []
+          };
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function visibleState(el, rect) {
+        var style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' ||
+            Number(style.opacity) === 0 || rect.width < 40 || rect.height < 40) {
+          return null;
+        }
+        var viewportWidth = window.innerWidth;
+        var viewportHeight = window.innerHeight;
+        var clip = {
+          x: Math.max(rect.left, 0),
+          y: Math.max(rect.top, 0),
+          right: Math.min(rect.right, viewportWidth),
+          bottom: Math.min(rect.bottom, viewportHeight)
+        };
+        if (clip.right - clip.x < 40 || clip.bottom - clip.y < 40) {
+          return null;
+        }
+        // Elemen tetap yang menutupi peta (header/navigasi bawah/modal):
+        // titik tengah tertutup berarti peta sedang di belakang modal,
+        // sembunyikan overlay. Bilah lebar di tepi atas/bawah memotong
+        // area klip supaya overlay tidak menutupi navigasi webapp.
+        var points = [
+          [rect.left + rect.width / 2, rect.top + rect.height / 2],
+          [rect.left + rect.width / 2, rect.top + 6],
+          [rect.left + rect.width / 2, rect.bottom - 6],
+          [rect.left + 6, rect.top + rect.height / 2],
+          [rect.right - 6, rect.top + rect.height / 2]
+        ];
+        for (var i = 0; i < points.length; i++) {
+          var x = points[i][0];
+          var y = points[i][1];
+          if (x < 0 || y < 0 || x >= viewportWidth || y >= viewportHeight) {
+            continue;
+          }
+          var top = document.elementFromPoint(x, y);
+          if (!top || top === el || el.contains(top)) { continue; }
+          if (i === 0) { return null; }
+          var cover = top.getBoundingClientRect();
+          if (cover.width >= rect.width * 0.5) {
+            if (cover.top > rect.top && cover.top < clip.bottom &&
+                y > rect.top + rect.height / 2) {
+              clip.bottom = Math.min(clip.bottom, cover.top);
+            }
+            if (cover.bottom < rect.bottom && cover.bottom > clip.y &&
+                y < rect.top + rect.height / 2) {
+              clip.y = Math.max(clip.y, cover.bottom);
+            }
+          }
+        }
+        if (clip.right - clip.x < 40 || clip.bottom - clip.y < 40) {
+          return null;
+        }
+        return {
+          clipRect: {
+            x: clip.x,
+            y: clip.y,
+            width: clip.right - clip.x,
+            height: clip.bottom - clip.y
+          },
+          borderRadius: parseFloat(style.borderTopLeftRadius) || 0
+        };
+      }
+
+      function isDarkPage() {
+        var root = document.documentElement;
+        var body = document.body;
+        var marker = ((root && root.className) || '') + ' ' +
+          ((body && body.className) || '') + ' ' +
+          ((root && root.getAttribute('data-theme')) || '') + ' ' +
+          ((body && body.getAttribute('data-theme')) || '');
+        if (/dark|gelap/i.test(marker)) { return true; }
+        if (/light|terang/i.test(marker)) { return false; }
+        return !!(window.matchMedia &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches);
+      }
+
+      function syncEntry(entry, force) {
+        var el = entry.el;
+        if (!el || !document.documentElement.contains(el)) {
+          post({ action: 'remove', id: entry.id });
+          delete entries[entry.id];
+          return;
+        }
+        var rect = el.getBoundingClientRect();
+        var visible = visibleState(el, rect);
+        if (!visible) {
+          if (entry.lastVisible) {
+            entry.lastVisible = false;
+            entry.lastSent = '';
+            post({ action: 'remove', id: entry.id });
+          }
+          return;
+        }
+        var state = null;
+        if (entry.map && typeof entry.map.getCenter === 'function') {
+          var center = normalizeLatLng(entry.map.getCenter());
+          var zoom = Number(entry.map.getZoom());
+          if (center && isNumber(zoom)) {
+            var layers = collectLayers(entry.map);
+            state = {
+              center: center,
+              zoom: zoom,
+              markers: layers.markers,
+              paths: layers.paths
+            };
+          }
+        }
+        if (!state && el.tagName === 'IFRAME') {
+          state = deriveFromOSMIframe(el);
+        }
+        if (!state) {
+          state = deriveFromTiles(el, rect);
+        }
+        if (!state) {
+          if (entry.lastVisible) {
+            entry.lastVisible = false;
+            entry.lastSent = '';
+            post({ action: 'remove', id: entry.id });
+          }
+          return;
+        }
+        el.classList.add('semoga-native-map');
+        var message = {
+          action: 'upsert',
+          id: entry.id,
+          rect: {
+            x: rect.left, y: rect.top,
+            width: rect.width, height: rect.height
+          },
+          clipRect: visible.clipRect,
+          borderRadius: visible.borderRadius,
+          center: state.center,
+          zoom: state.zoom,
+          markers: state.markers,
+          paths: state.paths,
+          dark: isDarkPage()
+        };
+        var serialized = JSON.stringify(message);
+        if (!force && serialized === entry.lastSent) { return; }
+        entry.lastSent = serialized;
+        entry.lastVisible = true;
+        post(message);
+      }
+
+      function syncAll(force) {
+        discover();
+        Object.keys(entries).forEach(function (id) {
+          syncEntry(entries[id], force);
+        });
+      }
+
+      function scheduleSync() {
+        if (scheduled) { return; }
+        scheduled = true;
+        var run = function () {
+          scheduled = false;
+          syncAll(false);
+        };
+        if (window.requestAnimationFrame) {
+          window.requestAnimationFrame(run);
+        } else {
+          setTimeout(run, 16);
+        }
+      }
+
+      function register(el, map) {
+        if (!el || el.nodeType !== 1) { return null; }
+        ensureStyle();
+        var id = el.getAttribute('data-semoga-native-map-id');
+        if (!id) {
+          sequence += 1;
+          id = 'map-' + sequence;
+          el.setAttribute('data-semoga-native-map-id', id);
+        }
+        var entry = entries[id];
+        if (!entry) {
+          entry = {
+            id: id,
+            el: el,
+            map: map || null,
+            lastSent: '',
+            lastVisible: false,
+            suppressUntil: 0
+          };
+          entries[id] = entry;
+        }
+        if (map && entry.map !== map) {
+          entry.map = map;
+          entry.lastSent = '';
+          if (typeof map.on === 'function') {
+            map.on('moveend zoomend layeradd layerremove resize', scheduleSync);
+          }
+        }
+        return entry;
+      }
+
+      function discover() {
+        var containers = document.querySelectorAll('.leaflet-container');
+        for (var i = 0; i < containers.length; i++) {
+          register(containers[i], null);
+        }
+        var frames = document.querySelectorAll(
+          'iframe[src*="openstreetmap"]');
+        for (var j = 0; j < frames.length; j++) {
+          register(frames[j], null);
+        }
+      }
+
+      function wrapLeaflet(L) {
+        if (!L || typeof L.map !== 'function' || L.__semogaNativeMapWrapped) {
+          return L;
+        }
+        try {
+          Object.defineProperty(L, '__semogaNativeMapWrapped', {
+            value: true, configurable: true
+          });
+        } catch (e) {
+          L.__semogaNativeMapWrapped = true;
+        }
+        var originalMap = L.map;
+        L.map = function () {
+          var map = originalMap.apply(this, arguments);
+          try {
+            var target = arguments[0];
+            var el = typeof target === 'string'
+              ? document.getElementById(target) : target;
+            if (!el && map && typeof map.getContainer === 'function') {
+              el = map.getContainer();
+            }
+            if (el) {
+              register(el, map);
+              setTimeout(scheduleSync, 0);
+              setTimeout(scheduleSync, 300);
+            }
+          } catch (e) {}
+          return map;
+        };
+        return L;
+      }
+
+      // Tangkap Leaflet saat dimuat webapp, sebelum peta pertama dibuat,
+      // supaya instance-nya (pusat/zoom/marker/polyline) bisa disinkron
+      // persis. Bila Leaflet dibundel lokal, jalur cadangan tile/marker
+      // DOM di deriveFromTiles yang bekerja.
+      var currentL = window.L;
+      if (currentL) { wrapLeaflet(currentL); }
+      try {
+        Object.defineProperty(window, 'L', {
+          configurable: true,
+          enumerable: true,
+          get: function () { return currentL; },
+          set: function (value) { currentL = wrapLeaflet(value); }
+        });
+      } catch (e) {}
+
+      // Peristiwa dari peta native: ketukan (pilih lokasi) dan geser/zoom.
+      // Diteruskan ke Leaflet sebagai klik/move webapp sendiri, jadi
+      // handler webapp (isi koordinat, pindah marker) tetap yang bekerja.
+      window.__semogaNativeMapEvent = function (id, type, lat, lng, zoom) {
+        var entry = entries[id];
+        if (!entry || !validLatLng(Number(lat), Number(lng))) { return; }
+        entry.suppressUntil = Date.now() + 900;
+        var point = { lat: Number(lat), lng: Number(lng) };
+        try {
+          if (entry.map) {
+            var latlng = window.L && typeof window.L.latLng === 'function'
+              ? window.L.latLng(point.lat, point.lng) : point;
+            if (type === 'tap' && typeof entry.map.fire === 'function') {
+              var containerPoint = null;
+              var layerPoint = null;
+              if (typeof entry.map.latLngToContainerPoint === 'function') {
+                containerPoint = entry.map.latLngToContainerPoint(latlng);
+              }
+              if (typeof entry.map.latLngToLayerPoint === 'function') {
+                layerPoint = entry.map.latLngToLayerPoint(latlng);
+              }
+              entry.map.fire('click', {
+                latlng: latlng,
+                layerPoint: layerPoint,
+                containerPoint: containerPoint,
+                originalEvent: null
+              });
+            } else if (type === 'region' &&
+                       typeof entry.map.setView === 'function') {
+              entry.map.setView([point.lat, point.lng],
+                isNumber(Number(zoom)) ? Number(zoom) : entry.map.getZoom(),
+                { animate: false });
+            }
+          } else if (type === 'tap') {
+            // Tanpa instance Leaflet: kirim klik DOM pada titik proyeksi
+            // supaya handler klik kontainer webapp tetap menerima.
+            var rect = entry.el.getBoundingClientRect();
+            var derived = deriveFromTiles(entry.el, rect) ||
+              deriveFromOSMIframe(entry.el);
+            var clientX = rect.left + rect.width / 2;
+            var clientY = rect.top + rect.height / 2;
+            if (derived) {
+              var centerWorld = latLngToWorld(derived.center, derived.zoom);
+              var pointWorld = latLngToWorld(point, derived.zoom);
+              clientX += pointWorld.x - centerWorld.x;
+              clientY += pointWorld.y - centerWorld.y;
+            }
+            entry.el.dispatchEvent(new MouseEvent('click', {
+              bubbles: true,
+              cancelable: true,
+              clientX: clientX,
+              clientY: clientY
+            }));
+          }
+          entry.el.dispatchEvent(new CustomEvent('semoga-native-map', {
+            bubbles: true,
+            detail: { type: type, lat: point.lat, lng: point.lng, zoom: zoom }
+          }));
+        } catch (e) {}
+        setTimeout(scheduleSync, 50);
+      };
+
+      // Kontrak eksplisit bila webapp mau memanggil sendiri.
+      window.InfiNativeMap = {
+        refresh: function () { syncAll(true); },
+        remove: function () {
+          Object.keys(entries).forEach(function (id) {
+            post({ action: 'remove', id: id });
+            delete entries[id];
+          });
+        }
+      };
+
+      window.addEventListener('scroll', scheduleSync, true);
+      window.addEventListener('resize', scheduleSync);
+      window.addEventListener('orientationchange', scheduleSync);
+      document.addEventListener('visibilitychange', scheduleSync);
+      if (window.MutationObserver && document.documentElement) {
+        var observer = new MutationObserver(function (mutations) {
+          // Halaman tanpa peta (POS dsb) tidak dibebani: hanya bereaksi
+          // bila peta sudah terdaftar atau node peta baru muncul.
+          if (Object.keys(entries).length) { scheduleSync(); return; }
+          for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var node = added[j];
+              if (node.nodeType === 1 &&
+                  (node.classList.contains('leaflet-container') ||
+                   (node.querySelector &&
+                    node.querySelector('.leaflet-container, iframe[src*="openstreetmap"]')))) {
+                scheduleSync();
+                return;
+              }
+            }
+          }
+        });
+        observer.observe(document.documentElement, {
+          childList: true, subtree: true
+        });
+      }
+      setInterval(function () { syncAll(false); }, 700);
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', scheduleSync);
+      } else {
+        scheduleSync();
+      }
+    })();
+    """
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                              WKDownloadDelegate, WKScriptMessageHandler,
                              CLLocationManagerDelegate {
@@ -4396,6 +5016,9 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Passkey/WebAuthn native Face ID (v1.1.27)
         private let passkeyAuthenticator = NativePasskeyAuthenticator()
+
+        // MARK: Peta native Apple Maps (v1.1.28)
+        private let nativeMapManager = NativeMapOverlayManager()
 
         // MARK: Printer Bluetooth native (v1.1.23)
         private lazy var bluetoothBridge: BluetoothPrinterBridge = {
@@ -4544,6 +5167,8 @@ struct WebView: UIViewRepresentable {
             // sudah tidak ada dan id-nya mulai lagi dari 1 di halaman baru,
             // jadi keadaan bridge lama dibersihkan supaya tidak bentrok.
             resetGeolocationState()
+            // Peta halaman lama tidak boleh tertinggal di halaman baru.
+            nativeMapManager.clearAll()
             // Lepas overlay snapshot secepat mungkin (v1.1.5): crossfade
             // dimulai 0,08 detik setelah commit dengan fade 0,12 detik,
             // supaya halaman baru terasa muncul nyaris seketika. Latar
@@ -5045,6 +5670,12 @@ struct WebView: UIViewRepresentable {
                 } else {
                     handleScannerMessage()
                 }
+                return
+            }
+            if message.name == "nativeMap" {
+                nativeMapManager.webView = webView
+                nativeMapManager.handle(
+                    body: message.body as? [String: Any] ?? [:])
                 return
             }
             if message.name == "passkey" {
