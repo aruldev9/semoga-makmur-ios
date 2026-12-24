@@ -1740,3 +1740,23 @@ SemogaMakmur/
   pada umumnya. Modul scanner lain sekali scan langsung
   keluar seperti semula. Konteks continuous ditentukan
   bridge JS dari path/judul halaman.
+
+## Perbaikan v1.1.90
+
+- **Teks overlay feedback scanner bersih dari HTML mentah**:
+  overlay duplikat/tidak ditemukan sudah tampil di kamera
+  native, tetapi detailnya menampilkan tag mentah dari
+  pesan webapp, mis. `⚠️ <b>No. pesanan tidak
+  ditemukan.</b><br><span style='font-size:0.85rem;'>…`.
+  Sekarang teks dibersihkan dua lapis sebelum tampil:
+  bridge JS (`cleanFeedbackText` di WebView.swift) men-decode
+  entity HTML lalu men-strip semua tag (`<br>`/penutup blok
+  jadi spasi) pada jalur respons AJAX, elemen DOM, dan
+  pengiriman ke native; native (`cleanFeedbackText` di
+  NativeScannerView.swift) membersihkan lagi judul/detail
+  di `showFeedback` sebagai penjaga terakhir, termasuk
+  untuk jembatan eksplisit dari kode web. Simbol
+  peringatan/centang di awal pesan juga dibuang karena
+  ikon overlay sudah menunjukkannya. Hasilnya overlay
+  menampilkan teks bersih, mis. "No. pesanan tidak
+  ditemukan. Cek kembali kode pesanan…".
