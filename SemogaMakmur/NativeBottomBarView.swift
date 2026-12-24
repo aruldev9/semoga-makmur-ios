@@ -73,8 +73,23 @@ struct NativeBottomBarView: View {
     /// berpindah antar menu dengan matchedGeometryEffect.
     @Namespace private var pillNamespace
 
-    /// Desain persis navbar web (mobile-app.css): kapsul putih
-    /// radius 30; mode gelap navy #0F1D3A.
+    // Geometri kapsul/pill (v1.1.42, koreksi pengguna): pill
+    // aktif oval MEMANJANG mengikuti lebar item, bukan lingkaran,
+    // dan ujung kapsul tidak membulat penuh. Kapsul tinggi 64
+    // radius 26, pill tinggi 50 radius 20 — keduanya di bawah
+    // setengah tinggi, selisih radius 6 = inset pill 7 yang sama
+    // di semua sisi kapsul, jadi sudut pill tetap konsentris
+    // dengan sudut kapsul. Jarak antar pill juga 6pt (spacing
+    // item 2 + inset pill 2 di tiap sisi item).
+    private let capsuleHeight: CGFloat = 64
+    private let capsuleRadius: CGFloat = 26
+    private let pillHeight: CGFloat = 50
+    private let pillRadius: CGFloat = 20
+    private let pillInset: CGFloat = 7
+    private let itemSpacing: CGFloat = 2
+
+    /// Desain persis navbar web (mobile-app.css): kapsul putih;
+    /// mode gelap navy #0F1D3A.
     private var capsuleColor: Color {
         isDark
             ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255)
@@ -124,31 +139,37 @@ struct NativeBottomBarView: View {
                 // Menu sangat banyak: kapsul bisa digeser mendatar,
                 // tiap menu lebar tetap supaya label utuh terbaca.
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
+                    HStack(spacing: itemSpacing) {
                         ForEach(state.items) { item in
-                            itemView(item).frame(width: 68)
+                            itemView(item).frame(width: 72)
                         }
                     }
-                    .padding(.horizontal, 8)
+                    // Inset tepi kapsul 7 = padding 5 + inset
+                    // pill 2 di dalam item terluar.
+                    .padding(.horizontal, pillInset - 2)
                 }
             } else {
-                HStack(spacing: 0) {
+                HStack(spacing: itemSpacing) {
                     ForEach(state.items) { item in
                         itemView(item)
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, pillInset - 2)
             }
         }
-        .frame(height: 62)
+        .frame(height: capsuleHeight)
         .background(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
+            // Radius 26 di kapsul 64: ujung membulat rapi tapi
+            // tidak membulat penuh seperti setengah lingkaran.
+            RoundedRectangle(cornerRadius: capsuleRadius,
+                             style: .continuous)
                 .fill(capsuleColor)
                 .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.14),
                         radius: 16, x: 0, y: 6)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
+            RoundedRectangle(cornerRadius: capsuleRadius,
+                             style: .continuous)
                 .stroke(isDark ? Color.white.opacity(0.10)
                                : Color.black.opacity(0.06),
                         lineWidth: 0.5)
@@ -167,7 +188,9 @@ struct NativeBottomBarView: View {
         Button {
             onTap(item)
         } label: {
-            VStack(spacing: 3) {
+            // Ikon (24) + jarak 2 + label (13) = 39, tepat di
+            // tengah pill 50 dengan ruang sama atas dan bawah.
+            VStack(spacing: 2) {
                 Image(systemName: item.active
                       ? (item.activeIcon.isEmpty ? item.icon
                                                  : item.activeIcon)
@@ -175,7 +198,7 @@ struct NativeBottomBarView: View {
                     .font(.system(size: iconSize,
                                   weight: item.active ? .semibold
                                                       : .regular))
-                    .frame(height: 28)
+                    .frame(height: 24)
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
                             Text(item.badge)
@@ -184,7 +207,7 @@ struct NativeBottomBarView: View {
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(Color.red))
-                                .offset(x: 12, y: -6)
+                                .offset(x: 11, y: -5)
                         }
                     }
                 Text(item.label)
@@ -193,17 +216,26 @@ struct NativeBottomBarView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .allowsTightening(true)
+                    .frame(height: 13)
             }
             .foregroundColor(item.active ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
-            .frame(height: 54)
+            .frame(height: pillHeight)
             .background {
-                // Pill aktif besar membulat memenuhi tinggi kapsul
-                // (oval lebar di belakang ikon+label, gaya Shisen
-                // pengguna v1.1.38), berpindah mulus antar menu.
+                // Pill aktif oval memanjang mengikuti lebar item
+                // (v1.1.38, geometri dirapikan v1.1.42): tinggi
+                // 50 di kapsul 64 (inset 7 atas-bawah), inset 2
+                // di dalam item sehingga inset tepi kapsul 7 dan
+                // jarak antar pill 6. Radius 20 (di bawah
+                // setengah tinggi) supaya oval memanjang, bukan
+                // lingkaran; selisihnya dengan radius kapsul 26
+                // sama dengan inset, jadi sudutnya konsentris.
+                // Berpindah mulus antar menu.
                 if item.active {
-                    Capsule(style: .continuous)
+                    RoundedRectangle(cornerRadius: pillRadius,
+                                     style: .continuous)
                         .fill(activePillColor)
+                        .padding(.horizontal, 2)
                         .matchedGeometryEffect(id: "activePill",
                                                in: pillNamespace)
                 }

@@ -5619,7 +5619,7 @@ struct WebView: UIViewRepresentable {
       // webapp (koordinat persis dari getLngLat, bukan tebakan
       // posisi DOM).
       var capturedMarkers = [];
-      // Ruang kapsul navbar bawah native: tinggi kapsul 62pt +
+      // Ruang kapsul navbar bawah native: tinggi kapsul 64pt +
       // 14pt dari tepi bawah + napas; sama dengan padding bawah
       // halaman 92px di bridge navbar.
       var BOTTOM_NAV_RESERVE = 92;
