@@ -243,10 +243,12 @@ final class NativeScannerViewController: UIViewController,
         focusIndicatorView.alpha = 0
         view.addSubview(focusIndicatorView)
 
-        hintLabel.text = "Arahkan kamera ke barcode / QR • ketuk untuk fokus"
-        hintLabel.textColor = .white
-        hintLabel.font = .systemFont(ofSize: 16, weight: .medium)
+        hintLabel.text = "Arahkan ke barcode / QR • ketuk untuk fokus"
+        hintLabel.textColor = UIColor.white.withAlphaComponent(0.92)
+        hintLabel.font = .systemFont(ofSize: 14, weight: .medium)
         hintLabel.textAlignment = .center
+        hintLabel.adjustsFontSizeToFitWidth = true
+        hintLabel.minimumScaleFactor = 0.8
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hintLabel)
 
