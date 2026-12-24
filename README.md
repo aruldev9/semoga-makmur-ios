@@ -1546,3 +1546,37 @@ SemogaMakmur/
   dan watch GPS-nya dihentikan saat disembunyikan.
   Scanner/kamera/printer/peta/popup halaman aktif tidak
   berubah perilakunya.
+
+## Perbaikan v1.1.60
+
+- **Ringan seperti Shisen**: v1.1.59 terasa lemot dan makan
+  RAM besar karena sampai 6 WKWebView hidup sekaligus,
+  semuanya di-prewarm sesudah login, dan halaman latar
+  hanya opacity 0 — tetap di-composite GPU dan
+  `document.hidden` tetap false, jadi heartbeat, observer,
+  dan interval semua halaman latar terus jalan. Sekarang:
+  pool dibatasi maks 3 halaman, prewarm semua menu
+  dimatikan (menu belum pernah dibuka memakai jalur
+  pending, halaman lama tetap tampil), halaman latar
+  disembunyikan sungguhan (`isHidden`) sehingga WebKit
+  menghentikan render/rAF dan men-throttle timer-nya,
+  halaman latar tidak dipakai >90 detik dibuang agresif,
+  kamera hangat + snapshot halaman yang disembunyikan
+  dibersihkan, interval bridge dropship berhenti saat
+  halaman hidden, dan cache HTTP diperkecil
+  (16 MB memori / 128 MB disk). Bolak-balik menu terakhir
+  tetap tukar seketika tanpa muat ulang, data tetap
+  di-refresh di latar belakang sesudah tampil, dan
+  scanner/kamera/printer/peta/popup halaman aktif tidak
+  berubah.
+- **Kamera dropship jernih sekelas PWA**: preset sesi
+  kembali `.photo` (preset `.high` v1.1.55 membatasi
+  dimensi foto format aktif ke resolusi video, hasil
+  buram), dimensi tangkapan terbesar resmi perangkat
+  maks 4032 px (12 MP), prioritas kualitas jepret
+  `.quality`, fokus+eksposur dikunci dan ditunggu selesai
+  menyesuaikan (maks 0,7 detik) sebelum jepret, hasil
+  akhir maks 2560 px JPEG 0,92 (bukan 1920 px/0,85)
+  supaya tetap jernih sesudah watermark webapp. Preview
+  tetap ringan: cap 30fps, sesi pakai ulang, tanpa KVO
+  zoom.
