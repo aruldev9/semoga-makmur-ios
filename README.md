@@ -1627,3 +1627,18 @@ SemogaMakmur/
   (maks 0,8 detik) sebelum jepret, smooth AF dimatikan
   supaya fokus cepat menetap. Basis disinkronkan dari push
   pengguna v1.1.67.
+
+## Perbaikan v1.1.69
+
+- **Build error v1.1.68 diperbaiki**: kunci eksposur
+  sebelum jepret memakai case `.autoExposure` yang tidak
+  ada di `AVCaptureDevice.ExposureMode` (baris 732-733
+  NativePhotoCameraView.swift) — diganti case valid
+  `.autoExpose` (eksposur otomatis sekali lalu terkunci,
+  sama seperti jalur ketuk fokus scanner), ditunggu
+  selesai menyesuaikan lewat `isAdjustingExposure`
+  sebelum jepret. Enum AVCapture lain di file kamera dan
+  scanner diaudit: `.autoFocus`/`.continuousAutoFocus`,
+  `.continuousAutoExposure`, `.continuousAutoWhiteBalance`,
+  `.quality`, flash `.on`/`.auto`, preset `.photo`/`.high`,
+  orientasi `.portrait` semuanya case valid.
