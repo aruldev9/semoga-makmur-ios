@@ -792,3 +792,18 @@ SemogaMakmur/
   memicu prompt lokasi; marker posisi dari webapp tetap digambar.
   Scanner, kamera foto, printer Bluetooth, Face ID, header, dan
   viewport tidak diubah.
+
+## Perbaikan v1.1.29
+
+- **Navbar bawah sembunyi saat form/keyboard terbuka**: di trip
+  kurir dan modul form lain, keyboard iOS terbuka tetapi navbar
+  Home/Absen/Scan/Dropship/Resi tetap tampil melayang di tengah
+  dan padding bawah untuk navbar membuat halaman jadi panjang
+  dengan ruang kosong besar. Sekarang generik semua modul: fokus
+  input/textarea/select/contenteditable atau visualViewport yang
+  menyusut karena keyboard menyembunyikan navbar bawah dan
+  meniadakan padding/spacer bawahnya sementara; blur dan
+  keyboard tutup mengembalikan navbar dan padding persis seperti
+  semula. Tanpa form yang fokus tidak ada yang diubah. Scanner,
+  kamera foto, printer Bluetooth, Face ID, peta, header, dan
+  viewport tidak diubah.
