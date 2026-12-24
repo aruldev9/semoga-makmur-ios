@@ -1356,3 +1356,35 @@ SemogaMakmur/
   Strip atas tetap memudar barengan backdrop, dan satu
   pemindaian penuh sesudah transisi merekonsiliasi
   keadaan akhir.
+
+## Perbaikan v1.1.54
+
+- **Pudar full sampai strip jam saat sheet terbuka**: sheet
+  Bagikan Faktur backdrop blur+pudarnya menutupi halaman,
+  tapi strip status bar/jam tetap putih. Penyebabnya deteksi
+  backdrop melewatkan lapisan sheet ini: backdrop
+  click-through (`pointer-events: none`, klik ditangani
+  wadahnya) tidak muncul di probe `elementsFromPoint` dan
+  ditolak syarat menerima sentuhan, probe yang melihat
+  header opak lalu berhenti tanpa memeriksa detektor lain,
+  dan warna pudar yang digambar lewat gradient/
+  pseudo-element `::before`/`::after`/`backdrop-filter`
+  tidak terbaca dari `backgroundColor` wadah transparan.
+  Sekarang `pointer-events` tidak lagi jadi syarat backdrop
+  (lapisan tertutup dibedakan dari opacity efektif/
+  visibility), probe header opak tidak menghentikan
+  detektor class/wadah, anak absolute inset-0 di dalam
+  wadah fixed transparan ikut diperiksa, dan warna backdrop
+  dibaca dari background, gradient, pseudo-element, dan
+  lapisan blur full-screen.
+- **Transisi warna strip rapi seirama fade web**: cache
+  backdrop basi dari popup lama tidak lagi mengunci jalur
+  cepat transisi ke backdrop null (yang membuat strip baru
+  berubah sesudah transisi selesai, lompat/delay nampak);
+  backdrop baru dicari paling rapat 32ms sampai ketemu lalu
+  alpha-nya disampel per frame dan dikuantisasi 0,005.
+  Warna strip tetap hasil campuran persis backdrop di atas
+  warna header halaman, berubah bertahap barengan fade
+  backdrop, dan rekonsiliasi berkala 2 detik memastikan
+  sheet yang dibuka tanpa ketukan yang terbaca tetap
+  membuat strip menyatu.
