@@ -1148,3 +1148,28 @@ SemogaMakmur/
   bawah, dan peta native juga mengikuti preferensi manual
   yang sama. Scanner, kamera foto, printer Bluetooth,
   Face ID, header, keyboard, dan modal tidak diubah.
+
+## Perbaikan v1.1.44
+
+- **Backdrop modal full sampai strip atas**: popup custom gaya
+  Tailwind (fixed inset-0 berlatar rgba, mis. Pengaturan
+  Printer Kasir POS) sekarang terdeteksi sebagai backdrop,
+  jadi strip status bar ikut dipudarkan persis warna
+  backdrop, tidak lagi putih di atas halaman yang gelap.
+- **UI ganti printer gaya webapp**: pemilih printer Bluetooth
+  native jadi kartu putih membulat di latar abu muda, ikon
+  printer di kotak biru muda, tombol pill biru "Pilih", dan
+  tombol X lingkaran — sama gaya popup POS kita.
+- **Tombol X hasil foto dropship selalu keluar dan respon**:
+  gerbang modal Bootstrap yang menghalangi penyuntikan X di
+  popup custom dicabut, X 48px dengan pointerdown+click,
+  dan X yang tersembunyi/tertutup disuntik ulang.
+- **Cache ngebut, data tetap fresh**: URLCache diperbesar
+  (64MB memori/256MB disk), aset statis
+  stale-while-revalidate lewat Cache Storage, halaman menu
+  navbar diprefetch saat idle dan saat menu disentuh.
+  HTML/data navigasi sungguhan selalu dari server mengikuti
+  header cache-nya, jadi transaksi/stok/harga tidak basi.
+- **Strip atas persis header di mode gelap**: card/modal-header
+  biru terang tidak lagi terbaca sebagai header halaman;
+  strip memakai warna header navy/slate yang sebenarnya.
