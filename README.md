@@ -1472,3 +1472,32 @@ SemogaMakmur/
   dan pill kembali sendiri bila ketukan ternyata membuka
   popup), dan snapshot halaman lama mulai memudar tepat saat
   halaman baru commit, tanpa jeda tahan 0,08 detik.
+
+## Perbaikan v1.1.58
+
+- **Header tidak berkedip lagi tiap pindah menu**: penyebabnya
+  animasi fade header native (judul/aksi/warna, v1.1.50) yang
+  berjalan di setiap pergantian state header — dan state itu
+  memang berganti di setiap halaman, jadi header terlihat
+  berkedip. Semua animasi/transisi header dicabut, header
+  diam stabil dan isinya berganti seketika. State header/
+  navbar yang sama tidak lagi memicu render ulang, dan warna
+  strip terukur yang nyaris sama antar halaman (putih
+  nyaris-putih, navy nyaris-sama) dipatok ke palette tetap
+  supaya strip tidak berubah warna tiap menu. Snapshot
+  halaman lama juga tidak lagi memudar tepat di commit
+  (membuka halaman belum ter-render, header web sempat
+  terlihat lalu diganti native); sekarang ditahan sampai
+  dokumen interactive/complete lalu memudar cepat.
+- **Pindah menu lebih ngebut**: bridge scanner native
+  (±108 KB, terbesar dari semua bridge) dulu di-parse di
+  setiap halaman pada documentStart; sekarang stub kecil
+  menjaga `getUserMedia` — panggilan video pertama
+  memuat skrip penuh lalu meneruskannya, ketukan tombol
+  scan/kamera dan halaman bertombol scan memuatnya lebih
+  awal saat idle. Deteksi header dini tidak lagi memindai
+  header/brand/semua tautan tiap frame selama parse, layout
+  mobile/login yang sudah diputuskan tidak dideteksi ulang,
+  dan detak berkala tema/navbar diperjarang (2→5 detik,
+  1→2,5 detik; peristiwa popup/keyboard/scanner tetap
+  seketika lewat observer/ketukan).
