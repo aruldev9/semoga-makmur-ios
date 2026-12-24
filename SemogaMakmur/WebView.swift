@@ -233,12 +233,8 @@ struct WebView: UIViewRepresentable {
             source: Self.passkeyStubScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Peta native Apple Maps di atas kontainer Leaflet/OSM
-        // webapp (v1.1.28, kunjungan/trip kurir/modul peta lain).
-        userContentController.addUserScript(WKUserScript(
-            source: Self.nativeMapStubScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true))
+        // Peta native Apple Maps dinonaktifkan (v1.1.64):
+        // webapp memakai peta Leaflet/OSM web apa adanya.
         // Prefetch ringan halaman menu bawah saat idle (v1.1.3).
         userContentController.addUserScript(WKUserScript(
             source: Self.prefetchScript,
@@ -5512,19 +5508,27 @@ struct WebView: UIViewRepresentable {
         var html = document.documentElement;
         html.classList.remove('semoga-header-pending');
         if ((layout === 'main' || layout === 'mobileNative') && header) {
-          html.classList.remove('semoga-web-header');
-          html.classList.add('semoga-native-header');
-          header.classList.add('semoga-hidden-web-header');
+          if (!html.classList.contains('semoga-native-header')) {
+            html.classList.remove('semoga-web-header');
+            html.classList.add('semoga-native-header');
+          }
+          if (!header.classList.contains('semoga-hidden-web-header')) {
+            header.classList.add('semoga-hidden-web-header');
+          }
           // Brand link di luar sidebar (tampil di kiri atas pada layout
           // utama) ikut disembunyikan; brand di dalam sidebar/drawer
           // dibiarkan supaya drawer tetap utuh.
           var brand = layout === 'main' ? findBrandLink() : null;
           if (brand && !(brand.closest && brand.closest('.main-sidebar, aside'))) {
-            brand.classList.add('semoga-hidden-brand');
+            if (!brand.classList.contains('semoga-hidden-brand')) {
+              brand.classList.add('semoga-hidden-brand');
+            }
           }
         } else {
-          html.classList.remove('semoga-native-header');
-          html.classList.add('semoga-web-header');
+          if (!html.classList.contains('semoga-web-header')) {
+            html.classList.remove('semoga-native-header');
+            html.classList.add('semoga-web-header');
+          }
           var hidden = document.querySelectorAll('.semoga-hidden-web-header, .semoga-hidden-brand');
           for (var i = 0; i < hidden.length; i++) {
             hidden[i].classList.remove('semoga-hidden-web-header');
@@ -5554,16 +5558,10 @@ struct WebView: UIViewRepresentable {
         if (header && (bell || avatarImg || brand)) {
           layout = 'main';
         } else if (!final) {
-          // Deteksi dini header mobile sederhana (v1.1.62) supaya
-          // langsung di-collapse sebelum first paint dan tidak
-          // berkedip ganda di bawah NativeHeaderView.
-          var earlyMobile = findMobileHeader();
-          if (earlyMobile) {
-            layout = 'mobileNative';
-            header = earlyMobile;
-          } else {
-            return;
-          }
+          // DOM belum lengkap: tunggu DOMContentLoaded untuk mobileNative
+          // supaya tombol & judul header ter-parse utuh dan header tidak
+          // berkedip/ngerefresh dua kali (v1.1.64).
+          return;
         } else if (document.querySelector('input[type="password"]') ||
             (document.querySelector('input[placeholder*="PIN" i], input[placeholder*="pin"], input[name*="pin" i], input[id*="pin" i]') &&
              !document.querySelector('.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav'))) {
@@ -5665,9 +5663,7 @@ struct WebView: UIViewRepresentable {
             // tiap frame selama parse (pindai header/brand/
             // semua tautan) membebani first paint halaman
             // mobile yang tidak punya .main-header sama sekali.
-            if (!decided &&
-                (document.querySelector('.main-header') ||
-                 document.querySelector('.mobile-header, .app-header, .topbar, .top-bar'))) {
+            if (!decided && document.querySelector('.main-header')) {
               detect(false);
             }
             if (decided && earlyObserver) {
@@ -5693,17 +5689,14 @@ struct WebView: UIViewRepresentable {
         var timer = null;
         function schedule() {
           if (timer) { clearTimeout(timer); }
-          timer = setTimeout(function () { detect(true); }, 600);
+          timer = setTimeout(function () { detect(true); }, 1000);
         }
         try {
           var observer = new MutationObserver(schedule);
           if (layout === 'main' && cachedHeader) {
-            observer.observe(cachedHeader, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'src'] });
+            observer.observe(cachedHeader, { childList: true, subtree: true });
           }
-          if (layout === 'mobileNative' && cachedMobileHeader) {
-            observer.observe(cachedMobileHeader, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'src'] });
-          }
-          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
         } catch (e) {}
       }
       if (document.readyState === 'loading') {
@@ -9261,16 +9254,9 @@ struct WebView: UIViewRepresentable {
             // me-reject semua promise dan memicu webapp retry membuka
             // kamera lagi — penyebab scanner tampil dua kali.
             if scannerPresented {
-                // Scanner benar-benar masih tampil: bergabung ke sesi
-                // yang sama. Tapi bila flag nyangkut (presentasi
-                // sebelumnya gagal/dismiss tanpa callback), reset
-                // supaya buka-ulang tidak diabaikan selamanya —
-                // penantian getUserMedia yang menggantung itulah yang
-                // membuat webapp menampilkan error kamera.
                 if let current = presentedScanner,
-                   current.view.window != nil || current.isBeingPresented {
-                    // Akui ke bridge JS supaya watchdog-nya tidak
-                    // mengira presentasi gagal (v1.1.19).
+                   !current.isBeingDismissed,
+                   (current.view.window != nil || current.isBeingPresented) {
                     evaluateScannerJS("window.__semogaScannerPresented && window.__semogaScannerPresented();")
                     return
                 }
@@ -9785,16 +9771,7 @@ struct WebView: UIViewRepresentable {
                 return
             }
             if message.name == "nativeMap" {
-                // Overlay peta halaman latar tidak boleh
-                // menutupi halaman aktif; peta disinkron ulang
-                // bridge-nya begitu halaman ini ditampilkan.
-                guard isActivePage else {
-                    nativeMapManager.clearAll()
-                    return
-                }
-                nativeMapManager.webView = webView
-                nativeMapManager.handle(
-                    body: message.body as? [String: Any] ?? [:])
+                nativeMapManager.clearAll()
                 return
             }
             if message.name == "passkey" {
@@ -10278,6 +10255,9 @@ final class PooledWebPage: Identifiable {
 final class WebPagePool: ObservableObject {
     @Published private(set) var pages: [PooledWebPage] = []
     @Published private(set) var activeID: UUID?
+    /// Arah geser transisi tab native (v1.1.64): positif = ke kanan,
+    /// negatif = ke kiri; halaman non-aktif digeser ke sisi sebaliknya.
+    @Published private(set) var inactiveOffset: CGFloat = 24
 
     // Callback chrome ke ContentView (diisi sekali).
     var onLoadFailure: (Error) -> Void = { _ in }
@@ -10644,6 +10624,13 @@ final class WebPagePool: ObservableObject {
         pendingTimeout?.cancel()
         pendingTimeout = nil
 
+        let currentIndex = menuItems.firstIndex(where: { $0.active })
+            ?? menuItems.firstIndex(where: {
+                Self.normalizedPath(URL(string: $0.href)?.path ?? "")
+                    == activePage?.menuKey
+            })
+            ?? item.index
+        inactiveOffset = item.index >= currentIndex ? -24 : 24
         if let existing = pages.first(where: { $0.menuKey == key }) {
             if existing.id == activeID {
                 if existing.isAtRoot {

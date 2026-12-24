@@ -84,11 +84,12 @@ final class NativeScannerViewController: UIViewController,
         NotificationCenter.default.removeObserver(self)
         stopSession()
         setTorch(on: false)
-        // Kembalikan perangkat ke keadaan netral: rentang fokus
-        // dekat, zoom cubit, dan kunci fokus scanner tidak boleh
-        // bocor ke kamera foto/kamera web berikutnya.
+        // Kembalikan perangkat ke keadaan netral di sessionQueue (async)
+        // agar main thread tidak pernah macet saat menutup scanner /scanout.
         if let device = captureDevice {
-            resetDeviceState(device, forScanner: false)
+            sessionQueue.async { [weak self] in
+                self?.resetDeviceState(device, forScanner: false)
+            }
         }
     }
 
@@ -405,23 +406,25 @@ final class NativeScannerViewController: UIViewController,
 
     @objc private func subjectAreaChanged() {
         guard let device = captureDevice, !finished else { return }
-        do {
-            try device.lockForConfiguration()
-            let center = CGPoint(x: 0.5, y: 0.5)
-            if device.isFocusPointOfInterestSupported {
-                device.focusPointOfInterest = center
-            }
-            if device.isFocusModeSupported(.continuousAutoFocus) {
-                device.focusMode = .continuousAutoFocus
-            }
-            if device.isExposurePointOfInterestSupported {
-                device.exposurePointOfInterest = center
-            }
-            if device.isExposureModeSupported(.continuousAutoExposure) {
-                device.exposureMode = .continuousAutoExposure
-            }
-            device.unlockForConfiguration()
-        } catch { }
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                let center = CGPoint(x: 0.5, y: 0.5)
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = center
+                }
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = center
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+            } catch { }
+        }
     }
 
     @objc private func tapToFocus(_ gesture: UITapGestureRecognizer) {
@@ -429,22 +432,24 @@ final class NativeScannerViewController: UIViewController,
               !finished else { return }
         let point = gesture.location(in: view)
         let devicePoint = preview.captureDevicePointConverted(fromLayerPoint: point)
-        do {
-            try device.lockForConfiguration()
-            if device.isFocusPointOfInterestSupported {
-                device.focusPointOfInterest = devicePoint
-            }
-            if device.isFocusModeSupported(.autoFocus) {
-                device.focusMode = .autoFocus
-            }
-            if device.isExposurePointOfInterestSupported {
-                device.exposurePointOfInterest = devicePoint
-            }
-            if device.isExposureModeSupported(.autoExpose) {
-                device.exposureMode = .autoExpose
-            }
-            device.unlockForConfiguration()
-        } catch { }
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                }
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePoint
+                }
+                if device.isExposureModeSupported(.autoExpose) {
+                    device.exposureMode = .autoExpose
+                }
+                device.unlockForConfiguration()
+            } catch { }
+        }
         // Indikator kuning di titik ketuk, lalu memudar.
         focusIndicatorView.frame = CGRect(x: point.x - 36, y: point.y - 36,
                                           width: 72, height: 72)
@@ -462,16 +467,18 @@ final class NativeScannerViewController: UIViewController,
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self = self, !self.finished,
                   let device = self.captureDevice else { return }
-            do {
-                try device.lockForConfiguration()
-                if device.isFocusModeSupported(.continuousAutoFocus) {
-                    device.focusMode = .continuousAutoFocus
-                }
-                if device.isExposureModeSupported(.continuousAutoExposure) {
-                    device.exposureMode = .continuousAutoExposure
-                }
-                device.unlockForConfiguration()
-            } catch { }
+            self.sessionQueue.async {
+                do {
+                    try device.lockForConfiguration()
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    }
+                    device.unlockForConfiguration()
+                } catch { }
+            }
         }
     }
 
@@ -484,11 +491,13 @@ final class NativeScannerViewController: UIViewController,
                           wideZoomFactor(for: device) * 4)
         let target = max(device.minAvailableVideoZoomFactor,
                          min(pinchStartZoom * gesture.scale, maxZoom))
-        do {
-            try device.lockForConfiguration()
-            device.videoZoomFactor = target
-            device.unlockForConfiguration()
-        } catch { }
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                device.videoZoomFactor = target
+                device.unlockForConfiguration()
+            } catch { }
+        }
     }
 
     private func stopSession() {
@@ -561,15 +570,14 @@ final class NativeScannerViewController: UIViewController,
 
     private func setTorch(on: Bool) {
         guard let device = captureDevice, device.hasTorch else { return }
-        // Langsung, tidak diantrekan ke sessionQueue: antrean itu
-        // bisa berisi konfigurasi/start yang lama, dan torch mati
-        // saat close tidak boleh menunda dismiss.
-        do {
-            try device.lockForConfiguration()
-            device.torchMode = on ? .on : .off
-            device.unlockForConfiguration()
-        } catch {
-            // Senter gagal dinyalakan bukan alasan menggagalkan scan.
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                device.torchMode = on ? .on : .off
+                device.unlockForConfiguration()
+            } catch {
+                // Senter gagal dinyalakan bukan alasan menggagalkan scan.
+            }
         }
     }
 

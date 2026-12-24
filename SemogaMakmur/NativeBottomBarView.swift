@@ -97,47 +97,41 @@ struct NativeBottomBarView: View {
         return item.active
     }
 
-    // Geometri kapsul/pill (v1.1.42, koreksi pengguna): pill
-    // aktif oval MEMANJANG mengikuti lebar item, bukan lingkaran,
-    // dan ujung kapsul tidak membulat penuh. Kapsul tinggi 64
-    // radius 26, pill tinggi 50 radius 20 — keduanya di bawah
-    // setengah tinggi, selisih radius 6 = inset pill 7 yang sama
-    // di semua sisi kapsul, jadi sudut pill tetap konsentris
-    // dengan sudut kapsul. Jarak antar pill juga 6pt (spacing
-    // item 2 + inset pill 2 di tiap sisi item).
-    private let capsuleHeight: CGFloat = 64
-    private let capsuleRadius: CGFloat = 26
-    private let pillHeight: CGFloat = 50
-    private let pillRadius: CGFloat = 20
+    // Geometri kapsul/pill ala iOS modern (v1.1.64): kapsul
+    // Liquid Glass membulat penuh (Capsule) dengan material
+    // kaca buram tembus pandang dan pill aktif konsentris.
+    private let capsuleHeight: CGFloat = 62
+    private let pillHeight: CGFloat = 48
     private let pillInset: CGFloat = 7
     private let itemSpacing: CGFloat = 2
 
-    /// Desain persis navbar web (mobile-app.css): kapsul putih;
-    /// mode gelap navy #0F1D3A.
-    private var capsuleColor: Color {
+    /// Warna tint tipis di atas material kaca iOS.
+    private var glassTintColor: Color {
         isDark
-            ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255)
-            : .white
+            ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255).opacity(0.45)
+            : Color.white.opacity(0.55)
     }
 
-    /// Teks/ikon nonaktif web: #5F6F85.
+    /// Teks/ikon nonaktif: kontras bersih di atas kaca buram.
     private var inactiveColor: Color {
         isDark
-            ? Color.white.opacity(0.65)
-            : Color(red: 0x5F / 255, green: 0x6F / 255, blue: 0x85 / 255)
+            ? Color.white.opacity(0.68)
+            : Color(red: 0x47 / 255, green: 0x55 / 255, blue: 0x69 / 255)
     }
 
-    /// Teks/ikon aktif web: #1977F2, dengan pill besar biru muda
-    /// #E4EFFF di belakang ikon+label item aktif (gaya Shisen).
+    /// Teks/ikon aktif: biru sistem iOS modern.
     private var activeColor: Color {
-        Color(red: 0x19 / 255, green: 0x77 / 255, blue: 0xF2 / 255)
+        isDark
+            ? Color(red: 0x60 / 255, green: 0xA5 / 255, blue: 0xFA / 255)
+            : Color(red: 0x00 / 255, green: 0x7A / 255, blue: 0xFF / 255)
     }
 
     private var activePillColor: Color {
         isDark
-            ? Color(red: 0x19 / 255, green: 0x77 / 255,
-                    blue: 0xF2 / 255).opacity(0.28)
-            : Color(red: 0xE4 / 255, green: 0xEF / 255, blue: 0xFF / 255)
+            ? Color(red: 0x3B / 255, green: 0x82 / 255,
+                    blue: 0xF6 / 255).opacity(0.24)
+            : Color(red: 0x00 / 255, green: 0x7A / 255,
+                    blue: 0xFF / 255).opacity(0.13)
     }
 
     /// Ukuran ikon/label menyesuaikan jumlah menu dan label
@@ -183,28 +177,29 @@ struct NativeBottomBarView: View {
         }
         .frame(height: capsuleHeight)
         .background(
-            // Radius 26 di kapsul 64: ujung membulat rapi tapi
-            // tidak membulat penuh seperti setengah lingkaran.
-            RoundedRectangle(cornerRadius: capsuleRadius,
-                             style: .continuous)
-                .fill(capsuleColor)
-                .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.14),
-                        radius: 16, x: 0, y: 6)
+            ZStack {
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                Capsule(style: .continuous)
+                    .fill(glassTintColor)
+            }
+            .shadow(color: Color.black.opacity(isDark ? 0.40 : 0.14),
+                    radius: 20, x: 0, y: 8)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: capsuleRadius,
-                             style: .continuous)
-                .stroke(isDark ? Color.white.opacity(0.10)
-                               : Color.black.opacity(0.06),
-                        lineWidth: 0.5)
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: isDark
+                            ? [Color.white.opacity(0.22), Color.white.opacity(0.06)]
+                            : [Color.white.opacity(0.85), Color.black.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom),
+                    lineWidth: 0.75)
         )
         .padding(.horizontal, 16)
-        // Rapat 14pt dari tepi fisik bawah layar mengikuti
-        // lengkungan layar iPhone (cara Shisen): pembungkusnya di
-        // ContentView memakai ignoresSafeArea(edges: .bottom),
-        // jadi padding ini dihitung dari tepi fisik, bukan safe area.
-        .padding(.bottom, 14)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85),
+        .padding(.bottom, 12)
+        .animation(.spring(response: 0.30, dampingFraction: 0.80),
                    value: state.items)
         .onChange(of: state.items) { items in
             // Laporan webapp sudah cocok dengan ketukan:
@@ -282,9 +277,16 @@ struct NativeBottomBarView: View {
                 // sama dengan inset, jadi sudutnya konsentris.
                 // Berpindah mulus antar menu.
                 if isActive(item) {
-                    RoundedRectangle(cornerRadius: pillRadius,
-                                     style: .continuous)
+                    Capsule(style: .continuous)
                         .fill(activePillColor)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    isDark
+                                        ? Color.white.opacity(0.14)
+                                        : Color.white.opacity(0.75),
+                                    lineWidth: 0.5)
+                        )
                         .padding(.horizontal, 2)
                         .matchedGeometryEffect(id: "activePill",
                                                in: pillNamespace)

@@ -752,6 +752,12 @@ final class NativePhotoCameraViewController: UIViewController,
             self.session.addOutput(self.photoOutput)
             self.applyMaxPhotoDimensions(for: device)
             self.session.commitConfiguration()
+            // Pastikan zoom lensa utama 1x + fokus continuous tetap
+            // terpasang SESUDAH commitConfiguration() (v1.1.64):
+            // di kamera virtual multi-lensa, commitConfiguration() bisa
+            // mereset zoomFactor kembali ke 1.0 (ultra-wide 0.5x) yang
+            // membuat hasil foto terlihat buram/terpotong.
+            self.resetDeviceState(device, forScanner: false)
             self.sessionConfigured = true
 
             DispatchQueue.main.async { [weak self] in

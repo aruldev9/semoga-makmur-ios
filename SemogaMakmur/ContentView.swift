@@ -194,39 +194,35 @@ struct ContentView: View {
                             onTapAction: { id in
                                 webController.headerTap("action:" + id)
                             })
+                            .id("native-header-bar")
                             .transition(.identity)
                     }
 
-                    // Pool keep-alive (v1.1.59): semua halaman
-                    // menu yang sudah dibuka tetap hidup di
-                    // tumpukan ini dengan frame yang sama
-                    // persis; yang aktif opacity 1, sisanya
-                    // opacity 0 tanpa sentuhan. Menukar menu
-                    // tidak memicu layout/repaint/muat ulang,
-                    // jadi seketika dan tanpa putih/kedip
-                    // seperti tab Shisen.
+                    // Pool keep-alive (v1.1.59) + transisi native iOS (v1.1.64):
+                    // Hanya area konten webview di bawah header diam yang
+                    // bergeser mulus saat pindah menu; header dan navbar bawah
+                    // tetap diam tanpa berkedip.
                     ZStack {
                         ForEach(pagePool.pages) { page in
+                            let isActive = page.id == pagePool.activeID
                             PooledWebPageView(
                                 page: page,
                                 themeColor: stripColor,
                                 interfaceIsDark: webInterfaceIsDark,
-                                isActive: page.id == pagePool.activeID)
-                                .opacity(page.id == pagePool.activeID
-                                         ? 1 : 0)
-                                .allowsHitTesting(
-                                    page.id == pagePool.activeID)
-                                .accessibilityHidden(
-                                    page.id != pagePool.activeID)
-                                .zIndex(page.id == pagePool.activeID
-                                        ? 1 : 0)
+                                isActive: isActive)
+                                .opacity(isActive ? 1 : 0)
+                                .offset(x: isActive ? 0 : pagePool.inactiveOffset)
+                                .allowsHitTesting(isActive)
+                                .accessibilityHidden(!isActive)
+                                .zIndex(isActive ? 1 : 0)
                                 .frame(maxWidth: .infinity,
                                        maxHeight: .infinity)
                         }
                     }
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
-                    .animation(nil, value: pagePool.activeID)
+                    .clipped()
+                    .animation(.easeOut(duration: 0.22), value: pagePool.activeID)
                     .onAppear {
                         wirePagePool(url: url)
                     }
