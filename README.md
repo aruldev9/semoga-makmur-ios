@@ -1580,3 +1580,31 @@ SemogaMakmur/
   supaya tetap jernih sesudah watermark webapp. Preview
   tetap ringan: cap 30fps, sesi pakai ulang, tanpa KVO
   zoom.
+
+## Perbaikan v1.1.61
+
+- **Rangka di-cache, data saja yang fresh** (arahan
+  pengguna): pill navbar sudah ngebut berpindah tetapi
+  konten tertinggal delay parah. Penyebabnya menu yang
+  belum pernah dibuka menunggu `didFinish` (semua
+  aset+data selesai) sebelum konten diganti, rangka menu
+  dibuang sesudah 90 detik tidak dipakai (v1.1.60)
+  sehingga harus muat rangka lagi dari nol, snapshot
+  menahan konten lama sampai dokumen interactive, dan
+  refresh latar me-reload seluruh halaman di belakang
+  snapshot sampai complete. Sekarang rangka tiap menu
+  navbar di-cache hidup di pool (maks 6, dimuat satu per
+  satu saat idle, halaman latar `isHidden` sungguhan
+  sehingga tidak render/timer, prewarm menu lain
+  dibatalkan begitu pengguna mengetuk menu), ketukan menu
+  menukar konten SEKETIKA mengikuti pill — rangka
+  ter-cache langsung tampil, rangka yang masih dimuat
+  melukis progresif di tempatnya — snapshot dilepas tepat
+  di commit tanpa poll, dan data halaman basi di-refresh
+  di latar belakang sesudah rangka tampil: hook refresh
+  data webapp (`refreshData`/`loadData`/sejenisnya atau
+  event `semoga:refresh-data`) bila ada sehingga rangka
+  tidak dimuat ulang sama sekali, reload tanpa snapshot
+  penahan bila tidak ada. Modal/form terisi dan halaman
+  live POS/scan tetap tidak di-refresh paksa,
+  scanner/kamera/printer/peta/popup tidak berubah.
