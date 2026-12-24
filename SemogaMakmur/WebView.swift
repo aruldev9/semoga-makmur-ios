@@ -3933,15 +3933,11 @@ struct WebView: UIViewRepresentable {
       var keyboardOpen = false;
       var scrollHidden = false;
       var scrollHiddenUntil = 0;
-      // Menu navbar terakhir yang diketahui role ini (v1.1.33):
-      // halaman aplikasi mobile yang tidak memuat nav web tetap
-      // menampilkan kapsul dari menu ini; login/PIN membersihkannya.
-      var lastKnownItems = [];
-      try {
-        lastKnownItems = JSON.parse(
-          sessionStorage.getItem('semogaBottomBarItems') || '[]');
-        if (!lastKnownItems.length) { lastKnownItems = []; }
-      } catch (e) { lastKnownItems = []; }
+      // v1.1.35: TIDAK ada fallback menu terakhir dan TIDAK ada
+      // deteksi generik. Pengguna: tidak semua menu menampilkan
+      // navbar — kapsul hanya di halaman yang webapp-nya memang
+      // menampilkan nav.mobile-bottom-nav. Tab kategori/filter
+      // (mis. POS Semua/AKI/ASLI/BAN/CAIRAN) bukan navbar.
       var blurTimer = null;
       var scanTimer = null;
       var scrollIdleTimer = null;
@@ -4267,163 +4263,6 @@ struct WebView: UIViewRepresentable {
         }
         return false;
       }
-      function itemElementsIn(container) {
-        var nodes = container.querySelectorAll(
-          'a[href], button, [role="button"], [role="tab"], ' +
-          '[data-href], [data-url]');
-        var items = [];
-        var seen = {};
-        for (var i = 0; i < nodes.length; i++) {
-          var el = nodes[i];
-          if (isExcluded(el)) { continue; }
-          var nested = false;
-          for (var j = 0; j < items.length; j++) {
-            if (items[j].contains(el)) { nested = true; break; }
-          }
-          if (nested) { continue; }
-          var label = labelOf(el);
-          if (!label) { continue; }
-          var key = label.toLowerCase() + '|' + hrefOf(el);
-          if (seen[key]) { continue; }
-          seen[key] = true;
-          items.push(el);
-        }
-        return items;
-      }
-      function containerScore(container, items) {
-        if (items.length < 2 || items.length > 10) { return -1; }
-        if (container.querySelector('input, textarea, select, form')) {
-          return -1;
-        }
-        var cls = classNameOf(container);
-        var bad = ['quick', 'menu-cepat', 'card', 'pagination',
-          'breadcrumb', 'dropdown', 'sidebar', 'drawer', 'modal',
-          'carousel', 'slider'];
-        for (var i = 0; i < bad.length; i++) {
-          if (cls.indexOf(bad[i]) >= 0) { return -1; }
-        }
-        var labelsLength = 0;
-        var known = 0;
-        var knownLabels = ['home', 'beranda', 'dashboard', 'absen',
-          'scan', 'dropship', 'resi', 'menu', 'profil', 'profile'];
-        for (i = 0; i < items.length; i++) {
-          var label = labelOf(items[i]).toLowerCase();
-          labelsLength += label.length;
-          if (knownLabels.indexOf(label) >= 0) { known++; }
-        }
-        var textLength = textOf(container).length;
-        if (textLength > 300) { return -1; }
-        var rect = null;
-        try { rect = container.getBoundingClientRect(); } catch (e) {}
-        var viewW = window.innerWidth || 390;
-        var viewH = window.innerHeight || 844;
-        var visible = rect && rect.width > 0 && rect.height > 0;
-        if (visible) {
-          if (rect.height > 190 || rect.width < viewW * 0.45) {
-            return -1;
-          }
-          // Bilah di atas halaman adalah header, bukan navbar bawah,
-          // kecuali class-nya jelas navbar bawah yang melayang.
-          var bottomClass = cls.indexOf('bottom') >= 0 ||
-            cls.indexOf('tab-bar') >= 0 || cls.indexOf('tabbar') >= 0;
-          if (rect.top < 70 && rect.bottom < viewH * 0.5 &&
-              !bottomClass) {
-            return -1;
-          }
-        }
-        var score = items.length * 10;
-        var hints = ['bottom-nav', 'tab-bar', 'tabbar', 'mobile-nav',
-          'nav-bottom', 'bottom-bar', 'navbar-bottom', 'mobile-menu',
-          'bottom-menu', 'bottom-navigation', 'tab-navigation',
-          'bottomnav'];
-        var hinted = false;
-        for (i = 0; i < hints.length; i++) {
-          if (cls.indexOf(hints[i]) >= 0) { hinted = true; break; }
-        }
-        if (hinted) { score += 70; }
-        else if (cls.indexOf('navbar') >= 0 ||
-                 cls.indexOf('navigation') >= 0 ||
-                 cls.indexOf('nav') >= 0 ||
-                 cls.indexOf('menu') >= 0) {
-          score += 18;
-        }
-        if (container.tagName === 'NAV') { score += 22; }
-        if (container.tagName === 'FOOTER') { score += 10; }
-        if (container.tagName === 'UL') { score += 5; }
-        var style = null;
-        try { style = window.getComputedStyle(container); } catch (e) {}
-        if (style) {
-          if (style.position === 'fixed' || style.position === 'sticky') {
-            score += 38;
-          } else if (style.position === 'absolute') {
-            score += 10;
-          }
-          var bottom = parseFloat(style.bottom);
-          if (style.position !== 'static' && !isNaN(bottom) &&
-              bottom >= -5 && bottom <= 90) {
-            score += 38;
-          }
-        }
-        if (visible) {
-          if (Math.abs(viewH - rect.bottom) <= 150) { score += 48; }
-          else if (rect.top > viewH * 0.55) { score += 26; }
-          if (rect.width >= viewW * 0.85) { score += 20; }
-          else if (rect.width >= viewW * 0.65) { score += 10; }
-          if (rect.height >= 40 && rect.height <= 120) { score += 20; }
-          var xs = [];
-          var ys = [];
-          for (i = 0; i < items.length; i++) {
-            var itemRect = null;
-            try {
-              itemRect = items[i].getBoundingClientRect();
-            } catch (e) {}
-            if (itemRect && itemRect.width > 0) {
-              xs.push(itemRect.left + itemRect.width / 2);
-              ys.push(itemRect.top);
-            }
-          }
-          if (xs.length >= 2) {
-            var spread = Math.max.apply(null, xs) -
-              Math.min.apply(null, xs);
-            var ySpread = Math.max.apply(null, ys) -
-              Math.min.apply(null, ys);
-            if (spread > rect.width * 0.4 && ySpread < 36) {
-              score += 26;
-            } else if (ySpread >= 60) {
-              score -= 45;
-            }
-          }
-        }
-        var direct = 0;
-        for (i = 0; i < items.length; i++) {
-          var parent = items[i].parentElement;
-          if (parent === container ||
-              (parent && parent.parentElement === container)) {
-            direct++;
-          }
-        }
-        if (direct >= Math.ceil(items.length / 2)) { score += 12; }
-        score += Math.min(known, 5) * 5;
-        for (i = 0; i < items.length; i++) {
-          if (hasActiveMark(items[i])) { score += 8; break; }
-        }
-        var allClickable = container.querySelectorAll(
-          'a[href], button, [role="button"], [role="tab"]');
-        score -= Math.max(0, allClickable.length - items.length) * 16;
-        score -= container.querySelectorAll('p, h1, h2, h3, h4')
-          .length * 10;
-        score -= Math.max(0, textLength - labelsLength - 24) / 8;
-        score -= container.querySelectorAll('*').length / 25;
-        return score;
-      }
-      // Cari navbar bawah dari struktur DOM, bukan daftar label:
-      // tiap tautan/tombol berlabel pendek di luar sidebar/drawer/
-      // header/modal menyumbang leluhurnya sebagai calon wadah,
-      // lalu wadah dinilai dari class, posisi fixed/bawah, bentuk
-      // bilah mendatar, dan isinya. Jadi role apa pun — menu berapa
-      // pun, label apa pun — terbaca apa adanya, termasuk navbar
-      // yang sedang disembunyikan webapp sendiri (keluhan dashboard
-      // 2026-12-24), sedangkan menu cepat/grid kartu tidak terpilih.
       // Selector persis webapp (terverifikasi dari repo pengguna
       // aruldev9/WMS, application/views/mobile/sidebar-mobile.php
       // dan theme/css/mobile-app.css): <nav class="mobile-bottom-nav">
@@ -4451,42 +4290,37 @@ struct WebView: UIViewRepresentable {
         return null;
       }
       function findBottomNav() {
-        var exact = findExactBottomNav();
-        if (exact) { return exact; }
-        return findGenericBottomNav();
+        return findExactBottomNav();
       }
-      function findGenericBottomNav() {
-        var links = document.querySelectorAll(
-          'a[href], button, [role="button"], [role="tab"], ' +
-          '[data-href], [data-url]');
-        var candidates = [];
-        var i, j;
-        for (i = 0; i < links.length; i++) {
-          if (isExcluded(links[i]) || !labelOf(links[i])) { continue; }
-          var node = links[i].parentElement;
-          var depth = 0;
-          while (node && node !== document.body &&
-                 node !== document.documentElement && depth < 7) {
-            if (candidates.indexOf(node) < 0) { candidates.push(node); }
-            node = node.parentElement;
-            depth++;
+      // Halaman yang SENGAJA menyembunyikan navbar (mis.
+      // purchase-add, purchase-invoice, sales-payment di repo
+      // WMS: .mobile-bottom-nav { display:none !important })
+      // dihormati: kapsul tidak tampil. Pengecualian hanya class
+      // scanner-active/infi-native-scanner-active tertinggal dan
+      // tanda sembunyi dari bridge ini sendiri
+      // (data-semoga-native-nav). Class sementara lain yang
+      // menyembunyikan nav (mis. item-sheet-open) juga dihormati.
+      function navIntentionallyHidden(navEl) {
+        if (!navEl || navEl.hasAttribute('data-semoga-native-nav')) {
+          return false;
+        }
+        var roots = [document.documentElement, document.body];
+        for (var i = 0; i < roots.length; i++) {
+          if (!roots[i]) { continue; }
+          for (var j = 0; j < SCANNER_SHELL_CLASSES.length; j++) {
+            if (roots[i].classList.contains(
+                  SCANNER_SHELL_CLASSES[j])) {
+              return false;
+            }
           }
         }
-        var best = null;
-        var bestScore = 54;
-        for (i = 0; i < candidates.length; i++) {
-          if (isExcluded(candidates[i])) { continue; }
-          var items = itemElementsIn(candidates[i]);
-          var score = containerScore(candidates[i], items);
-          if (score > bestScore) {
-            bestScore = score;
-            best = { container: candidates[i], itemEls: items };
-          }
-        }
-        return best;
-      }
-      function isLoginPage() {
-        return !!document.querySelector('input[type="password"]');
+        var style = null;
+        try { style = window.getComputedStyle(navEl); } catch (e) {}
+        if (!style) { return false; }
+        return style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          style.visibility === 'collapse' ||
+          parseFloat(style.opacity) === 0;
       }
       // Halaman auth sungguhan (login/PIN): URL auth atau field
       // password yang BENAR-BENAR terlihat. Modal password
@@ -4844,7 +4678,45 @@ struct WebView: UIViewRepresentable {
           }
         }
       }
+      // Bilah keranjang/checkout fixed di bawah (POS) tidak boleh
+      // tertutup kapsul: bila masuk zona kapsul (bottom < 92px)
+      // geser naik; bila sudah di atas navbar web, biarkan.
+      function protectBottomBars() {
+        var nodes = document.querySelectorAll(
+          '[class*="cart" i], [class*="checkout" i], ' +
+          '[id*="cart" i], [id*="checkout" i]');
+        var viewH = window.innerHeight || 844;
+        var viewW = window.innerWidth || 390;
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (el.closest && el.closest('nav.mobile-bottom-nav')) {
+            continue;
+          }
+          if (el.hasAttribute('data-semoga-cart-shifted')) { continue; }
+          var style = null;
+          try { style = window.getComputedStyle(el); } catch (e) {}
+          if (!style || (style.position !== 'fixed' &&
+              style.position !== 'sticky')) { continue; }
+          var rect = null;
+          try { rect = el.getBoundingClientRect(); } catch (e) {}
+          if (!rect || rect.width < viewW * 0.5 ||
+              rect.height <= 0 || rect.height > 160 ||
+              rect.bottom < viewH - 170) { continue; }
+          var bottom = parseFloat(style.bottom);
+          if (isNaN(bottom) || bottom >= 92) { continue; }
+          el.setAttribute('data-semoga-cart-shifted',
+            el.style.bottom || '');
+          el.style.bottom = '92px';
+        }
+      }
       function clearMarks() {
+        var shifted = document.querySelectorAll(
+          '[data-semoga-cart-shifted]');
+        for (var q = 0; q < shifted.length; q++) {
+          shifted[q].style.bottom =
+            shifted[q].getAttribute('data-semoga-cart-shifted') || '';
+          shifted[q].removeAttribute('data-semoga-cart-shifted');
+        }
         var marked = document.querySelectorAll(
           '[data-semoga-native-nav], ' +
           '[data-semoga-native-spacer], ' +
@@ -4877,60 +4749,18 @@ struct WebView: UIViewRepresentable {
         // tidak merender nav.mobile-bottom-nav, sedangkan dashboard
         // bisa punya field password tersembunyi (modal) yang di
         // v1.1.31 membuat navbar native tidak pernah tampil.
-        var nav = findExactBottomNav() ||
-          (isLoginPage() ? null : findGenericBottomNav());
+        var nav = findExactBottomNav();
         var html = document.documentElement;
+        if (nav && navIntentionallyHidden(nav.container)) {
+          nav = null;
+        }
         if (!nav) {
           currentNav = null;
           currentItemEls = [];
           clearMarks();
-          if (isAuthPage()) {
-            lastKnownItems = [];
-            try {
-              sessionStorage.removeItem('semogaBottomBarItems');
-            } catch (e) {}
-            html.classList.remove('semoga-native-bottom-bar');
-            html.classList.remove('semoga-keyboard-open');
-            send({ hasNav: false, items: [], authPage: true,
-                   keyboardOpen: false, scrollHidden: false,
-                   scannerOpen: false });
-            return;
-          }
-          if (lastKnownItems.length) {
-            // Halaman aplikasi mobile tanpa nav web (mis. sebagian
-            // halaman kunjungan): kapsul tetap tampil dari menu
-            // terakhir role ini; ketukan menavigasi href-nya.
-            html.classList.add('semoga-native-bottom-bar');
-            markSpacers();
-            var fbKeyboard = keyboardIsOpen();
-            if (fbKeyboard) {
-              html.classList.add('semoga-keyboard-open');
-            } else {
-              html.classList.remove('semoga-keyboard-open');
-            }
-            var current = normalizePath(window.location.pathname);
-            var fbItems = lastKnownItems.map(function (item, idx) {
-              var copy = {};
-              for (var k in item) { copy[k] = item[k]; }
-              copy.index = idx;
-              var itemPath = '';
-              try {
-                itemPath = normalizePath(
-                  new URL(copy.href, window.location.href).pathname);
-              } catch (e) {}
-              copy.active = !!itemPath && (itemPath === current ||
-                current.indexOf(itemPath + '/') === 0);
-              return copy;
-            });
-            send({ hasNav: true, items: fbItems, authPage: false,
-                   fallback: true, keyboardOpen: fbKeyboard,
-                   scannerOpen: scannerOpen,
-                   scrollHidden: scrollIsHidden() && !fbKeyboard });
-            return;
-          }
           html.classList.remove('semoga-native-bottom-bar');
           html.classList.remove('semoga-keyboard-open');
-          send({ hasNav: false, items: [], authPage: false,
+          send({ hasNav: false, items: [], authPage: isAuthPage(),
                  keyboardOpen: false, scrollHidden: false,
                  scannerOpen: scannerOpen });
           return;
@@ -4941,6 +4771,7 @@ struct WebView: UIViewRepresentable {
         html.classList.add('semoga-native-bottom-bar');
         nav.container.setAttribute('data-semoga-native-nav', '1');
         markSpacers();
+        protectBottomBars();
         var keyboard = keyboardIsOpen();
         if (keyboard) {
           html.classList.add('semoga-keyboard-open');
@@ -4948,13 +4779,6 @@ struct WebView: UIViewRepresentable {
           html.classList.remove('semoga-keyboard-open');
         }
         var builtItems = buildItems(nav.itemEls);
-        if (builtItems.length) {
-          lastKnownItems = builtItems;
-          try {
-            sessionStorage.setItem('semogaBottomBarItems',
-              JSON.stringify(builtItems));
-          } catch (e) {}
-        }
         send({ hasNav: true, items: builtItems, authPage: false,
                keyboardOpen: keyboard, scannerOpen: scannerOpen,
                scrollHidden: scrollIsHidden() && !keyboard });
@@ -6087,10 +5911,6 @@ struct WebView: UIViewRepresentable {
         private let onThemeColor: (Bool) -> Void
         private let onHeaderState: (NativeHeaderState) -> Void
         private let onBottomBarState: (NativeBottomBarState) -> Void
-        /// Menu navbar terakhir yang diketahui role ini (v1.1.33):
-        /// kapsul tidak boleh hilang hanya karena satu pesan JS
-        /// items-nya kosong/tidak terparse; dibersihkan di auth.
-        private var lastKnownBottomBarItems: [NativeBottomBarItem] = []
 
         // MARK: Transisi halaman (snapshot crossfade)
         /// Overlay snapshot halaman sebelumnya selama halaman baru dimuat,
@@ -6744,22 +6564,15 @@ struct WebView: UIViewRepresentable {
                         badge: (raw["badge"] as? String) ?? ""))
                 }
             }
-            if authPage {
-                lastKnownBottomBarItems = []
+            // v1.1.35: tidak ada fallback menu terakhir. Kapsul
+            // hanya bila JS melaporkan nav.mobile-bottom-nav yang
+            // memang ditampilkan halaman ini.
+            if authPage || parsed.isEmpty {
                 state.hasNav = false
                 state.items = []
-            } else if !parsed.isEmpty {
-                lastKnownBottomBarItems = parsed
+            } else {
                 state.items = parsed
                 state.hasNav = true
-            } else if !lastKnownBottomBarItems.isEmpty {
-                // Halaman mobile tanpa nav web / pesan items kosong:
-                // tampilkan menu terakhir role ini, jangan hilang.
-                state.items = lastKnownBottomBarItems
-                state.hasNav = true
-            } else {
-                state.items = []
-                state.hasNav = false
             }
             state.keyboardOpen =
                 (body["keyboardOpen"] as? NSNumber)?.boolValue ?? false
