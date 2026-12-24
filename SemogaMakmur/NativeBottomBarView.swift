@@ -97,12 +97,10 @@ struct NativeBottomBarView: View {
         return item.active
     }
 
-    // Geometri & warna kapsul persis navbar web (v1.1.74):
-    // putih bersih (light) / navy #0F1D3A (dark), teks/ikon
-    // #5F6F85 nonaktif & #1977F2 aktif dengan pill #E4EFFF.
-    private let capsuleHeight: CGFloat = 64
-    private let pillHeight: CGFloat = 50
-    private let pillInset: CGFloat = 7
+    // Geometri & warna kapsul persis CSS web (mobile-app.css + code_css.php):
+    // tinggi 68, radius 34 (Capsule), margin samping 14, bawah 16, padding dalam 10.
+    private let capsuleHeight: CGFloat = 68
+    private let pillHeight: CGFloat = 58
     private let itemSpacing: CGFloat = 2
 
     private var capsuleColor: Color {
@@ -111,10 +109,16 @@ struct NativeBottomBarView: View {
             : .white
     }
 
+    private var borderColor: Color {
+        isDark
+            ? Color(red: 0x94 / 255, green: 0xA3 / 255, blue: 0xB8 / 255).opacity(0.16)
+            : Color(red: 0x0F / 255, green: 0x17 / 255, blue: 0x2A / 255).opacity(0.06)
+    }
+
     private var inactiveColor: Color {
         isDark
-            ? Color.white.opacity(0.68)
-            : Color(red: 0x5F / 255, green: 0x6F / 255, blue: 0x85 / 255)
+            ? Color(red: 0x94 / 255, green: 0xA3 / 255, blue: 0xB8 / 255)
+            : Color(red: 0x64 / 255, green: 0x74 / 255, blue: 0x8B / 255)
     }
 
     private var activeColor: Color {
@@ -126,25 +130,24 @@ struct NativeBottomBarView: View {
     private var activePillColor: Color {
         isDark
             ? Color(red: 0x19 / 255, green: 0x77 / 255,
-                    blue: 0xF2 / 255).opacity(0.26)
+                    blue: 0xF2 / 255).opacity(0.24)
             : Color(red: 0xE4 / 255, green: 0xEF / 255, blue: 0xFF / 255)
     }
 
-    /// Ukuran ikon/label menyesuaikan jumlah menu dan label
-    /// terpanjang role itu, supaya label tidak terpotong.
+    /// Ukuran ikon/label menyesuaikan persis web (25pt ikon, 13pt label untuk <=5 menu).
     private var iconSize: CGFloat {
         switch state.items.count {
-        case ...5: return 21
-        case 6: return 20
-        default: return 18
+        case ...5: return 25
+        case 6: return 22
+        default: return 20
         }
     }
 
     private var labelSize: CGFloat {
         let longest = state.items.map { $0.label.count }.max() ?? 0
-        if state.items.count >= 7 || longest > 11 { return 9 }
-        if state.items.count >= 6 || longest > 8 { return 10 }
-        return 11
+        if state.items.count >= 7 || longest > 11 { return 10 }
+        if state.items.count >= 6 || longest > 8 { return 11.5 }
+        return 13
     }
 
     var body: some View {
@@ -158,9 +161,7 @@ struct NativeBottomBarView: View {
                             itemView(item).frame(width: 72)
                         }
                     }
-                    // Inset tepi kapsul 7 = padding 5 + inset
-                    // pill 2 di dalam item terluar.
-                    .padding(.horizontal, pillInset - 2)
+                    .padding(.horizontal, 10)
                 }
             } else {
                 HStack(spacing: itemSpacing) {
@@ -168,24 +169,28 @@ struct NativeBottomBarView: View {
                         itemView(item)
                     }
                 }
-                .padding(.horizontal, pillInset - 2)
+                .padding(.horizontal, 10)
             }
         }
         .frame(height: capsuleHeight)
         .background(
             Capsule(style: .continuous)
                 .fill(capsuleColor)
-                .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.12),
-                        radius: 16, x: 0, y: 6)
+                .shadow(color: isDark
+                        ? Color.black.opacity(0.35)
+                        : Color(red: 0x0F / 255, green: 0x17 / 255, blue: 0x2A / 255).opacity(0.08),
+                        radius: isDark ? 12 : 28, x: 0, y: isDark ? -2 : 8)
+                .shadow(color: isDark
+                        ? Color.clear
+                        : Color(red: 0x0F / 255, green: 0x17 / 255, blue: 0x2A / 255).opacity(0.04),
+                        radius: 8, x: 0, y: 2)
         )
         .overlay(
             Capsule(style: .continuous)
-                .strokeBorder(
-                    isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
-                    lineWidth: 0.75)
+                .strokeBorder(borderColor, lineWidth: 1)
         )
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 16)
         .animation(.spring(response: 0.30, dampingFraction: 0.80),
                    value: state.items)
         .onChange(of: state.items) { items in
@@ -227,18 +232,8 @@ struct NativeBottomBarView: View {
                     item: item,
                     isActive: isActive(item),
                     isDark: isDark,
-                    size: iconSize + 1)
-                    .frame(height: 24)
-                    .background {
-                        if isActive(item) {
-                            Capsule(style: .continuous)
-                                .fill(activePillColor)
-                                .frame(width: 60, height: 36)
-                                .offset(y: -1)
-                                .matchedGeometryEffect(id: "activePill",
-                                                       in: pillNamespace)
-                        }
-                    }
+                    size: iconSize)
+                    .frame(height: 26)
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
                             Text(item.badge)
@@ -254,13 +249,22 @@ struct NativeBottomBarView: View {
                     .font(.system(size: labelSize,
                                   weight: isActive(item) ? .bold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(0.75)
                     .allowsTightening(true)
-                    .frame(height: 13)
+                    .frame(height: 15)
             }
             .foregroundColor(isActive(item) ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
             .frame(height: pillHeight)
+            .background {
+                if isActive(item) {
+                    Capsule(style: .continuous)
+                        .fill(activePillColor)
+                        .padding(.horizontal, 1)
+                        .matchedGeometryEffect(id: "activePill",
+                                               in: pillNamespace)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
