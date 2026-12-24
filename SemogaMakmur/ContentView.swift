@@ -261,6 +261,7 @@ struct ContentView: View {
                 // hanya saat keyboard/form atau scanner terbuka,
                 // muncul lagi sesudahnya (animasi geser turun).
                 if bottomBarState.hasNav && loadError == nil {
+                    let isBarVisible = bottomBarState.isVisible && modalBackdrop == nil
                     VStack(spacing: 0) {
                         Spacer()
                         NativeBottomBarView(
@@ -271,16 +272,14 @@ struct ContentView: View {
                             })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
-                    // Kapsul sembunyi saat keyboard terbuka; posisinya
-                    // tidak boleh ikut terdorong safe area keyboard
-                    // supaya animasi kembali sesudah keyboard tutup
-                    // tetap dari tepi bawah layar (v1.1.36).
+                    // Kapsul sembunyi saat keyboard, scanner, atau popup terbuka
+                    // (v1.1.66) supaya popup tidak pernah bertabrakan dengan navbar.
                     .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .offset(y: bottomBarState.isVisible ? 0 : 110)
-                    .opacity(bottomBarState.isVisible ? 1 : 0)
-                    .allowsHitTesting(bottomBarState.isVisible)
-                    .animation(.easeInOut(duration: 0.25),
-                               value: bottomBarState.isVisible)
+                    .offset(y: isBarVisible ? 0 : 110)
+                    .opacity(isBarVisible ? 1 : 0)
+                    .allowsHitTesting(isBarVisible)
+                    .animation(.easeInOut(duration: 0.22),
+                               value: isBarVisible)
                 }
 
                 if let loadError = loadError {

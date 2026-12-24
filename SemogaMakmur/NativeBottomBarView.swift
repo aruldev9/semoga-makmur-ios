@@ -38,9 +38,10 @@ struct NativeBottomBarState: Equatable {
     var items: [NativeBottomBarItem] = []
     var keyboardOpen: Bool = false
     var scannerOpen: Bool = false
+    var modalOpen: Bool = false
 
     var isVisible: Bool {
-        hasNav && !items.isEmpty && !keyboardOpen && !scannerOpen
+        hasNav && !items.isEmpty && !keyboardOpen && !scannerOpen && !modalOpen
     }
 }
 
@@ -240,9 +241,11 @@ struct NativeBottomBarView: View {
                       ? (item.activeIcon.isEmpty ? item.icon
                                                  : item.activeIcon)
                       : item.icon)
+                    .symbolRenderingMode(.hierarchical)
                     .font(.system(size: iconSize,
                                   weight: isActive(item) ? .semibold
-                                                      : .regular))
+                                                      : .medium))
+                    .scaleEffect(isActive(item) ? 1.06 : 1.0)
                     .frame(height: 24)
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {

@@ -5331,7 +5331,7 @@ struct WebView: UIViewRepresentable {
           'qr-code', 'scan', 'pindai'], 'barcode.viewfinder',
           'barcode.viewfinder'],
         [['cari-barang', 'cari barang', 'customer_item_check'],
-          'magnifyingglass', 'magnifyingglass'],
+          'magnifyingglass.circle', 'magnifyingglass.circle.fill'],
         [['photo_camera', 'camera', 'kamera', 'dropship'], 'camera',
           'camera.fill'],
         [['receipt_long', 'printer', 'print', 'cetak', 'resi'],
@@ -5339,7 +5339,7 @@ struct WebView: UIViewRepresentable {
         [['fa-house', 'bi-house', 'lucide-house', 'home', 'beranda',
           'dashboard'], 'house', 'house.fill'],
         [['schedule', 'clock', 'absen', 'presensi', 'kehadiran'],
-          'clock', 'clock.fill'],
+          'clock.badge.checkmark', 'clock.badge.checkmark.fill'],
         [['calendar', 'jadwal', 'tanggal'], 'calendar', 'calendar'],
         [['shopping_cart', 'cart-shopping', 'cart', 'keranjang',
           'kasir', 'pos'], 'cart', 'cart.fill'],
@@ -5347,17 +5347,19 @@ struct WebView: UIViewRepresentable {
           'penjualan'], 'bag', 'bag.fill'],
         [['warehouse', 'gudang', 'inventory', 'stok', 'stock'],
           'archivebox', 'archivebox.fill'],
+        [['rak', 'rack', 'susun'],
+          'square.stack.3d.up', 'square.stack.3d.up.fill'],
         [['package', 'boxes', 'box', 'barang', 'produk', 'item',
           'packing', 'picking'], 'shippingbox', 'shippingbox.fill'],
         [['local_shipping', 'truck', 'kurir', 'pengiriman', 'trip',
           'delivery'], 'truck.box', 'truck.box.fill'],
         [['map-pin', 'location', 'lokasi', 'kunjungan', 'visit',
-          'rute', 'route', 'peta', 'map'], 'map', 'map.fill'],
+          'rute', 'route', 'peta', 'map'], 'mappin.and.ellipse', 'mappin.and.ellipse'],
         [['storefront', 'store', 'toko', 'outlet'], 'storefront',
           'storefront.fill'],
         [['person', 'user', 'profil', 'profile', 'akun', 'account',
-          'pelanggan', 'customer'], 'person.circle',
-          'person.circle.fill'],
+          'pelanggan', 'customer'], 'person.crop.circle',
+          'person.crop.circle.fill'],
         [['bell', 'notifikasi', 'notification'], 'bell', 'bell.fill'],
         [['gear', 'settings', 'pengaturan', 'setting'], 'gearshape',
           'gearshape.fill'],
@@ -5373,8 +5375,8 @@ struct WebView: UIViewRepresentable {
           'arrow.uturn.left'],
         [['transfer', 'pindah', 'mutasi'], 'arrow.left.arrow.right',
           'arrow.left.arrow.right'],
-        [['magnifying-glass', 'search', 'cari'], 'magnifyingglass',
-          'magnifyingglass'],
+        [['magnifying-glass', 'search', 'cari'], 'magnifyingglass.circle',
+          'magnifyingglass.circle.fill'],
         [['layout-grid', 'grid', 'menu', 'lainnya', 'more', 'semua'],
           'square.grid.2x2', 'square.grid.2x2.fill'],
         [['heart', 'favorit'], 'heart', 'heart.fill'],
@@ -5977,6 +5979,27 @@ struct WebView: UIViewRepresentable {
       // sekali pun, termasuk sebelum detect() pertama dan saat
       // popup dibuka sebelum detak berikutnya.
       installStyle();
+      function modalIsOpen() {
+        if (document.body && document.body.classList &&
+            (document.body.classList.contains('modal-open') ||
+             document.body.classList.contains('swal2-shown'))) {
+          return true;
+        }
+        var els = document.querySelectorAll(
+          '.modal.show, .modal.in, dialog[open], [aria-modal="true"], ' +
+          '.swal2-container, .gd-modal.show, .gd-modal.open, ' +
+          '.pos-modal.show, .pos-modal.open, .bottom-sheet.open, ' +
+          '.bottom-sheet.show, .mobile-sheet.open, .mobile-sheet.show');
+        for (var i = 0; i < els.length; i++) {
+          var st = window.getComputedStyle ? getComputedStyle(els[i]) : null;
+          if (!st || (st.display !== 'none' && st.visibility !== 'hidden' &&
+              parseFloat(st.opacity || '1') > 0)) {
+            var r = els[i].getBoundingClientRect ? els[i].getBoundingClientRect() : null;
+            if (r && r.width > 0 && r.height > 0) { return true; }
+          }
+        }
+        return false;
+      }
       function detect(force) {
         installStyle();
         observeScannerShellClasses();
@@ -6015,7 +6038,8 @@ struct WebView: UIViewRepresentable {
           }
           send({ hasNav: false, items: [], authPage: isAuthPage(),
                  keyboardOpen: keyboardNoNav,
-                 scannerOpen: scannerOpen });
+                 scannerOpen: scannerOpen,
+                 modalOpen: modalIsOpen() });
           return;
         }
         var signature = navSignature(nav);
@@ -6048,7 +6072,8 @@ struct WebView: UIViewRepresentable {
           html.classList.remove('semoga-keyboard-open');
         }
         send({ hasNav: true, items: lastBuiltItems, authPage: false,
-               keyboardOpen: keyboard, scannerOpen: scannerOpen });
+               keyboardOpen: keyboard, scannerOpen: scannerOpen,
+               modalOpen: modalIsOpen() });
       }
       function scheduleDetect(delay, force) {
         // Throttle, bukan debounce: mutasi beruntun tidak boleh
@@ -8799,6 +8824,8 @@ struct WebView: UIViewRepresentable {
                 (body["keyboardOpen"] as? NSNumber)?.boolValue ?? false
             state.scannerOpen =
                 (body["scannerOpen"] as? NSNumber)?.boolValue ?? false
+            state.modalOpen =
+                (body["modalOpen"] as? NSNumber)?.boolValue ?? false
             DispatchQueue.main.async { [weak self] in
                 self?.onBottomBarState(state)
             }
