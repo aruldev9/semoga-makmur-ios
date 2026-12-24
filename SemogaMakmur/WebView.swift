@@ -438,7 +438,23 @@ struct WebView: UIViewRepresentable {
     /// yang benar, layout memakai lebar default 980px dan teks kekecilan.
     private static let viewportGuardScript = """
     (function () {
+      // Sentuhan native iOS (v1.1.63): hilangkan callout tekan lama
+      // ala Safari, tap highlight abu-abu web, dan seleksi teks tak
+      // sengaja pada tombol/menu, sambil tetap menjaga input/form.
+      function installNativeTouchStyle() {
+        if (document.getElementById('semoga-native-touch-style')) { return; }
+        var style = document.createElement('style');
+        style.id = 'semoga-native-touch-style';
+        style.textContent = [
+          'html, body { -webkit-touch-callout: none !important; -webkit-tap-highlight-color: transparent !important; touch-action: manipulation; }',
+          'a, button, [role="button"], nav, header, .btn, .nav-link, .card-header { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; -webkit-tap-highlight-color: transparent !important; }',
+          'input, textarea, select, [contenteditable="true"] { -webkit-user-select: text !important; user-select: text !important; }'
+        ].join('\\n');
+        (document.head || document.documentElement).appendChild(style);
+      }
+      installNativeTouchStyle();
       function fix() {
+        installNativeTouchStyle();
         var m = document.querySelector('meta[name=\"viewport\"]');
         if (!m) {
           m = document.createElement('meta');
@@ -10631,6 +10647,14 @@ final class WebPagePool: ObservableObject {
         if let existing = pages.first(where: { $0.menuKey == key }) {
             if existing.id == activeID {
                 if existing.isAtRoot {
+                    // Perilaku native iOS (v1.1.63): mengetuk tab aktif
+                    // saat halaman sudah digulir ke bawah akan menggulir
+                    // mulus kembali ke atas tanpa muat ulang web.
+                    let scroll = existing.webView.scrollView
+                    if scroll.contentOffset.y > 10 {
+                        scroll.setContentOffset(.zero, animated: true)
+                        return true
+                    }
                     return false
                 }
                 // Menu yang sama tapi halaman sudah bergeser

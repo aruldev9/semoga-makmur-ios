@@ -115,6 +115,10 @@ struct NativeHeaderView: View {
         .transaction { $0.animation = nil }
     }
 
+    private func triggerHaptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     /// Header mobile native: kembali/menu kiri, judul +
     /// subjudul mengikuti web, aksi kanan (bell/avatar/plus/
     /// dll) persis urutan web. Desain sama web: latar strip,
@@ -123,6 +127,7 @@ struct NativeHeaderView: View {
         HStack(spacing: 6) {
             if !state.leadingAction.isEmpty {
                 Button {
+                    triggerHaptic()
                     onTapAction(state.leadingActionId)
                 } label: {
                     Image(systemName: state.leadingAction == "back"
@@ -153,6 +158,7 @@ struct NativeHeaderView: View {
             Spacer(minLength: 8)
             ForEach(state.trailingActions) { action in
                 Button {
+                    triggerHaptic()
                     onTapAction(action.id)
                 } label: {
                     ZStack(alignment: .topTrailing) {
@@ -183,7 +189,10 @@ struct NativeHeaderView: View {
 
     private var mainHeader: some View {
         HStack(spacing: 10) {
-            Button(action: onTapBrand) {
+            Button(action: {
+                triggerHaptic()
+                onTapBrand()
+            }) {
                 HStack(spacing: 10) {
                     Image("StoreLogo")
                         .resizable()
@@ -212,7 +221,10 @@ struct NativeHeaderView: View {
 
             Spacer(minLength: 8)
 
-            Button(action: onTapBell) {
+            Button(action: {
+                triggerHaptic()
+                onTapBell()
+            }) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "bell")
                         .font(.system(size: 20, weight: .regular))
@@ -233,7 +245,10 @@ struct NativeHeaderView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Notifikasi")
 
-            Button(action: onTapAvatar) {
+            Button(action: {
+                triggerHaptic()
+                onTapAvatar()
+            }) {
                 avatarView
                     .frame(width: 38, height: 38)
                     .contentShape(Circle())

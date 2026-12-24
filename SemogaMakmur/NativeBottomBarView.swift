@@ -220,17 +220,18 @@ struct NativeBottomBarView: View {
 
     private func itemView(_ item: NativeBottomBarItem) -> some View {
         Button {
+            UISelectionFeedbackGenerator().selectionChanged()
             optimisticToken += 1
             let token = optimisticToken
             withAnimation(
-                .spring(response: 0.35, dampingFraction: 0.85)) {
+                .spring(response: 0.28, dampingFraction: 0.82)) {
                 optimisticIndex = item.index
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                 if optimisticToken == token {
                     withAnimation(
-                        .spring(response: 0.35,
-                                dampingFraction: 0.85)) {
+                        .spring(response: 0.28,
+                                dampingFraction: 0.82)) {
                         optimisticIndex = nil
                     }
                 }
