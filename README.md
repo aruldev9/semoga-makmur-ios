@@ -79,7 +79,7 @@ SemogaMakmur/
   ContentView.swift             Layar utama, header native, layar error
   WebView.swift                 WKWebView + bridge lokasi/scanner/tema/header/menu bawah, transisi halaman
   NativeHeaderView.swift        Header native (logo, lonceng, avatar)
-  NativeBottomBarView.swift     Navbar bawah native kapsul melayang (Home/Absen/Scan/Dropship/Resi)
+  NativeBottomBarView.swift     Navbar bawah native kapsul melayang (menu dinamis per role dari DOM webapp)
   NativeScannerView.swift       Scanner barcode/QR native (AVFoundation)
   NativePhotoCameraView.swift   Kamera foto native (AVCapturePhotoOutput)
   AppSettings.swift             Alamat server (UserDefaults)
@@ -835,3 +835,26 @@ SemogaMakmur/
   sesudahnya, menggantikan perilaku v1.1.29. Scanner, kamera
   foto, printer Bluetooth, Face ID, peta, header, dan viewport
   tidak diubah.
+
+## Perbaikan v1.1.31
+
+- **Navbar bawah native dinamis per role**: webapp punya banyak
+  navbar — beda role beda menu yang tampil — jadi menu kapsul
+  native tidak lagi tetap Home/Absen/Scan/Dropship/Resi. Bridge
+  membaca navbar yang benar-benar dirender webapp untuk role yang
+  sedang login dari struktur DOM: label, tautan, urutan, status
+  aktif, dan badge apa adanya, berapa pun jumlah menunya. Ikon
+  dipetakan dari class ikon webapp (FontAwesome/Bootstrap/
+  Lucide/Material) atau kata label ke SF Symbol terdekat; ikon
+  yang tidak dikenal memakai ikon generik, menu tidak pernah
+  hilang. Layout kapsul menyesuaikan jumlah menu dan label
+  terpanjang supaya label tidak terpotong (menu sangat banyak
+  bisa digeser mendatar). Ganti role atau halaman dengan navbar
+  berbeda, kapsul ikut berubah.
+- Tetap seperti v1.1.30: kapsul melayang rapat 14pt dari tepi
+  fisik bawah cara Shisen, desain web, hanya di halaman
+  ber-navbar (login/PIN tanpa navbar), navbar web disembunyikan
+  dan padding bawah disesuaikan, ketuk menu mengklik tautan
+  navbar web yang sebenarnya, auto-hide saat scroll dan sembunyi
+  saat keyboard/form terbuka. Scanner, kamera foto, printer
+  Bluetooth, Face ID, peta, header, dan viewport tidak diubah.
