@@ -1672,3 +1672,34 @@ SemogaMakmur/
   jeda minimum 0,25 detik sesudah ramp zoom selesai).
   Stabilisasi gambar diam diaktifkan bila didukung,
   untuk jepret malam/dalam ruangan.
+
+## Perbaikan v1.1.71
+
+- **Respon scanner/kamera dikebutkan, fokus sesudah hasil**:
+  delay parah sesudah scan berhasil dan sesudah ambil gambar
+  ditelusuri ke jalur hasil, bukan deteksinya. Scanner:
+  callback deteksi pindah dari main ke antrean khusus,
+  callback ke webapp + dismiss jalan sebelum bunyi/getaran,
+  evaluasi JS hasil sinkron di main (tidak antre runloop),
+  cleanup modal/observer/sapuan sesudah injeksi berhasil
+  seketika (dulu sesi visual hidup 700-1100 ms berebut main
+  thread dengan halaman hasil), reject promise 450->60 ms,
+  reset perangkat saat dismiss async di antrean sesi.
+  Kamera: preview hasil jepret tampil dulu seketika tanpa
+  fade, data resolusi penuh diproses menyusul di latar
+  belakang (Simpan yang diketuk lebih dulu diantrekan,
+  kejernihan v1.1.70 tidak berubah), Simpan/X/Ambil Ulang
+  tanpa animasi dengan callback sebelum dismiss, penyerahan
+  data URL tanpa salinan JSON multi-MB, jeda tetap jalur
+  foto getUserMedia dipangkas, penantian fokus shutter
+  diperapat (polling 16 ms, batas 0,6 detik; fokus menetap
+  jepret seketika).
+- **Buka seketika + tombol merespons saat disentuh**:
+  scanner sekarang ikut dipanaskan sejak pointerdown tombol
+  scan (seperti kamera foto sejak form tampil, prewarm
+  dropship 350->50 ms), preview layer kedua kamera
+  terpasang sejak viewDidLoad sebelum konfigurasi sesi
+  selesai. Semua tombol scanner/kamera (X, shutter, zoom
+  0,5/1/2, senter, ganti kamera, Ambil Ulang, Simpan)
+  bereaksi pada touch-down, dan gesture ketuk-fokus/cubit
+  tidak lagi menahan atau membatalkan sentuhan tombol.
