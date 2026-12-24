@@ -920,3 +920,27 @@ SemogaMakmur/
   tersembunyi di dashboard) tetap tanpa navbar dan membersihkan
   menu terakhir. Scanner, kamera foto, printer Bluetooth,
   Face ID, peta, header, dan viewport tidak diubah.
+
+## Perbaikan v1.1.34
+
+- **Class `scanner-active` tertinggal menyembunyikan navbar**:
+  dari repo WMS, Dashboard dan Kunjungan sama-sama memuat
+  `nav.mobile-bottom-nav` tanpa syarat; satu-satunya mekanisme
+  shell yang menyembunyikannya adalah class `scanner-active`
+  tertinggal di html/body (`mobile-sidebar-main.css`
+  `display:none !important`; ditambah JS webapp saat scanner
+  kamera dibuka, mis. `comman/code_js.php`,
+  `theme/js/mobile-scanner.js`), ditambah
+  `infi-native-scanner-active` di `pwa-shell.js`. Bridge navbar
+  sekarang mengabaikan kedua class itu untuk deteksi (nav tetap
+  dianggap ada) dan membersihkannya bila tidak ada sesi scanner
+  native/web yang benar-benar aktif (masa tenggang 1,2 detik
+  supaya class yang baru ditambah saat scanner mulai dibuka
+  tidak dibuang di tengah pembukaan). Sesi native dibaca dari
+  sinyal bridge scanner (`__semogaScannerSessionActive`), sesi
+  web dari modal scanner yang benar-benar terlihat. Saat
+  scanner benar-benar terbuka kapsul sembunyi; sesudah
+  tutup/X kapsul kembali seketika (perubahan class html/body
+  memicu deteksi langsung), pembersihan class menyusul.
+  Scanner, kamera foto, printer Bluetooth, Face ID, peta,
+  header, dan viewport tidak diubah.
