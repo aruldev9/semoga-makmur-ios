@@ -608,11 +608,30 @@ struct WebView: UIViewRepresentable {
       // kemunculan form; native mengabaikan prewarm dobel dan
       // membuangnya bila tidak dipakai.
       var prewarmSentFor = null;
-      function maybePrewarmCamera() {
-        var buttons = document.querySelectorAll('button, a');
+      function sendPrewarm(facing) {
+        try {
+          window.webkit.messageHandlers.photoCamera.postMessage(
+            { action: 'prewarm', facing: facing || 'environment' });
+        } catch (e) {}
+      }
+      function isCameraButton(b) {
+        if (!b || !b.textContent) { return false; }
+        var label = b.textContent.replace(/\\s+/g, ' ').trim();
+        return label === 'Kamera' || label === 'Ambil Foto' ||
+          label === 'Ambil Foto Selfie di Toko' ||
+          /selfie/i.test(label);
+      }
+      function maybePrewarmCamera(root) {
+        // Hanya periksa node yang baru muncul (v1.1.55), bukan
+        // menyapu semua button/a + getBoundingClientRect tiap
+        // mutasi DOM — sapuan lama itu sendiri membuat halaman
+        // terasa berat. Tanpa root (pemeriksaan awal) baru
+        // pindai dokumen sekali.
+        var scope = root && root.querySelectorAll ? root : document;
+        var buttons = scope.querySelectorAll('button, a');
         for (var i = 0; i < buttons.length; i++) {
           var b = buttons[i];
-          if ((b.textContent || '').trim() !== 'Kamera') { continue; }
+          if (!isCameraButton(b)) { continue; }
           var rect = b.getBoundingClientRect
             ? b.getBoundingClientRect() : null;
           if (!rect || rect.width <= 0 || rect.height <= 0 ||
@@ -621,27 +640,51 @@ struct WebView: UIViewRepresentable {
           }
           if (prewarmSentFor === b) { return; }
           prewarmSentFor = b;
-          try {
-            window.webkit.messageHandlers.photoCamera.postMessage(
-              { action: 'prewarm', facing: 'environment' });
-          } catch (e) {}
+          sendPrewarm(/selfie/i.test(b.textContent || '')
+            ? 'user' : 'environment');
           return;
         }
-        prewarmSentFor = null;
-      }
-      var prewarmTimer = null;
-      function schedulePrewarm() {
-        if (prewarmTimer) { return; }
-        prewarmTimer = setTimeout(function () {
-          prewarmTimer = null;
-          maybePrewarmCamera();
-        }, 350);
       }
       try {
-        new MutationObserver(schedulePrewarm)
-          .observe(document.documentElement,
+        new MutationObserver(function (mutations) {
+          for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes || [];
+            for (var j = 0; j < added.length; j++) {
+              var node = added[j];
+              if (node.nodeType !== 1) { continue; }
+              if (isCameraButton(node)) {
+                maybePrewarmCamera(node.parentElement || document);
+                return;
+              }
+              if (node.querySelector &&
+                  node.querySelector('button, a')) {
+                maybePrewarmCamera(node);
+                return;
+              }
+            }
+          }
+        }).observe(document.documentElement,
             { childList: true, subtree: true });
       } catch (e) {}
+      // Panaskan sejak jari menyentuh tombol kamera (sebelum
+      // klik membuka kamera): konfigurasi sesi berjalan
+      // selama animasi form/modal web, presentasi tinggal
+      // menampilkan preview hidup.
+      document.addEventListener('pointerdown', function (e) {
+        var t = e && e.target;
+        var btn = t && t.closest ? t.closest('button, a') : null;
+        if (btn && isCameraButton(btn)) {
+          sendPrewarm(/selfie/i.test(btn.textContent || '')
+            ? 'user' : 'environment');
+        }
+      }, true);
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () {
+          maybePrewarmCamera(document);
+        });
+      } else {
+        maybePrewarmCamera(document);
+      }
       window.InfiNativeDropshipCamera = Object.freeze({
         isAvailable: function () { return true; },
         takePhoto: function () {
@@ -4069,16 +4112,27 @@ struct WebView: UIViewRepresentable {
           if (/blur\\(/.test(filter)) { hasBlur = true; }
           var color = styleBackdropColor(style);
           if (!color) { continue; }
+          // Alpha TARGET sesudah fade selesai (v1.1.55):
+          // overlay native dianimasikan ke target ini dari
+          // sinyal buka saja, tanpa sampling alpha per frame.
+          // Warna rgba tembus pandang: alpha-nya sendiri
+          // targetnya. Warna opak (backdrop Bootstrap hitam,
+          // opacity elemen yang dianimasikan ke 0,5): target
+          // pudar lazim 0,5.
+          var targetA = color.a < 0.95 ? color.a : 0.5;
           color = { r: color.r, g: color.g, b: color.b,
-                    a: color.a * opacity };
-          if (color.a >= 0.01 && color.a < 0.95) { return color; }
+                    a: color.a * opacity, targetA: targetA };
+          if (color.a >= 0.005 && color.targetA < 0.95) {
+            return color;
+          }
           if (color.a >= 0.95 && !opaque) { opaque = color; }
         }
         // Lapisan blur full-screen tanpa warna latar: halaman
         // di belakangnya tetap tampak pudar/abu, strip jam
         // diberi pudar slate setara supaya menyatu, bukan putih.
         if (hasBlur && !opaque) {
-          return { r: 15, g: 23, b: 42, a: 0.5 * opacity };
+          return { r: 15, g: 23, b: 42, a: 0.5 * opacity,
+                   targetA: 0.5 };
         }
         return opaque;
       }
@@ -4136,7 +4190,7 @@ struct WebView: UIViewRepresentable {
           }
           if (!reachesTop(els[i])) { continue; }
           var color = backdropColorOf(els[i]);
-          if (color && color.a <= 0.92) {
+          if (color && color.targetA <= 0.92) {
             cachedBackdropEl = els[i]; return color;
           }
         }
@@ -4166,7 +4220,7 @@ struct WebView: UIViewRepresentable {
           var rect = el.getBoundingClientRect
             ? el.getBoundingClientRect() : null;
           var color = backdropColorOf(el);
-          if (color && color.a < 0.95 && rect && vw > 0 && vh > 0 &&
+          if (color && color.targetA < 0.95 && rect && vw > 0 && vh > 0 &&
               rect.width >= vw * 0.8 && rect.height >= vh * 0.6 &&
               reachesTop(el)) {
             cachedBackdropEl = el;
@@ -4186,7 +4240,7 @@ struct WebView: UIViewRepresentable {
               mrect.height < vh * 0.6 || !reachesTop(modal)) {
             continue;
           }
-          return { r: 0, g: 0, b: 0, a: 0.5 };
+          return { r: 0, g: 0, b: 0, a: 0.5, targetA: 0.5 };
         }
         return null;
       }
@@ -4217,7 +4271,7 @@ struct WebView: UIViewRepresentable {
           }
           var color = backdropColorOf(el);
           var layer = el;
-          if (!color || color.a < 0.01 || color.a > 0.92) {
+          if (!color || color.a < 0.005 || color.targetA > 0.92) {
             // Backdrop-nya bisa anak absolute inset-0 di dalam
             // wadah fixed transparan (sheet bawah): wadahnya
             // sendiri tidak berwarna, anaknya yang blur+pudar.
@@ -4230,7 +4284,7 @@ struct WebView: UIViewRepresentable {
                   kr.height < vh * 0.85 || kr.top > 4) { continue; }
               if (!isVisible(kids[k])) { continue; }
               var kc = backdropColorOf(kids[k]);
-              if (kc && kc.a >= 0.01 && kc.a <= 0.92) {
+              if (kc && kc.a >= 0.005 && kc.targetA <= 0.92) {
                 color = kc; layer = kids[k]; break;
               }
             }
@@ -4277,7 +4331,7 @@ struct WebView: UIViewRepresentable {
               }
               break;
             }
-            if (alpha < 0.01) { continue; }
+            if (alpha < 0.005) { continue; }
             var rect = el.getBoundingClientRect
               ? el.getBoundingClientRect() : null;
             var vh = window.innerHeight || 0;
@@ -4286,7 +4340,8 @@ struct WebView: UIViewRepresentable {
               cachedBackdropEl = el;
               return {
                 backdrop: { r: color.r, g: color.g, b: color.b,
-                            a: alpha },
+                            a: alpha,
+                            targetA: color.targetA || alpha },
                 opaque: opaque
               };
             }
@@ -4397,149 +4452,103 @@ struct WebView: UIViewRepresentable {
         var y = window.scrollY || document.documentElement.scrollTop || 0;
         return y < -2;
       }
+      // --- Popup buka/tutup saja (v1.1.55, cara lain) ---
+      // Cara lama menyampel warna/alpha backdrop dari JS per
+      // frame lalu mengganti warna strip native mengikuti
+      // sampel itu; di perangkat tetap terasa patah/delay
+      // walau sampelnya rapat, karena JS, bridge, dan render
+      // SwiftUI selalu tertinggal dari fade web. Sekarang JS
+      // hanya melaporkan popup BUKA atau TUTUP beserta
+      // warna+alpha TARGET backdrop sekali per perubahan
+      // keadaan; lapisan pudar native di atas strip+header
+      // dianimasikan SwiftUI sendiri 60fps seirama fade popup.
+      var modalOpenState = false;
+      var modalStateChangedAt = 0;
+      // Sesudah ketukan penutup, backdrop yang sedang fade-out
+      // tidak boleh membuka lagi overlay native; penekanan
+      // dibuka lagi hanya bila sesudah 450ms popup ternyata
+      // tetap terbuka (validasi form).
+      var modalClosingUntil = 0;
+      var modalCheckTimers = [];
+      function scheduleModalChecks(delays) {
+        modalCheckTimers.forEach(function (t) {
+          clearTimeout(t);
+        });
+        modalCheckTimers = delays.map(function (delay) {
+          return setTimeout(function () { sendNow(); }, delay);
+        });
+      }
       function send() {
-        // Selama transisi sheet/popup, sampler rAF ringan di
-        // bawah yang melaporkan alpha backdrop; pemindaian
-        // penuh dari mutasi/timer ditahan sampai transisi
-        // selesai supaya tidak merebut main thread dari
-        // animasi transform/opacity sheet (v1.1.53).
-        if (Date.now() < transitionUntil) { return; }
+        // Throttle ringan 60ms + dedupe di sendNow: mutasi
+        // selama fade popup tidak memicu pemindaian beruntun
+        // yang merebut main thread dari animasi sheet.
         var now = Date.now();
         if (sendTimer) { return; }
-        if (now - lastSendAt >= 16) {
+        if (now - lastSendAt >= 60) {
           lastSendAt = now;
-          sendNow(false);
+          sendNow();
           return;
         }
         sendTimer = setTimeout(function () {
           sendTimer = null;
           lastSendAt = Date.now();
-          sendNow(false);
-        }, 16 - (now - lastSendAt));
+          sendNow();
+        }, 60 - (now - lastSendAt));
       }
-      var cachedTheme = null;
-      var lastFullScanAt = 0;
-      var prevBackdropAlpha = 0;
-      function quantizeBackdrop(backdrop) {
-        if (!backdrop) { return null; }
-        var a = Math.round(backdrop.a * 200) / 200;
-        if (a < 0.01) { return null; }
-        return { r: backdrop.r, g: backdrop.g, b: backdrop.b, a: a };
-      }
-      function sendNow(fast) {
+      function sendNow(forceClosed) {
         if (pullIsFrozen()) { return; }
-        var preference, dark, header, backdrop;
-        var cachedColor = (fast && cachedBackdropEl &&
-            cachedBackdropEl.isConnected)
-          ? backdropColorOf(cachedBackdropEl) : null;
-        if (fast && cachedTheme &&
-            (cachedColor || prevBackdropAlpha > 0)) {
-          // Jalur cepat transisi: hanya baca warna/opacity
-          // elemen backdrop ter-cache (tanpa layout/rect,
-          // tanpa probe, tanpa pindai header/tema), alpha
-          // dikuantisasi 0,005 supaya perubahan warna strip
-          // bertahap halus seirama fade web, tanpa lompat.
-          // Syarat cachedColor/alpha sebelumnya (v1.1.54):
-          // cache basi dari popup lama yang sudah tertutup
-          // tidak boleh mengunci jalur cepat ke backdrop null
-          // selama transisi — itu membuat strip baru berubah
-          // sesudah transisi selesai (lompat/delay nampak).
-          preference = cachedTheme.preference;
-          dark = cachedTheme.dark;
-          header = cachedTheme.header;
-          backdrop = quantizeBackdrop(cachedColor);
-        } else if (fast && cachedTheme &&
-            Date.now() < transitionUntil) {
-          // Transisi baru mulai dan backdrop belum ter-cache:
-          // pindai backdrop saja (tema/header dari cache)
-          // paling rapat 32ms sampai ketemu, lalu jalur cepat
-          // di atas mengambil alih per frame.
-          if (Date.now() - lastFullScanAt < 32) { return; }
-          lastFullScanAt = Date.now();
-          preference = cachedTheme.preference;
-          dark = cachedTheme.dark;
-          header = cachedTheme.header;
-          backdrop = quantizeBackdrop(modalBackdrop());
-          if (backdrop && cachedBackdropEl) {
-            promoteSheet(cachedBackdropEl);
-          }
-        } else {
-          if (fast && Date.now() - lastFullScanAt < 100) {
-            return;
-          }
-          lastFullScanAt = Date.now();
-          preference = themePreference();
-          dark = detectDark();
-          backdrop = quantizeBackdrop(modalBackdrop());
-          header = headerColor();
-          if (!headerFound) {
-            var probe = topStack();
-            if (probe && probe.opaque) { header = probe.opaque; }
-          }
-          cachedTheme = { preference: preference, dark: dark,
-                          header: header };
-          if (backdrop && cachedBackdropEl &&
-              Date.now() < transitionUntil) {
-            promoteSheet(cachedBackdropEl);
-          }
+        var preference = themePreference();
+        var dark = detectDark();
+        var found = forceClosed ? null : modalBackdrop();
+        var header = headerColor();
+        if (!headerFound) {
+          var probe = topStack();
+          if (probe && probe.opaque) { header = probe.opaque; }
         }
-        var alpha = backdrop ? backdrop.a : 0;
-        var alphaChanged = Math.abs(alpha - prevBackdropAlpha) > 0.01;
-        prevBackdropAlpha = alpha;
-        var key = (preference || 'unknown') + '|' + dark + '|' + (backdrop
-          ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
-            backdrop.a.toFixed(3)
-          : 'none') + '|' + (header
-          ? header.r + ',' + header.g + ',' + header.b : 'none');
+        // Alpha yang sudah jauh di bawah target saat popup
+        // tercatat terbuka = sedang fade-out (ditutup
+        // programatik/geser), laporkan tutup sekarang supaya
+        // overlay native memudar keluar barengan, bukan
+        // menunggu backdrop hilang total.
+        // Rasio alpha rendah hanya berarti fade-out bila
+        // popup sudah terbuka melewati fade-in-nya (>650ms);
+        // di awal fade-in alpha memang masih jauh di bawah
+        // target dan tidak boleh terbaca sebagai tutup
+        // (overlay akan berkedip buka-tutup-buka).
+        var open = !!found && Date.now() >= modalClosingUntil &&
+          !(modalOpenState && found.targetA &&
+            Date.now() - modalStateChangedAt > 650 &&
+            found.a < found.targetA * 0.6);
+        if (open && cachedBackdropEl) {
+          promoteSheet(cachedBackdropEl);
+        }
+        if (!open) { demoteSheet(); }
+        var backdrop = open ? {
+          r: found.r, g: found.g, b: found.b,
+          a: Math.round((found.targetA || found.a) * 20) / 20
+        } : null;
+        if (open !== modalOpenState) {
+          modalOpenState = open;
+          modalStateChangedAt = Date.now();
+        }
+        var key = (preference || 'unknown') + '|' + dark + '|' +
+          (backdrop
+            ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b +
+              ',' + backdrop.a.toFixed(2)
+            : 'none') + '|' + (header
+            ? header.r + ',' + header.g + ',' + header.b : 'none');
         if (key !== lastSent) {
           lastSent = key;
           try {
             window.webkit.messageHandlers.theme.postMessage({
               preference: preference,
               dark: dark,
-              modalOpen: !!backdrop,
+              modalOpen: open,
               backdrop: backdrop,
               header: header
             });
           } catch (e) {}
         }
-        // Backdrop yang alpha-nya sedang bergerak (sheet
-        // dibuka programatik tanpa ketukan) mulai dilacak
-        // per frame sampai fade selesai.
-        if (alphaChanged && !endingTransition &&
-            Date.now() >= transitionUntil) {
-          trackTransition();
-        }
-      }
-      // Pelacak transisi sheet/popup (v1.1.53): dulu alpha
-      // backdrop disampel timer 0/16/32/...ms dan tiap sampel
-      // menjalankan pemindaian penuh (probe tiga titik,
-      // effectiveOpacity banyak elemen, headerColor) di main
-      // thread yang sama dengan animasi sheet, sehingga
-      // geser/fade sheet patah. Sekarang satu rAF membaca
-      // elemen backdrop ter-cache saja; strip tetap memudar
-      // barengan backdrop, sheet tetap mulus. Sesudah
-      // transisi, satu pemindaian penuh merekonsiliasi.
-      var transitionUntil = 0;
-      var transitionRaf = null;
-      var endingTransition = false;
-      function trackTransition() {
-        transitionUntil = Date.now() + 650;
-        if (cachedBackdropEl) { promoteSheet(cachedBackdropEl); }
-        if (transitionRaf) { return; }
-        var step = function () {
-          transitionRaf = null;
-          sendNow(true);
-          if (Date.now() < transitionUntil) {
-            transitionRaf = window.requestAnimationFrame(step);
-          } else {
-            demoteSheet();
-            endingTransition = true;
-            sendNow(false);
-            endingTransition = false;
-          }
-        };
-        transitionRaf = window.requestAnimationFrame(step);
       }
       // Optimisasi v1.1.38: mutasi DOM yang tidak menyangkut
       // tema/modal/backdrop (heartbeat stok/harga POS, timer,
@@ -4630,14 +4639,16 @@ struct WebView: UIViewRepresentable {
         // mengikuti pudarnya bertahap, bukan melompat di akhir
         // (v1.1.50). send() dedupe, jadi sampel yang tidak
         // berubah tidak terkirim.
-        function sendDuringTransition() {
-          trackTransition();
-        }
+        // Ketukan: periksa keadaan popup pada 16/90/380ms
+        // (tiga pemindaian, bukan sampling per frame) supaya
+        // popup yang baru fade-in terdeteksi di awal fade dan
+        // overlay native mulai memudar hampir barengan.
+        // Ketukan penutup yang jelas (Tutup/Batal/X/backdrop
+        // itu sendiri) saat popup terbuka langsung melaporkan
+        // tutup: overlay native fade-out seirama sheet, tidak
+        // menunggu backdrop hilang. Bila ternyata popup tetap
+        // terbuka (validasi), pemeriksaan 380ms membukanya lagi.
         document.addEventListener('click', function (e) {
-          // Ketukan Kamera/Ambil Ulang membuka kamera native
-          // full-screen: sampel fade tidak relevan dan pemindaian
-          // backdrop beruntun hanya menambah jeda transisi
-          // kamera (v1.1.51).
           var t = e && e.target;
           var btn = t && t.closest ? t.closest('button, a') : null;
           var label = btn
@@ -4646,10 +4657,32 @@ struct WebView: UIViewRepresentable {
           if (label === 'Kamera' || label === 'Ambil Ulang') {
             return;
           }
-          sendDuringTransition();
+          var aria = btn
+            ? String(btn.getAttribute('aria-label') || '') : '';
+          var dismiss = btn && (btn.hasAttribute('data-dismiss') ||
+            btn.hasAttribute('data-bs-dismiss'));
+          var closeIntent = dismiss ||
+            /^(tutup|batal|close|cancel|×|x)$/i.test(label) ||
+            /tutup|close/i.test(aria) ||
+            (cachedBackdropEl && t === cachedBackdropEl);
+          if (closeIntent && modalOpenState) {
+            modalClosingUntil = Date.now() + 450;
+            sendNow(true);
+            scheduleModalChecks([500]);
+            return;
+          }
+          scheduleModalChecks([16, 90, 380]);
         }, true);
         document.addEventListener('keydown', function (e) {
-          if (e && e.key === 'Escape') { sendDuringTransition(); }
+          if (e && e.key === 'Escape') {
+            if (modalOpenState) {
+              modalClosingUntil = Date.now() + 450;
+              sendNow(true);
+              scheduleModalChecks([500]);
+            } else {
+              scheduleModalChecks([90, 380]);
+            }
+          }
         }, true);
         document.addEventListener('touchstart', function (e) {
           var y = window.scrollY ||
@@ -4691,9 +4724,7 @@ struct WebView: UIViewRepresentable {
       // tanpa ketukan/mutasi yang terbaca tetap membuat strip
       // menyatu backdrop paling lambat 2 detik kemudian;
       // dedupe membuat laporan yang sama tidak terkirim.
-      setInterval(function () {
-        if (Date.now() >= transitionUntil) { send(); }
-      }, 2000);
+      setInterval(send, 2000);
     })();
     """
 
@@ -8689,11 +8720,12 @@ struct WebView: UIViewRepresentable {
             // jalur ini; kamera hangat dibuang bila tidak dipakai
             // dalam 60 detik atau sesi lain mengambil alih.
             if (body["action"] as? String) == "prewarm" {
-                guard !photoCameraPresented, !scannerPresented,
-                      warmedPhotoCamera == nil else { return }
-                let warmed = NativePhotoCameraViewController()
-                warmed.initialFacing =
-                    body["facing"] as? String ?? "environment"
+                guard !photoCameraPresented, !scannerPresented
+                else { return }
+                let warmed = warmedPhotoCamera
+                    ?? NativePhotoCameraViewController()
+                warmed.prepareForReuse(
+                    facing: body["facing"] as? String ?? "environment")
                 warmed.modalPresentationStyle = .fullScreen
                 warmedPhotoCamera = warmed
                 warmed.prewarmSession()
@@ -8721,20 +8753,18 @@ struct WebView: UIViewRepresentable {
             // sudah berjalan, presentasi tanpa jeda konfigurasi.
             let requestedFacing =
                 body["facing"] as? String ?? "environment"
-            if let warmed = warmedPhotoCamera,
-               warmed.initialFacing != requestedFacing {
-                warmed.discardPrewarm()
-                warmedPhotoCamera = nil
-            }
             let camera = warmedPhotoCamera
                 ?? NativePhotoCameraViewController()
             warmedPhotoCamera = nil
-            camera.initialFacing = body["facing"] as? String ?? "environment"
+            camera.prepareForReuse(facing: requestedFacing)
             // Full-screen sungguhan, diset sebelum present (v1.1.2).
             camera.modalPresentationStyle = .fullScreen
-            camera.onPhoto = { [weak self] dataURL in
+            camera.onPhoto = { [weak self, weak camera] dataURL in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
+                // Sesi yang sudah dikonfigurasi dipakai lagi
+                // untuk buka berikutnya (v1.1.55).
+                self.warmedPhotoCamera = camera
                 guard let data = try? JSONSerialization.data(withJSONObject: [dataURL]),
                       let jsonArray = String(data: data, encoding: .utf8) else {
                     if isDropship { self.evaluateScannerJS(cancelJS) }
@@ -8747,9 +8777,10 @@ struct WebView: UIViewRepresentable {
                     self.evaluateScannerJS("window.__semogaPhotoResult && window.__semogaPhotoResult(\(literal));")
                 }
             }
-            camera.onCancel = { [weak self] in
+            camera.onCancel = { [weak self, weak camera] in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
+                self.warmedPhotoCamera = camera
                 self.evaluateScannerJS(cancelJS)
             }
             // Tanpa animasi, sama seperti scanner (v1.1.3).

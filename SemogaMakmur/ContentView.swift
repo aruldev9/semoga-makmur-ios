@@ -17,13 +17,17 @@ struct ContentView: View {
     /// "light"/"dark" manual, "auto" mengikuti sistem, nil
     /// belum diketahui. Native hanya mengikuti pilihan ini.
     @State private var pageThemePreference: String?
-    /// Warna backdrop modal/popup webapp yang sedang terbuka
-    /// (v1.1.37), dilaporkan bridge tema. Strip status bar (dan
-    /// header native) dicampur warna ini di atas palette halaman
-    /// supaya area atas ikut digelapkan backdrop seperti halaman
-    /// di belakang modal; nil saat tidak ada modal, strip kembali
-    /// ke warna header/tema halaman.
-    @State private var modalBackdrop: UIColor?
+    /// Lapisan pudar native di atas strip + header native
+    /// (v1.1.55, cara lain sesudah sampling warna backdrop dari
+    /// JS v1.1.37-1.1.54 tetap terasa patah): bridge tema hanya
+    /// melaporkan popup BUKA/TUTUP beserta warna+alpha target
+    /// backdrop sekali per perubahan keadaan, lalu overlay
+    /// hitam tembus pandang ini dianimasikan SwiftUI sendiri
+    /// 60fps seirama fade popup web. Tidak ada lagi warna
+    /// strip yang diganti per frame dari JS.
+    @State private var modalOverlayColor = UIColor.black
+    @State private var modalOverlayOpacity: Double = 0
+    @State private var modalIsOpen = false
     /// Warna header halaman terukur dari bridge tema (v1.1.41).
     /// Strip atas memakai warna persis ini; palette tetap hanya
     /// cadangan sebelum halaman pertama terdeteksi.
@@ -115,20 +119,10 @@ struct ContentView: View {
                 ? UIColor(red: 0x1E / 255, green: 0x29 / 255, blue: 0x3B / 255, alpha: 1)
                 : UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
         }
-        // Modal terbuka (v1.1.37): campur backdrop di atas warna
-        // dasar, persis seperti backdrop web menggelapkan halaman
-        // di belakang modal. Ikon status bar mengikuti luminansi
-        // hasil campuran lewat themeColorScheme di bawah.
-        guard let backdrop = modalBackdrop else { return base }
-        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
-        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
-        base.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
-        backdrop.getRed(&fr, green: &fg, blue: &fb, alpha: &fa)
-        let a = min(max(fa, 0), 1)
-        return UIColor(red: fr * a + br * (1 - a),
-                       green: fg * a + bg * (1 - a),
-                       blue: fb * a + bb * (1 - a),
-                       alpha: 1)
+        // Popup terbuka tidak lagi mengubah warna strip ini:
+        // pudarnya digambar lapisan overlay native di atas
+        // strip+header (v1.1.55), dianimasikan SwiftUI.
+        return base
     }
 
     /// Skema warna mengikuti luminansi tema webapp: tema gelap membuat
@@ -136,9 +130,18 @@ struct ContentView: View {
     /// Mengatur environment colorScheme di root adalah cara SwiftUI
     /// mengendalikan gaya status bar tanpa UIViewController tambahan.
     private var themeColorScheme: ColorScheme {
+        // Ikon status bar mengikuti luminansi strip SESUDAH
+        // overlay pudar native (v1.1.55): campuran dihitung
+        // hanya untuk memilih ikon terang/gelap, bukan untuk
+        // mewarnai strip per frame.
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         stripColor.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let luminance = 0.299 * r + 0.587 * g + 0.114 * b
+        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+        modalOverlayColor.getRed(&fr, green: &fg, blue: &fb, alpha: &fa)
+        let o = CGFloat(min(max(modalOverlayOpacity, 0), 1))
+        let luminance = 0.299 * (fr * o + r * (1 - o)) +
+            0.587 * (fg * o + g * (1 - o)) +
+            0.114 * (fb * o + b * (1 - o))
         return luminance < 0.5 ? .dark : .light
     }
 
@@ -182,30 +185,50 @@ struct ContentView: View {
                             interfaceIsDark: webInterfaceIsDark,
                             onThemeColor: { dark, backdrop, header,
                                             preference in
-                                // Strip mengikuti backdrop popup
-                                // BARENGAN (v1.1.51): alpha backdrop
-                                // sudah disampel rapat dari fade web
-                                // itu sendiri, jadi diterapkan
-                                // seketika tanpa animasi SwiftUI.
-                                // Animasi 0,28 detik v1.1.50 justru
-                                // membuat strip selalu tertinggal
-                                // dan transisi putih ke pudar
-                                // terlihat terpisah dari backdrop.
-                                withAnimation(nil) {
-                                    if pageThemePreference != preference {
-                                        pageThemePreference = preference
+                                // Popup buka/tutup (v1.1.55): JS
+                                // hanya mengirim perubahan keadaan
+                                // + warna/alpha TARGET backdrop
+                                // sekali; overlay native di atas
+                                // strip+header dianimasikan SwiftUI
+                                // easeInOut 0,30 detik seirama fade
+                                // popup web, mulus 60fps tanpa
+                                // sampling warna per frame.
+                                if pageThemePreference != preference {
+                                    pageThemePreference = preference
+                                }
+                                if pageIsDark != dark {
+                                    pageIsDark = dark
+                                }
+                                if let header = header,
+                                   pageHeaderColor != header {
+                                    pageHeaderColor = header
+                                }
+                                let open = backdrop != nil
+                                if open, let backdrop = backdrop {
+                                    var r: CGFloat = 0, g: CGFloat = 0
+                                    var b: CGFloat = 0, a: CGFloat = 0
+                                    backdrop.getRed(&r, green: &g,
+                                                    blue: &b, alpha: &a)
+                                    modalOverlayColor = UIColor(
+                                        red: r, green: g, blue: b,
+                                        alpha: 1)
+                                    let target = Double(
+                                        min(max(a, 0.35), 0.65))
+                                    if !modalIsOpen ||
+                                        abs(modalOverlayOpacity - target) > 0.01 {
+                                        withAnimation(
+                                            .easeInOut(duration: 0.30)) {
+                                            modalOverlayOpacity = target
+                                        }
                                     }
-                                    if pageIsDark != dark {
-                                        pageIsDark = dark
-                                    }
-                                    if modalBackdrop != backdrop {
-                                        modalBackdrop = backdrop
-                                    }
-                                    if let header = header,
-                                       pageHeaderColor != header {
-                                        pageHeaderColor = header
+                                } else if modalIsOpen ||
+                                            modalOverlayOpacity > 0 {
+                                    withAnimation(
+                                        .easeInOut(duration: 0.28)) {
+                                        modalOverlayOpacity = 0
                                     }
                                 }
+                                modalIsOpen = open
                             },
                             onHeaderState: { state in
                                 headerState = state
@@ -282,6 +305,33 @@ struct ContentView: View {
                     .animation(.easeInOut(duration: 0.25),
                                value: bottomBarState.isVisible)
                 }
+
+                // Lapisan pudar native (v1.1.55): menutupi strip
+                // status bar + header native saja (area webview
+                // sudah dipudarkan backdrop web sendiri), tidak
+                // menerima sentuhan. Tingginya safe area atas +
+                // 58pt header native bila tampil; halaman
+                // login/PIN full-screen tidak punya strip,
+                // overlay-nya nol. Opacity dianimasikan SwiftUI
+                // dari sinyal buka/tutup popup.
+                // Selalu dirender (opacity 0 saat tidak ada popup)
+                // supaya animasi fade masuk/keluar SwiftUI punya
+                // view yang sama untuk diinterpolasi; view yang
+                // baru disisipkan/dihapus akan melompat.
+                GeometryReader { geo in
+                    VStack(spacing: 0) {
+                        Color(modalOverlayColor)
+                            .opacity(modalOverlayOpacity)
+                            .frame(height: headerState.layout == .login
+                                ? 0
+                                : geo.safeAreaInsets.top +
+                                    (headerState.showsNativeHeader &&
+                                     loadError == nil ? 58 : 0))
+                            .offset(y: -geo.safeAreaInsets.top)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .allowsHitTesting(false)
 
                 if let loadError = loadError {
                     errorOverlay(message: loadError)
