@@ -3187,8 +3187,21 @@ struct WebView: UIViewRepresentable {
         // menyapu modal/toast error dari reject di bawah.
         // Injeksi gagal tetap jalur lama: retry 300 ms dulu,
         // baru cleanup tertunda berpenjaga generasi (v1.1.16).
+        // Cleanup hasil scan sukses (v1.1.80): lepas class sesi
+        // segera supaya popup hasil scan (berhasil / tidak ditemukan)
+        // langsung tampil sejak scan pertama. Jangan jalankan guard
+        // forceHideModal/hideStrayBackdrops 900 ms sesudah hasil
+        // karena guard itu bisa ikut menyembunyikan popup hasil scan
+        // yang muncul bersamaan dengan balasan AJAX.
         if (done) {
-          endSessionImmediatelyAfterCancel();
+          var scanModal = findScannerModal();
+          if (scanModal && modalStillOpen(scanModal)) {
+            clickCloseButton(scanModal);
+            forceHideModal(scanModal);
+          }
+          restoreBodyScroll();
+          if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
+          endVisualSession();
         } else {
           setTimeout(function () {
             closeModalThenEndSession(generation);
