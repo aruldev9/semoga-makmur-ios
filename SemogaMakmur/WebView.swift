@@ -401,7 +401,7 @@ struct WebView: UIViewRepresentable {
     private static let viewportGuardScript = """
     (function () {
       function fix() {
-        var m = document.querySelector('meta[name=\"viewport\"]');
+        var m = document.querySelector('meta[name="viewport"]');
         if (!m) {
           m = document.createElement('meta');
           m.name = 'viewport';
@@ -3445,7 +3445,7 @@ struct WebView: UIViewRepresentable {
         var el = event.target && event.target.closest
           ? event.target.closest('button, a, [role="button"]') : null;
         if (!el) { return; }
-        var label = (el.textContent || '').replace(/\s+/g, ' ')
+        var label = (el.textContent || '').replace(/\\s+/g, ' ')
           .trim().toLowerCase();
         try {
           if (isScanButtonElement(el)) {
