@@ -17,17 +17,13 @@ struct ContentView: View {
     /// "light"/"dark" manual, "auto" mengikuti sistem, nil
     /// belum diketahui. Native hanya mengikuti pilihan ini.
     @State private var pageThemePreference: String?
-    /// Lapisan pudar native di atas strip + header native
-    /// (v1.1.55, cara lain sesudah sampling warna backdrop dari
-    /// JS v1.1.37-1.1.54 tetap terasa patah): bridge tema hanya
-    /// melaporkan popup BUKA/TUTUP beserta warna+alpha target
-    /// backdrop sekali per perubahan keadaan, lalu overlay
-    /// hitam tembus pandang ini dianimasikan SwiftUI sendiri
-    /// 60fps seirama fade popup web. Tidak ada lagi warna
-    /// strip yang diganti per frame dari JS.
-    @State private var modalOverlayColor = UIColor.black
-    @State private var modalOverlayOpacity: Double = 0
-    @State private var modalIsOpen = false
+    /// Warna backdrop modal/popup webapp yang sedang terbuka
+    /// (v1.1.37), dilaporkan bridge tema. Strip status bar (dan
+    /// header native) dicampur warna ini di atas palette halaman
+    /// supaya area atas ikut digelapkan backdrop seperti halaman
+    /// di belakang modal; nil saat tidak ada modal, strip kembali
+    /// ke warna header/tema halaman.
+    @State private var modalBackdrop: UIColor?
     /// Warna header halaman terukur dari bridge tema (v1.1.41).
     /// Strip atas memakai warna persis ini; palette tetap hanya
     /// cadangan sebelum halaman pertama terdeteksi.
@@ -46,11 +42,6 @@ struct ContentView: View {
     /// menuju login/PIN disembunyikan lebih awal dari petunjuk URL.
     @State private var bottomBarState = NativeBottomBarState()
     @StateObject private var webController = WebViewController()
-    /// Pool keep-alive ala Shisen (v1.1.59): satu webview per
-    /// menu navbar dipertahankan hidup, pindah menu menukar
-    /// halaman yang sudah jadi seketika, data di-refresh di
-    /// latar belakang sesudah tampil.
-    @StateObject private var pagePool = WebPagePool()
     @Environment(\.colorScheme) private var systemColorScheme
 
     /// Palette tetap hasil inspeksi webapp (v1.1.4). Aplikasi tidak lagi
@@ -124,30 +115,20 @@ struct ContentView: View {
                 ? UIColor(red: 0x1E / 255, green: 0x29 / 255, blue: 0x3B / 255, alpha: 1)
                 : UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
         }
-        // Snap warna terukur ke palette (v1.1.58): putih
-        // nyaris-putih antar halaman (mis. #F8FAFC vs #FFFFFF)
-        // dan navy nyaris-sama membuat strip/header terlihat
-        // berubah warna tiap pindah menu. Warna dekat palette
-        // dipatok persis palette; hanya warna tengah yang
-        // benar-benar beda yang dipakai apa adanya.
-        var sr: CGFloat = 0, sg: CGFloat = 0
-        var sb: CGFloat = 0, sa: CGFloat = 0
-        base.getRed(&sr, green: &sg, blue: &sb, alpha: &sa)
-        let snappedLuminance = 0.299 * sr + 0.587 * sg + 0.114 * sb
-        if !isDark && snappedLuminance > 0.92 {
-            return .white
-        }
-        if isDark && snappedLuminance < 0.16 {
-            return headerState.showsNativeHeader
-                ? UIColor(red: 0x1E / 255, green: 0x29 / 255,
-                          blue: 0x3B / 255, alpha: 1)
-                : UIColor(red: 0x0F / 255, green: 0x1D / 255,
-                          blue: 0x3A / 255, alpha: 1)
-        }
-        // Popup terbuka tidak lagi mengubah warna strip ini:
-        // pudarnya digambar lapisan overlay native di atas
-        // strip+header (v1.1.55), dianimasikan SwiftUI.
-        return base
+        // Modal terbuka (v1.1.37): campur backdrop di atas warna
+        // dasar, persis seperti backdrop web menggelapkan halaman
+        // di belakang modal. Ikon status bar mengikuti luminansi
+        // hasil campuran lewat themeColorScheme di bawah.
+        guard let backdrop = modalBackdrop else { return base }
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+        base.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        backdrop.getRed(&fr, green: &fg, blue: &fb, alpha: &fa)
+        let a = min(max(fa, 0), 1)
+        return UIColor(red: fr * a + br * (1 - a),
+                       green: fg * a + bg * (1 - a),
+                       blue: fb * a + bb * (1 - a),
+                       alpha: 1)
     }
 
     /// Skema warna mengikuti luminansi tema webapp: tema gelap membuat
@@ -155,18 +136,9 @@ struct ContentView: View {
     /// Mengatur environment colorScheme di root adalah cara SwiftUI
     /// mengendalikan gaya status bar tanpa UIViewController tambahan.
     private var themeColorScheme: ColorScheme {
-        // Ikon status bar mengikuti luminansi strip SESUDAH
-        // overlay pudar native (v1.1.55): campuran dihitung
-        // hanya untuk memilih ikon terang/gelap, bukan untuk
-        // mewarnai strip per frame.
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         stripColor.getRed(&r, green: &g, blue: &b, alpha: &a)
-        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
-        modalOverlayColor.getRed(&fr, green: &fg, blue: &fb, alpha: &fa)
-        let o = CGFloat(min(max(modalOverlayOpacity, 0), 1))
-        let luminance = 0.299 * (fr * o + r * (1 - o)) +
-            0.587 * (fg * o + g * (1 - o)) +
-            0.114 * (fb * o + b * (1 - o))
+        let luminance = 0.299 * r + 0.587 * g + 0.114 * b
         return luminance < 0.5 ? .dark : .light
     }
 
@@ -194,51 +166,55 @@ struct ContentView: View {
                             onTapAction: { id in
                                 webController.headerTap("action:" + id)
                             })
-                            .id("native-header-bar")
-                            .transition(.identity)
+                        .transition(.opacity)
+                        .animation(.easeInOut(duration: 0.25),
+                                   value: headerState.showsNativeHeader)
                     }
 
-                    // Pool keep-alive (v1.1.59) + transisi native iOS (v1.1.64):
-                    // Hanya area konten webview di bawah header diam yang
-                    // bergeser mulus saat pindah menu; header dan navbar bawah
-                    // tetap diam tanpa berkedip.
-                    ZStack {
-                        ForEach(pagePool.pages) { page in
-                            let isActive = page.id == pagePool.activeID
-                            PooledWebPageView(
-                                page: page,
-                                themeColor: stripColor,
-                                interfaceIsDark: webInterfaceIsDark,
-                                isActive: isActive)
-                                .opacity(isActive ? 1 : 0)
-                                .offset(x: isActive ? 0 : pagePool.inactiveOffset)
-                                .allowsHitTesting(isActive)
-                                .accessibilityHidden(!isActive)
-                                .zIndex(isActive ? 1 : 0)
-                                .frame(maxWidth: .infinity,
-                                       maxHeight: .infinity)
-                        }
-                    }
-                    .frame(maxWidth: .infinity,
-                           maxHeight: .infinity)
-                    .clipped()
-                    .animation(.easeOut(duration: 0.22), value: pagePool.activeID)
-                    .onAppear {
-                        wirePagePool(url: url)
-                    }
-                    .onChange(of: webInterfaceIsDark) { dark in
-                        pagePool.updateAppearance(
+                    WebView(url: url,
+                            onLoadFailure: { error in
+                                loadError = error.localizedDescription
+                            },
+                            onLoadSuccess: {
+                                loadError = nil
+                            },
                             themeColor: stripColor,
-                            interfaceIsDark: dark)
-                    }
-                    .onChange(of: reloadToken) { _ in
-                        // Coba Lagi / ganti server: pool
-                        // direset, halaman awal dimuat ulang.
-                        pagePool.updateAppearance(
-                            themeColor: stripColor,
-                            interfaceIsDark: webInterfaceIsDark)
-                        pagePool.reset(url: url)
-                    }
+                            interfaceIsDark: webInterfaceIsDark,
+                            onThemeColor: { dark, backdrop, header,
+                                            preference in
+                                // Strip mengikuti backdrop popup
+                                // BARENGAN (v1.1.51): alpha backdrop
+                                // sudah disampel rapat dari fade web
+                                // itu sendiri, jadi diterapkan
+                                // seketika tanpa animasi SwiftUI.
+                                // Animasi 0,28 detik v1.1.50 justru
+                                // membuat strip selalu tertinggal
+                                // dan transisi putih ke pudar
+                                // terlihat terpisah dari backdrop.
+                                withAnimation(nil) {
+                                    if pageThemePreference != preference {
+                                        pageThemePreference = preference
+                                    }
+                                    if pageIsDark != dark {
+                                        pageIsDark = dark
+                                    }
+                                    if modalBackdrop != backdrop {
+                                        modalBackdrop = backdrop
+                                    }
+                                    if let header = header,
+                                       pageHeaderColor != header {
+                                        pageHeaderColor = header
+                                    }
+                                }
+                            },
+                            onHeaderState: { state in
+                                headerState = state
+                            },
+                            onBottomBarState: { state in
+                                bottomBarState = state
+                            },
+                            controller: webController)
+                        .id(reloadToken)
                         // Webview menghormati safe area ATAS saja: header webapp
                         // mulai di bawah notch/status bar (webapp ternyata tidak
                         // memakai env(safe-area-inset-top), jadi full-screen
@@ -291,13 +267,7 @@ struct ContentView: View {
                             state: bottomBarState,
                             isDark: isDark,
                             onTap: { item in
-                                // Pool keep-alive dulu (tukar
-                                // halaman seketika); menu popup
-                                // ber-data-nav dan menu aktif
-                                // tetap klik web aslinya.
-                                if !pagePool.activate(item: item) {
-                                    webController.bottomBarTap(item)
-                                }
+                                webController.bottomBarTap(item)
                             })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
@@ -312,33 +282,6 @@ struct ContentView: View {
                     .animation(.easeInOut(duration: 0.25),
                                value: bottomBarState.isVisible)
                 }
-
-                // Lapisan pudar native (v1.1.55): menutupi strip
-                // status bar + header native saja (area webview
-                // sudah dipudarkan backdrop web sendiri), tidak
-                // menerima sentuhan. Tingginya safe area atas +
-                // 58pt header native bila tampil; halaman
-                // login/PIN full-screen tidak punya strip,
-                // overlay-nya nol. Opacity dianimasikan SwiftUI
-                // dari sinyal buka/tutup popup.
-                // Selalu dirender (opacity 0 saat tidak ada popup)
-                // supaya animasi fade masuk/keluar SwiftUI punya
-                // view yang sama untuk diinterpolasi; view yang
-                // baru disisipkan/dihapus akan melompat.
-                GeometryReader { geo in
-                    VStack(spacing: 0) {
-                        Color(modalOverlayColor)
-                            .opacity(modalOverlayOpacity)
-                            .frame(height: headerState.layout == .login
-                                ? 0
-                                : geo.safeAreaInsets.top +
-                                    (headerState.showsNativeHeader &&
-                                     loadError == nil ? 58 : 0))
-                            .offset(y: -geo.safeAreaInsets.top)
-                        Spacer(minLength: 0)
-                    }
-                }
-                .allowsHitTesting(false)
 
                 if let loadError = loadError {
                     errorOverlay(message: loadError)
@@ -381,77 +324,6 @@ struct ContentView: View {
             }
         }
         .environment(\.colorScheme, themeColorScheme)
-    }
-
-
-    /// Sambungkan callback pool ke state chrome dan mulai
-    /// halaman pertama (v1.1.59). Isi callback sama persis
-    /// dengan jalur webview tunggal sebelumnya; pool hanya
-    /// meneruskan laporan halaman yang sedang aktif dan
-    /// memulihkan cache chrome saat menu ditukar.
-    private func wirePagePool(url: URL) {
-        pagePool.onLoadFailure = { error in
-            loadError = error.localizedDescription
-        }
-        pagePool.onLoadSuccess = {
-            loadError = nil
-        }
-        pagePool.onThemeColor = { dark, backdrop, header,
-                                  preference in
-            if pageThemePreference != preference {
-                pageThemePreference = preference
-            }
-            if pageIsDark != dark {
-                pageIsDark = dark
-            }
-            if let header = header,
-               pageHeaderColor != header {
-                pageHeaderColor = header
-            }
-            let open = backdrop != nil
-            if open, let backdrop = backdrop {
-                var r: CGFloat = 0, g: CGFloat = 0
-                var b: CGFloat = 0, a: CGFloat = 0
-                backdrop.getRed(&r, green: &g,
-                                blue: &b, alpha: &a)
-                modalOverlayColor = UIColor(
-                    red: r, green: g, blue: b,
-                    alpha: 1)
-                let target = Double(
-                    min(max(a, 0.35), 0.65))
-                if !modalIsOpen ||
-                    abs(modalOverlayOpacity - target) > 0.01 {
-                    withAnimation(
-                        .easeInOut(duration: 0.30)) {
-                        modalOverlayOpacity = target
-                    }
-                }
-            } else if modalIsOpen ||
-                        modalOverlayOpacity > 0 {
-                withAnimation(
-                    .easeInOut(duration: 0.28)) {
-                    modalOverlayOpacity = 0
-                }
-            }
-            modalIsOpen = open
-        }
-        pagePool.onHeaderState = { state in
-            if headerState != state {
-                headerState = state
-            }
-        }
-        pagePool.onBottomBarState = { state in
-            if bottomBarState != state {
-                bottomBarState = state
-            }
-        }
-        pagePool.onActiveWebViewChanged = { webView in
-            webController.webView = webView
-        }
-        pagePool.start(url: url,
-                       themeColor: stripColor,
-                       interfaceIsDark: webInterfaceIsDark)
-        webController.webView = pagePool.activePage?.webView
     }
 
     private func errorOverlay(message: String) -> some View {

@@ -88,42 +88,18 @@ struct WebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = Self.makeConfiguredWebView(
-            coordinator: context.coordinator,
-            themeColor: themeColor,
-            interfaceIsDark: interfaceIsDark)
-        controller.webView = webView
-        webView.load(URLRequest(url: url))
-        return webView
-    }
-
-    private static let sharedProcessPool = WKProcessPool()
-
-    /// Pabrik WKWebView berkonfigurasi penuh (semua bridge),
-    /// dipakai pool keep-alive v1.1.59 untuk membuat satu
-    /// webview per menu navbar yang dipertahankan hidup ala
-    /// tab Shisen. Pemanggil yang memuat URL-nya.
-    static func makeConfiguredWebView(
-        coordinator: Coordinator,
-        themeColor: UIColor,
-        interfaceIsDark: Bool) -> WKWebView {
-        // Cache HTTP besar (v1.1.44 & v1.1.62) untuk permintaan
-        // URLSession native; cache halaman/aset WKWebView sendiri
-        // hidup di WKWebsiteDataStore.default() di bawah dan
-        // mengikuti header server, jadi HTML/data tidak basi.
-        if URLCache.shared.memoryCapacity < 32 * 1024 * 1024 ||
-           URLCache.shared.diskCapacity < 128 * 1024 * 1024 {
+        // Cache HTTP besar (v1.1.44): aset statis webapp
+        // (CSS/JS/gambar/font) tersimpan antar halaman dan
+        // antar buka aplikasi, pindah menu tidak mengunduh
+        // ulang. HTML/data tetap mengikuti header server
+        // (cache policy default), jadi data tidak basi.
+        if URLCache.shared.diskCapacity < 256 * 1024 * 1024 {
             URLCache.shared = URLCache(
-                memoryCapacity: 32 * 1024 * 1024,
-                diskCapacity: 128 * 1024 * 1024,
+                memoryCapacity: 64 * 1024 * 1024,
+                diskCapacity: 256 * 1024 * 1024,
                 diskPath: "wms-web-cache")
         }
         let config = WKWebViewConfiguration()
-        // Satu process pool bersama antar semua halaman pool
-        // (v1.1.62): berbagi proses WebContent, koneksi HTTP/2,
-        // sesi TLS, dan cache memori aset agar pindah menu
-        // secepat PWA tanpa overhead spawn proses baru.
-        config.processPool = Self.sharedProcessPool
         // Cookie & sesi login persisten antar buka-tutup aplikasi.
         config.websiteDataStore = WKWebsiteDataStore.default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -147,15 +123,15 @@ struct WebView: UIViewRepresentable {
 
         // Bridge geolocation native + penjaga meta viewport.
         let userContentController = WKUserContentController()
-        userContentController.add(coordinator, name: "geolocation")
-        userContentController.add(coordinator, name: "scanner")
-        userContentController.add(coordinator, name: "photoCamera")
-        userContentController.add(coordinator, name: "theme")
-        userContentController.add(coordinator, name: "header")
-        userContentController.add(coordinator, name: "bottomBar")
-        userContentController.add(coordinator, name: "bluetooth")
-        userContentController.add(coordinator, name: "passkey")
-        userContentController.add(coordinator, name: "nativeMap")
+        userContentController.add(context.coordinator, name: "geolocation")
+        userContentController.add(context.coordinator, name: "scanner")
+        userContentController.add(context.coordinator, name: "photoCamera")
+        userContentController.add(context.coordinator, name: "theme")
+        userContentController.add(context.coordinator, name: "header")
+        userContentController.add(context.coordinator, name: "bottomBar")
+        userContentController.add(context.coordinator, name: "bluetooth")
+        userContentController.add(context.coordinator, name: "passkey")
+        userContentController.add(context.coordinator, name: "nativeMap")
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
@@ -164,16 +140,9 @@ struct WebView: UIViewRepresentable {
             source: Self.viewportGuardScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Pemuatan malas bridge berat (v1.1.57): loader kecil
-        // dulu, lalu stub Bluetooth/passkey/peta; skrip penuhnya
-        // disuntik saat dibutuhkan (lihat lazyBridgeLoaderScript).
-        userContentController.addUserScript(WKUserScript(
-            source: Self.lazyBridgeLoaderScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true))
         // Polyfill Web Bluetooth untuk printer thermal kasir (v1.1.23).
         userContentController.addUserScript(WKUserScript(
-            source: Self.bluetoothStubScript,
+            source: Self.bluetoothBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Suara senyap Now Playing (v1.1.25): audioSession ambient +
@@ -185,18 +154,10 @@ struct WebView: UIViewRepresentable {
             source: Self.quietAudioBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Bridge scanner native dimuat malas (v1.1.58): skrip
-        // penuhnya ±108 KB, terbesar dari semua bridge, dulu
-        // di-parse di SETIAP halaman pada documentStart dan
-        // membebani first paint pindah menu. Stub kecil di
-        // bawah menjaga getUserMedia: panggilan video pertama
-        // (scanner/foto/CCTV) memuat skrip penuh lalu
-        // meneruskan panggilan ke sana; ketukan tombol
-        // scan/kamera dan halaman yang memang punya tombol
-        // scan memuatnya lebih awal saat idle, jadi ketukan
-        // scan sungguhan tidak menunggu parse.
+        // Bridge scanner native: getUserMedia video dialihkan ke scanner
+        // AVFoundation native (lihat scannerBridgeScript).
         userContentController.addUserScript(WKUserScript(
-            source: Self.scannerStubScript,
+            source: Self.scannerBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         // Bridge kamera dropship native: kontrak resmi webapp
@@ -230,11 +191,15 @@ struct WebView: UIViewRepresentable {
         // Polyfill passkey/WebAuthn native Face ID (v1.1.27): toggle
         // "Login Biometrik" webapp yang sudah ada dibuat bekerja.
         userContentController.addUserScript(WKUserScript(
-            source: Self.passkeyStubScript,
+            source: Self.passkeyBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
-        // Peta native Apple Maps dinonaktifkan (v1.1.64):
-        // webapp memakai peta Leaflet/OSM web apa adanya.
+        // Peta native Apple Maps di atas kontainer Leaflet/OSM
+        // webapp (v1.1.28, kunjungan/trip kurir/modul peta lain).
+        userContentController.addUserScript(WKUserScript(
+            source: Self.nativeMapBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
         // Prefetch ringan halaman menu bawah saat idle (v1.1.3).
         userContentController.addUserScript(WKUserScript(
             source: Self.prefetchScript,
@@ -247,12 +212,12 @@ struct WebView: UIViewRepresentable {
         // webapp, atau sistem pada mode auto (v1.1.43). Override
         // eksplisit ini mengisolasi webview dari colorScheme root
         // SwiftUI yang hanya mengatur ikon status bar native.
-        applyInterfaceStyle(interfaceIsDark, to: webView)
+        applyInterfaceStyle(to: webView)
         // Skala halaman persis 1 seperti PWA (v1.1.26), tidak ada
         // zoom bawaan yang membuat login/PIN terasa lebih luas.
         webView.pageZoom = 1.0
-        webView.navigationDelegate = coordinator
-        webView.uiDelegate = coordinator
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         // Geser dari tepi kiri untuk kembali, seperti Safari.
         webView.allowsBackForwardNavigationGestures = true
 
@@ -270,13 +235,15 @@ struct WebView: UIViewRepresentable {
         applyThemeColor(themeColor, to: webView)
 
         // Pull-to-refresh sengaja TIDAK diaktifkan: mengganggu POS.
-        coordinator.webView = webView
+        context.coordinator.webView = webView
+        controller.webView = webView
+        webView.load(URLRequest(url: url))
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        Self.applyThemeColor(themeColor, to: uiView)
-        Self.applyInterfaceStyle(interfaceIsDark, to: uiView)
+        applyThemeColor(themeColor, to: uiView)
+        applyInterfaceStyle(to: uiView)
         // Muat ulang hanya bila alamat server berubah (dari layar pengaturan).
         if context.coordinator.loadedURL != url {
             context.coordinator.loadedURL = url
@@ -284,8 +251,7 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    static func applyInterfaceStyle(_ interfaceIsDark: Bool,
-                                    to webView: WKWebView) {
+    private func applyInterfaceStyle(to webView: WKWebView) {
         let style: UIUserInterfaceStyle = interfaceIsDark ? .dark : .light
         if webView.overrideUserInterfaceStyle != style {
             webView.overrideUserInterfaceStyle = style
@@ -295,7 +261,7 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    static func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
+    private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
         // updateUIView terpanggil tiap alpha backdrop berubah
         // selama fade sheet; jangan sentuh layer webview bila
         // warnanya sama (v1.1.53).
@@ -434,23 +400,7 @@ struct WebView: UIViewRepresentable {
     /// yang benar, layout memakai lebar default 980px dan teks kekecilan.
     private static let viewportGuardScript = """
     (function () {
-      // Sentuhan native iOS (v1.1.63): hilangkan callout tekan lama
-      // ala Safari, tap highlight abu-abu web, dan seleksi teks tak
-      // sengaja pada tombol/menu, sambil tetap menjaga input/form.
-      function installNativeTouchStyle() {
-        if (document.getElementById('semoga-native-touch-style')) { return; }
-        var style = document.createElement('style');
-        style.id = 'semoga-native-touch-style';
-        style.textContent = [
-          'html, body { -webkit-touch-callout: none !important; -webkit-tap-highlight-color: transparent !important; touch-action: manipulation; }',
-          'a, button, [role="button"], nav, header, .btn, .nav-link, .card-header { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; -webkit-tap-highlight-color: transparent !important; }',
-          'input, textarea, select, [contenteditable="true"] { -webkit-user-select: text !important; user-select: text !important; }'
-        ].join('\\n');
-        (document.head || document.documentElement).appendChild(style);
-      }
-      installNativeTouchStyle();
       function fix() {
-        installNativeTouchStyle();
         var m = document.querySelector('meta[name=\"viewport\"]');
         if (!m) {
           m = document.createElement('meta');
@@ -658,30 +608,11 @@ struct WebView: UIViewRepresentable {
       // kemunculan form; native mengabaikan prewarm dobel dan
       // membuangnya bila tidak dipakai.
       var prewarmSentFor = null;
-      function sendPrewarm(facing) {
-        try {
-          window.webkit.messageHandlers.photoCamera.postMessage(
-            { action: 'prewarm', facing: facing || 'environment' });
-        } catch (e) {}
-      }
-      function isCameraButton(b) {
-        if (!b || !b.textContent) { return false; }
-        var label = b.textContent.replace(/\\s+/g, ' ').trim();
-        return label === 'Kamera' || label === 'Ambil Foto' ||
-          label === 'Ambil Foto Selfie di Toko' ||
-          /selfie/i.test(label);
-      }
-      function maybePrewarmCamera(root) {
-        // Hanya periksa node yang baru muncul (v1.1.55), bukan
-        // menyapu semua button/a + getBoundingClientRect tiap
-        // mutasi DOM — sapuan lama itu sendiri membuat halaman
-        // terasa berat. Tanpa root (pemeriksaan awal) baru
-        // pindai dokumen sekali.
-        var scope = root && root.querySelectorAll ? root : document;
-        var buttons = scope.querySelectorAll('button, a');
+      function maybePrewarmCamera() {
+        var buttons = document.querySelectorAll('button, a');
         for (var i = 0; i < buttons.length; i++) {
           var b = buttons[i];
-          if (!isCameraButton(b)) { continue; }
+          if ((b.textContent || '').trim() !== 'Kamera') { continue; }
           var rect = b.getBoundingClientRect
             ? b.getBoundingClientRect() : null;
           if (!rect || rect.width <= 0 || rect.height <= 0 ||
@@ -690,51 +621,27 @@ struct WebView: UIViewRepresentable {
           }
           if (prewarmSentFor === b) { return; }
           prewarmSentFor = b;
-          sendPrewarm(/selfie/i.test(b.textContent || '')
-            ? 'user' : 'environment');
+          try {
+            window.webkit.messageHandlers.photoCamera.postMessage(
+              { action: 'prewarm', facing: 'environment' });
+          } catch (e) {}
           return;
         }
+        prewarmSentFor = null;
+      }
+      var prewarmTimer = null;
+      function schedulePrewarm() {
+        if (prewarmTimer) { return; }
+        prewarmTimer = setTimeout(function () {
+          prewarmTimer = null;
+          maybePrewarmCamera();
+        }, 350);
       }
       try {
-        new MutationObserver(function (mutations) {
-          for (var i = 0; i < mutations.length; i++) {
-            var added = mutations[i].addedNodes || [];
-            for (var j = 0; j < added.length; j++) {
-              var node = added[j];
-              if (node.nodeType !== 1) { continue; }
-              if (isCameraButton(node)) {
-                maybePrewarmCamera(node.parentElement || document);
-                return;
-              }
-              if (node.querySelector &&
-                  node.querySelector('button, a')) {
-                maybePrewarmCamera(node);
-                return;
-              }
-            }
-          }
-        }).observe(document.documentElement,
+        new MutationObserver(schedulePrewarm)
+          .observe(document.documentElement,
             { childList: true, subtree: true });
       } catch (e) {}
-      // Panaskan sejak jari menyentuh tombol kamera (sebelum
-      // klik membuka kamera): konfigurasi sesi berjalan
-      // selama animasi form/modal web, presentasi tinggal
-      // menampilkan preview hidup.
-      document.addEventListener('pointerdown', function (e) {
-        var t = e && e.target;
-        var btn = t && t.closest ? t.closest('button, a') : null;
-        if (btn && isCameraButton(btn)) {
-          sendPrewarm(/selfie/i.test(btn.textContent || '')
-            ? 'user' : 'environment');
-        }
-      }, true);
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function () {
-          maybePrewarmCamera(document);
-        });
-      } else {
-        maybePrewarmCamera(document);
-      }
       window.InfiNativeDropshipCamera = Object.freeze({
         isAvailable: function () { return true; },
         takePhoto: function () {
@@ -797,7 +704,6 @@ struct WebView: UIViewRepresentable {
         });
       } catch (e) { /* interval di bawah tetap menjaga */ }
       setInterval(function () {
-        if (document.hidden) { return; }
         var fn = window.gdRetakePhoto;
         if (typeof fn === 'function' && !fn.__semogaWrapped) {
           window.gdRetakePhoto = wrapRetake(fn);
@@ -1084,35 +990,11 @@ struct WebView: UIViewRepresentable {
           injectPreviewClose();
         }, 350);
       }
-      // Interval pengaman diperjarang (v1.1.57): pemindaian
-      // semua button/a tiap detik di semua halaman membebani
-      // main thread (termasuk heartbeat POS). Popup hasil
-      // foto selalu muncul lewat mutasi DOM, jadi observer
-      // di bawah jalur utamanya; interval 5 detik hanya
-      // jaring pengaman terakhir.
-      setInterval(function () {
-        if (!document.hidden) { scheduleInject(); }
-      }, 5000);
+      setInterval(scheduleInject, 1000);
       try {
-        new MutationObserver(function (mutations) {
-          // Hanya mutasi yang membawa teks pratinjau foto
-          // yang memicu pemindaian; mutasi lain (tabel,
-          // timer, heartbeat) diabaikan.
-          for (var i = 0; i < mutations.length; i++) {
-            var added = mutations[i].addedNodes;
-            for (var j = 0; j < added.length; j++) {
-              var node = added[j];
-              if (node.nodeType !== 1) { continue; }
-              var text = node.textContent || '';
-              if (text.indexOf('Ambil Ulang') >= 0 ||
-                  text.indexOf('Hasil Foto') >= 0) {
-                scheduleInject();
-                return;
-              }
-            }
-          }
-        }).observe(document.documentElement,
-          { childList: true, subtree: true });
+        new MutationObserver(scheduleInject)
+          .observe(document.documentElement,
+            { childList: true, subtree: true });
       } catch (e) {}
       document.addEventListener('click', function (event) {
         var target = event.target;
@@ -1179,309 +1061,6 @@ struct WebView: UIViewRepresentable {
     /// di-reject NotAllowedError supaya modal web menampilkan keadaan
     /// manualnya (tetap bisa ketik manual / Tutup).
     /// getUserMedia tanpa video diteruskan ke implementasi asli.
-    /// Bridge berat dimuat malas (v1.1.57): Bluetooth (±13 KB),
-    /// passkey (±10 KB), dan peta native (±49 KB) dulu di-parse
-    /// di SETIAP halaman pada documentStart, padahal hanya
-    /// dipakai di POS/profil/halaman peta. Sekarang yang
-    /// dipasang di documentStart hanya stub kecil yang menjaga
-    /// permukaan API yang dicek webapp (navigator.bluetooth,
-    /// PublicKeyCredential + credentials.create/get publicKey,
-    /// penangkap window.L/window.maplibregl + kontainer peta);
-    /// skrip penuhnya disuntik native sekali saat benar-benar
-    /// dibutuhkan (pesan {action: "__load"}), lalu panggilan
-    /// aslinya diteruskan ke implementasi penuh. Pindah menu
-    /// biasa tidak lagi membayar parse ±71 KB JS itu.
-    private static let lazyBridgeLoaderScript = """
-    (function () {
-      if (window.__semogaLazyLoad) { return; }
-      var pending = {};
-      window.__semogaLazyLoad = function (name) {
-        if (pending[name]) { return pending[name]; }
-        pending[name] = new Promise(function (resolve) {
-          window['__semogaLazyReady_' + name] = function () {
-            resolve(true);
-          };
-          try {
-            window.webkit.messageHandlers[name].postMessage(
-              { action: '__load' });
-          } catch (e) { resolve(false); }
-          setTimeout(function () { resolve(false); }, 5000);
-        });
-        return pending[name];
-      };
-    })();
-    """
-
-    private static let bluetoothStubScript = """
-    (function () {
-      if (window.__semogaBluetoothInstalled ||
-          window.__semogaBluetoothStub) { return; }
-      window.__semogaBluetoothStub = true;
-      function load() {
-        return window.__semogaLazyLoad('bluetooth').then(function () {
-          var real = navigator.bluetooth;
-          if (!real || real.__semogaStub) {
-            throw new Error('Bridge Bluetooth native tidak tersedia.');
-          }
-          return real;
-        });
-      }
-      var stub = {
-        __semogaStub: true,
-        getAvailability: function () {
-          return load().then(function (r) {
-            return r.getAvailability();
-          });
-        },
-        getDevices: function () {
-          return load().then(function (r) { return r.getDevices(); });
-        },
-        requestDevice: function (options) {
-          return load().then(function (r) {
-            return r.requestDevice(options);
-          });
-        },
-        addEventListener: function () {},
-        removeEventListener: function () {}
-      };
-      try {
-        Object.defineProperty(navigator, 'bluetooth', {
-          value: stub, configurable: true
-        });
-      } catch (e) {
-        try { navigator.bluetooth = stub; } catch (e2) {}
-      }
-    })();
-    """
-
-    private static let passkeyStubScript = """
-    (function () {
-      if (window.__semogaPasskeyInstalled ||
-          window.__semogaPasskeyStub) { return; }
-      window.__semogaPasskeyStub = true;
-      if (!window.PublicKeyCredential) {
-        window.PublicKeyCredential =
-          function PublicKeyCredential() {};
-      }
-      window.PublicKeyCredential
-        .isUserVerifyingPlatformAuthenticatorAvailable =
-        function () { return Promise.resolve(true); };
-      window.PublicKeyCredential
-        .isConditionalMediationAvailable =
-        function () { return Promise.resolve(false); };
-      if (!navigator.credentials) {
-        try {
-          Object.defineProperty(navigator, 'credentials', {
-            value: {}, configurable: true
-          });
-        } catch (e) {}
-      }
-      var originalCreate = navigator.credentials.create
-        ? navigator.credentials.create.bind(navigator.credentials)
-        : null;
-      var originalGet = navigator.credentials.get
-        ? navigator.credentials.get.bind(navigator.credentials)
-        : null;
-      function load() {
-        return window.__semogaLazyLoad('passkey');
-      }
-      navigator.credentials.create = function (options) {
-        if (options && options.publicKey) {
-          return load().then(function () {
-            return navigator.credentials.create(options);
-          });
-        }
-        if (originalCreate) { return originalCreate(options); }
-        return Promise.reject(new Error(
-          'Jenis kredensial ini tidak didukung.'));
-      };
-      navigator.credentials.get = function (options) {
-        if (options && options.publicKey) {
-          if (options.mediation === 'conditional') {
-            return Promise.resolve(null);
-          }
-          return load().then(function () {
-            return navigator.credentials.get(options);
-          });
-        }
-        if (originalGet) { return originalGet(options); }
-        return Promise.reject(new Error(
-          'Jenis kredensial ini tidak didukung.'));
-      };
-    })();
-    """
-
-    /// Stub peta: menangkap window.L/window.maplibregl sejak
-    /// documentStart (konstruktor Map/Marker dibungkus pencatat
-    /// kecil) dan kontainer peta di DOM, lalu meminta skrip
-    /// peta penuh. Instance yang terlanjur dibuat sebelum
-    /// skrip penuh tiba dicatat di __semogaMapPending dan
-    /// didaftarkan skrip penuh saat ia jalan, jadi marker/
-    /// pusat/zoom tidak hilang karena pemuatan malas ini.
-    private static let nativeMapStubScript = """
-    (function () {
-      if (window.__semogaNativeMapInstalled ||
-          window.__semogaNativeMapStub) { return; }
-      window.__semogaNativeMapStub = true;
-      var pending = window.__semogaMapPending =
-        { maps: [], markers: [] };
-      var loadRequested = false;
-      function load() {
-        if (loadRequested) { return; }
-        loadRequested = true;
-        window.__semogaLazyLoad('nativeMap');
-      }
-      function wrapLeaflet(L) {
-        if (!L || typeof L.map !== 'function' ||
-            L.__semogaMapStubWrapped) { return L; }
-        try {
-          Object.defineProperty(L, '__semogaMapStubWrapped',
-            { value: true, configurable: true });
-        } catch (e) { L.__semogaMapStubWrapped = true; }
-        var originalMap = L.map;
-        L.map = function () {
-          var map = originalMap.apply(this, arguments);
-          try {
-            var target = arguments[0];
-            var el = typeof target === 'string'
-              ? document.getElementById(target) : target;
-            if (!el && map && map.getContainer) {
-              el = map.getContainer();
-            }
-            if (el) {
-              pending.maps.push(
-                { el: el, map: map, kind: 'leaflet' });
-            }
-          } catch (e) {}
-          load();
-          return map;
-        };
-        return L;
-      }
-      function wrapMapLibre(gl) {
-        if (!gl || typeof gl.Map !== 'function' ||
-            gl.__semogaMapStubWrapped) { return gl; }
-        try {
-          Object.defineProperty(gl, '__semogaMapStubWrapped',
-            { value: true, configurable: true });
-        } catch (e) { gl.__semogaMapStubWrapped = true; }
-        var OriginalMap = gl.Map;
-        function WrappedMap(options) {
-          var map = new OriginalMap(options);
-          try {
-            var el = map.getContainer ? map.getContainer() : null;
-            if (!el && options && options.container) {
-              el = typeof options.container === 'string'
-                ? document.getElementById(options.container)
-                : options.container;
-            }
-            if (el) {
-              pending.maps.push(
-                { el: el, map: map, kind: 'maplibre' });
-            }
-          } catch (e) {}
-          load();
-          return map;
-        }
-        WrappedMap.prototype = OriginalMap.prototype;
-        Object.keys(OriginalMap).forEach(function (key) {
-          WrappedMap[key] = OriginalMap[key];
-        });
-        gl.Map = WrappedMap;
-        if (typeof gl.Marker === 'function') {
-          var OriginalMarker = gl.Marker;
-          function WrappedMarker(options) {
-            var marker = new OriginalMarker(options);
-            try {
-              var element = marker.getElement
-                ? marker.getElement()
-                : (options && options.element) || null;
-              pending.markers.push(
-                { marker: marker, element: element });
-              if (pending.markers.length > 500) {
-                pending.markers.splice(0,
-                  pending.markers.length - 500);
-              }
-            } catch (e) {}
-            return marker;
-          }
-          WrappedMarker.prototype = OriginalMarker.prototype;
-          Object.keys(OriginalMarker).forEach(function (key) {
-            WrappedMarker[key] = OriginalMarker[key];
-          });
-          gl.Marker = WrappedMarker;
-        }
-        return gl;
-      }
-      var currentL = window.L;
-      if (currentL) { wrapLeaflet(currentL); load(); }
-      try {
-        Object.defineProperty(window, 'L', {
-          configurable: true, enumerable: true,
-          get: function () { return currentL; },
-          set: function (value) {
-            currentL = wrapLeaflet(value);
-            if (value) { load(); }
-          }
-        });
-      } catch (e) {}
-      var currentGL = window.maplibregl;
-      if (currentGL) { wrapMapLibre(currentGL); load(); }
-      try {
-        Object.defineProperty(window, 'maplibregl', {
-          configurable: true, enumerable: true,
-          get: function () { return currentGL; },
-          set: function (value) {
-            currentGL = wrapMapLibre(value);
-            if (value) { load(); }
-          }
-        });
-      } catch (e) {}
-      var MAP_SELECTOR = '.leaflet-container, .maplibregl-map, ' +
-        '#sales-map, #liveMap, #trip-map, ' +
-        'iframe[src*="openstreetmap"]';
-      function checkDom() {
-        try {
-          if (document.querySelector(MAP_SELECTOR)) { load(); }
-        } catch (e) {}
-      }
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', checkDom);
-      } else {
-        checkDom();
-      }
-      window.addEventListener('load', checkDom);
-      try {
-        new MutationObserver(function (mutations) {
-          if (loadRequested) { return; }
-          for (var i = 0; i < mutations.length; i++) {
-            var added = mutations[i].addedNodes;
-            for (var j = 0; j < added.length; j++) {
-              var node = added[j];
-              if (node.nodeType !== 1) { continue; }
-              var cls = (node.className &&
-                node.className.toString()) || '';
-              if (cls.indexOf('leaflet-container') >= 0 ||
-                  cls.indexOf('maplibregl-map') >= 0 ||
-                  node.id === 'sales-map' ||
-                  node.id === 'liveMap' ||
-                  node.id === 'trip-map') {
-                load();
-                return;
-              }
-              if (node.querySelector &&
-                  node.querySelector(MAP_SELECTOR)) {
-                load();
-                return;
-              }
-            }
-          }
-        }).observe(document.documentElement,
-          { childList: true, subtree: true });
-      } catch (e) {}
-    })();
-    """
-
     /// Polyfill Web Bluetooth (v1.1.23): WKWebView tidak punya
     /// navigator.bluetooth, jadi POS tidak bisa menyambung printer
     /// thermal Bluetooth (RPP02N) dari iOS. Polyfill ini meniru
@@ -1843,85 +1422,6 @@ struct WebView: UIViewRepresentable {
         });
       } catch (e) {
         try { navigator.bluetooth = bluetooth; } catch (e2) {}
-      }
-    })();
-    """
-
-    /// Stub scanner (v1.1.58): lihat komentar pemuatan malas
-    /// di makeUIView. Urutan penting: stub dipasang SESUDAH
-    /// quietAudioBridgeScript (pembungkus mikrofon CCTV) dan
-    /// skrip penuh scanner menangkap stub ini sebagai
-    /// "original"-nya; jalur passthrough skrip penuh
-    /// (CCTV/foto web) memanggil stub, yang sesudah skrip
-    /// penuh terpasang meneruskan langsung ke getUserMedia
-    /// asli (pembungkus quiet audio), tanpa putaran.
-    private static let scannerStubScript = """
-    (function () {
-      if (window.__semogaScannerInstalled ||
-          window.__semogaScannerStub) { return; }
-      window.__semogaScannerStub = true;
-      if (!navigator.mediaDevices) {
-        try { navigator.mediaDevices = {}; } catch (e) { return; }
-      }
-      var real = navigator.mediaDevices.getUserMedia
-        ? navigator.mediaDevices.getUserMedia
-            .bind(navigator.mediaDevices)
-        : null;
-      function load() {
-        return window.__semogaLazyLoad('scanner');
-      }
-      navigator.mediaDevices.getUserMedia = function (constraints) {
-        var wantsVideo = !!(constraints && constraints.video);
-        if (!wantsVideo || window.__semogaScannerInstalled) {
-          if (real) { return real(constraints); }
-          return Promise.reject(new Error(
-            'getUserMedia tidak tersedia.'));
-        }
-        return load().then(function () {
-          return navigator.mediaDevices.getUserMedia(constraints);
-        });
-      };
-      // Muat lebih awal begitu jari menyentuh tombol yang
-      // mungkin membuka scanner/kamera, supaya parse skrip
-      // penuh berjalan selama modal web dibuka, bukan
-      // sesudah getUserMedia dipanggil.
-      document.addEventListener('pointerdown', function (e) {
-        if (window.__semogaScannerInstalled) { return; }
-        var t = e && e.target;
-        var btn = t && t.closest ? t.closest('button, a') : null;
-        if (!btn) { return; }
-        var label = ((btn.textContent || '') + ' ' +
-          (btn.getAttribute('aria-label') || '') + ' ' +
-          (btn.className && btn.className.toString() || ''));
-        if (/scan|barcode|kamera|camera|selfie|cctv/i.test(label)) {
-          load();
-        }
-      }, true);
-      // Halaman yang memang punya tombol scan/kamera: muat
-      // saat idle sesudah DOM siap, di luar jalur first
-      // paint pindah menu. Halaman tanpa tombol itu tidak
-      // pernah membayar parse-nya.
-      function idleLoadIfNeeded() {
-        if (window.__semogaScannerInstalled) { return; }
-        var buttons = document.querySelectorAll('button, a');
-        for (var i = 0; i < buttons.length; i++) {
-          var label = (buttons[i].textContent || '') + ' ' +
-            (buttons[i].getAttribute('aria-label') || '');
-          if (/scan|barcode/i.test(label)) { load(); return; }
-        }
-      }
-      function scheduleIdle() {
-        if (window.requestIdleCallback) {
-          window.requestIdleCallback(idleLoadIfNeeded,
-            { timeout: 2000 });
-        } else {
-          setTimeout(idleLoadIfNeeded, 800);
-        }
-      }
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', scheduleIdle);
-      } else {
-        scheduleIdle();
       }
     })();
     """
@@ -4504,94 +4004,23 @@ struct WebView: UIViewRepresentable {
         return true;
       }
       // Backdrop yang benar-benar menggelapkan strip harus
-      // mencapai tepi atas viewport. pointer-events:none
-      // BUKAN tanda tertutup (v1.1.54): backdrop sheet sering
-      // click-through (klik ditangani wadahnya) sehingga tidak
-      // muncul di elementsFromPoint dan dulu ditolak di sini,
-      // strip jam tetap putih padahal halaman sudah blur+pudar
-      // full. Lapisan tertutup dibedakan dari opacity efektif/
-      // visibility/display di effectiveOpacity, bukan sentuhan.
+      // mencapai tepi atas viewport dan menerima sentuhan;
+      // lapisan tertutup (pointer-events:none) bukan backdrop.
       function reachesTop(el) {
         var rect = el.getBoundingClientRect
           ? el.getBoundingClientRect() : null;
         if (!rect || rect.top > 4) { return false; }
+        var style = window.getComputedStyle ? getComputedStyle(el) : null;
+        if (style && style.pointerEvents === 'none') { return false; }
         return true;
       }
-      // Warna pudar backdrop bisa datang dari backgroundColor,
-      // gradient di backgroundImage, atau pseudo-element
-      // ::before/::after (overlay blur sheet sering digambar
-      // di pseudo-element, backgroundColor wadahnya transparan
-      // sehingga deteksi lama melewatkannya, v1.1.54).
-      function gradientColorOf(image) {
-        if (!image || image === 'none') { return null; }
-        var re = /rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([0-9.]+)\\s*)?\\)/g;
-        var m;
-        var best = null;
-        while ((m = re.exec(String(image).toLowerCase())) !== null) {
-          var a = m[4] === undefined ? 1 : parseFloat(m[4]);
-          if (a >= 0.01 && (!best || a > best.a)) {
-            best = { r: +m[1], g: +m[2], b: +m[3], a: a };
-          }
-        }
-        return best;
-      }
-      function styleBackdropColor(style) {
-        if (!style) { return null; }
-        var candidates = [
-          parseColorAlpha(style.backgroundColor),
-          gradientColorOf(style.backgroundImage)
-        ];
-        var opaque = null;
-        for (var i = 0; i < candidates.length; i++) {
-          var c = candidates[i];
-          if (!c || c.a < 0.01) { continue; }
-          if (c.a < 0.95) { return c; }
-          if (!opaque) { opaque = c; }
-        }
-        return opaque;
-      }
       function backdropColorOf(el) {
-        if (!el || !window.getComputedStyle) { return null; }
-        var opacity = effectiveOpacity(el);
-        if (opacity <= 0.01) { return null; }
-        var styles = [getComputedStyle(el)];
-        try {
-          styles.push(getComputedStyle(el, '::before'));
-          styles.push(getComputedStyle(el, '::after'));
-        } catch (e) {}
-        var opaque = null;
-        var hasBlur = false;
-        for (var i = 0; i < styles.length; i++) {
-          var style = styles[i];
-          if (!style) { continue; }
-          var filter = String(style.backdropFilter ||
-            style.webkitBackdropFilter || '');
-          if (/blur\\(/.test(filter)) { hasBlur = true; }
-          var color = styleBackdropColor(style);
-          if (!color) { continue; }
-          // Alpha TARGET sesudah fade selesai (v1.1.55):
-          // overlay native dianimasikan ke target ini dari
-          // sinyal buka saja, tanpa sampling alpha per frame.
-          // Warna rgba tembus pandang: alpha-nya sendiri
-          // targetnya. Warna opak (backdrop Bootstrap hitam,
-          // opacity elemen yang dianimasikan ke 0,5): target
-          // pudar lazim 0,5.
-          var targetA = color.a < 0.95 ? color.a : 0.5;
-          color = { r: color.r, g: color.g, b: color.b,
-                    a: color.a * opacity, targetA: targetA };
-          if (color.a >= 0.005 && color.targetA < 0.95) {
-            return color;
-          }
-          if (color.a >= 0.95 && !opaque) { opaque = color; }
-        }
-        // Lapisan blur full-screen tanpa warna latar: halaman
-        // di belakangnya tetap tampak pudar/abu, strip jam
-        // diberi pudar slate setara supaya menyatu, bukan putih.
-        if (hasBlur && !opaque) {
-          return { r: 15, g: 23, b: 42, a: 0.5 * opacity,
-                   targetA: 0.5 };
-        }
-        return opaque;
+        var style = window.getComputedStyle ? getComputedStyle(el) : null;
+        if (!style) { return null; }
+        var color = parseColorAlpha(style.backgroundColor);
+        if (!color) { return null; }
+        color.a = color.a * effectiveOpacity(el);
+        return color.a >= 0.01 ? color : null;
       }
       // Elemen backdrop terakhir yang terbukti menggelapkan
       // strip (v1.1.53): selama transisi sheet/popup, alpha-nya
@@ -4647,9 +4076,7 @@ struct WebView: UIViewRepresentable {
           }
           if (!reachesTop(els[i])) { continue; }
           var color = backdropColorOf(els[i]);
-          if (color && color.targetA <= 0.92) {
-            cachedBackdropEl = els[i]; return color;
-          }
+          if (color) { cachedBackdropEl = els[i]; return color; }
         }
         return null;
       }
@@ -4677,7 +4104,7 @@ struct WebView: UIViewRepresentable {
           var rect = el.getBoundingClientRect
             ? el.getBoundingClientRect() : null;
           var color = backdropColorOf(el);
-          if (color && color.targetA < 0.95 && rect && vw > 0 && vh > 0 &&
+          if (color && color.a < 0.95 && rect && vw > 0 && vh > 0 &&
               rect.width >= vw * 0.8 && rect.height >= vh * 0.6 &&
               reachesTop(el)) {
             cachedBackdropEl = el;
@@ -4697,7 +4124,7 @@ struct WebView: UIViewRepresentable {
               mrect.height < vh * 0.6 || !reachesTop(modal)) {
             continue;
           }
-          return { r: 0, g: 0, b: 0, a: 0.5, targetA: 0.5 };
+          return { r: 0, g: 0, b: 0, a: 0.5 };
         }
         return null;
       }
@@ -4727,32 +4154,15 @@ struct WebView: UIViewRepresentable {
             continue;
           }
           var color = backdropColorOf(el);
-          var layer = el;
-          if (!color || color.a < 0.005 || color.targetA > 0.92) {
-            // Backdrop-nya bisa anak absolute inset-0 di dalam
-            // wadah fixed transparan (sheet bawah): wadahnya
-            // sendiri tidak berwarna, anaknya yang blur+pudar.
-            color = null;
-            var kids = el.querySelectorAll('*');
-            for (var k = 0; k < kids.length; k++) {
-              var kr = kids[k].getBoundingClientRect
-                ? kids[k].getBoundingClientRect() : null;
-              if (!kr || kr.width < vw * 0.9 ||
-                  kr.height < vh * 0.85 || kr.top > 4) { continue; }
-              if (!isVisible(kids[k])) { continue; }
-              var kc = backdropColorOf(kids[k]);
-              if (kc && kc.a >= 0.005 && kc.targetA <= 0.92) {
-                color = kc; layer = kids[k]; break;
-              }
-            }
-            if (!color) { continue; }
+          if (!color || color.a < 0.01 || color.a > 0.92) {
+            continue;
           }
           // Harus memuat kartu/dialog yang terlihat, bukan
           // sekadar lapisan gelap dekoratif.
           var card = el.querySelector(
             'button, input, select, textarea, a[href]');
           if (!card) { continue; }
-          cachedBackdropEl = layer;
+          cachedBackdropEl = el;
           return color;
         }
         return null;
@@ -4779,26 +4189,29 @@ struct WebView: UIViewRepresentable {
                 el === document.body) { continue; }
             var opacity = effectiveOpacity(el);
             if (opacity <= 0.01) { continue; }
-            var color = backdropColorOf(el);
+            var style = window.getComputedStyle
+              ? getComputedStyle(el) : null;
+            if (!style) { continue; }
+            var color = parseColorAlpha(style.backgroundColor);
             if (!color) { continue; }
-            var alpha = color.a;
+            var alpha = color.a * opacity;
             if (alpha >= 0.95) {
               if (!opaque) {
                 opaque = { r: color.r, g: color.g, b: color.b };
               }
               break;
             }
-            if (alpha < 0.005) { continue; }
+            if (alpha < 0.01) { continue; }
             var rect = el.getBoundingClientRect
               ? el.getBoundingClientRect() : null;
             var vh = window.innerHeight || 0;
             if (rect && rect.width >= vw * 0.8 &&
-                rect.height >= vh * 0.5 && rect.top <= 4) {
+                rect.height >= vh * 0.5 && rect.top <= 4 &&
+                style.pointerEvents !== 'none') {
               cachedBackdropEl = el;
               return {
                 backdrop: { r: color.r, g: color.g, b: color.b,
-                            a: alpha,
-                            targetA: color.targetA || alpha },
+                            a: alpha },
                 opaque: opaque
               };
             }
@@ -4818,15 +4231,10 @@ struct WebView: UIViewRepresentable {
         }
         var probe = topStack();
         if (probe && probe.backdrop) { return probe.backdrop; }
-        // Probe melihat header opak BUKAN bukti tidak ada
-        // backdrop (v1.1.54): backdrop click-through
-        // (pointer-events:none) atau pseudo-element tidak
-        // muncul di elementsFromPoint, jadi header opak yang
-        // sebenarnya sudah dipudarkan tetap terbaca pertama
-        // dan strip jam tertinggal putih. Detektor class/
-        // wadah di bawah tetap dijalankan; lapisan tertutup
-        // sudah disaring opacity efektif/visibility/ukuran,
-        // jadi deteksi tertinggal tidak menggelapkan strip.
+        // Probe melihat header opak di tepi atas tanpa lapisan
+        // gelap di atasnya: tidak ada popup yang menggelapkan
+        // strip, jangan percaya deteksi class yang tertinggal.
+        if (probe && probe.opaque) { return null; }
         return visibleBackdrop() || customOverlayBackdrop() ||
           openModal();
       }
@@ -4909,103 +4317,127 @@ struct WebView: UIViewRepresentable {
         var y = window.scrollY || document.documentElement.scrollTop || 0;
         return y < -2;
       }
-      // --- Popup buka/tutup saja (v1.1.55, cara lain) ---
-      // Cara lama menyampel warna/alpha backdrop dari JS per
-      // frame lalu mengganti warna strip native mengikuti
-      // sampel itu; di perangkat tetap terasa patah/delay
-      // walau sampelnya rapat, karena JS, bridge, dan render
-      // SwiftUI selalu tertinggal dari fade web. Sekarang JS
-      // hanya melaporkan popup BUKA atau TUTUP beserta
-      // warna+alpha TARGET backdrop sekali per perubahan
-      // keadaan; lapisan pudar native di atas strip+header
-      // dianimasikan SwiftUI sendiri 60fps seirama fade popup.
-      var modalOpenState = false;
-      var modalStateChangedAt = 0;
-      // Sesudah ketukan penutup, backdrop yang sedang fade-out
-      // tidak boleh membuka lagi overlay native; penekanan
-      // dibuka lagi hanya bila sesudah 450ms popup ternyata
-      // tetap terbuka (validasi form).
-      var modalClosingUntil = 0;
-      var modalCheckTimers = [];
-      function scheduleModalChecks(delays) {
-        modalCheckTimers.forEach(function (t) {
-          clearTimeout(t);
-        });
-        modalCheckTimers = delays.map(function (delay) {
-          return setTimeout(function () { sendNow(); }, delay);
-        });
-      }
       function send() {
-        // Throttle ringan 60ms + dedupe di sendNow: mutasi
-        // selama fade popup tidak memicu pemindaian beruntun
-        // yang merebut main thread dari animasi sheet.
+        // Selama transisi sheet/popup, sampler rAF ringan di
+        // bawah yang melaporkan alpha backdrop; pemindaian
+        // penuh dari mutasi/timer ditahan sampai transisi
+        // selesai supaya tidak merebut main thread dari
+        // animasi transform/opacity sheet (v1.1.53).
+        if (Date.now() < transitionUntil) { return; }
         var now = Date.now();
         if (sendTimer) { return; }
-        if (now - lastSendAt >= 60) {
+        if (now - lastSendAt >= 16) {
           lastSendAt = now;
-          sendNow();
+          sendNow(false);
           return;
         }
         sendTimer = setTimeout(function () {
           sendTimer = null;
           lastSendAt = Date.now();
-          sendNow();
-        }, 60 - (now - lastSendAt));
+          sendNow(false);
+        }, 16 - (now - lastSendAt));
       }
-      function sendNow(forceClosed) {
+      var cachedTheme = null;
+      var lastFullScanAt = 0;
+      var prevBackdropAlpha = 0;
+      function quantizeBackdrop(backdrop) {
+        if (!backdrop) { return null; }
+        var a = Math.round(backdrop.a * 100) / 100;
+        if (a < 0.01) { return null; }
+        return { r: backdrop.r, g: backdrop.g, b: backdrop.b, a: a };
+      }
+      function sendNow(fast) {
         if (pullIsFrozen()) { return; }
-        var preference = themePreference();
-        var dark = detectDark();
-        var found = forceClosed ? null : modalBackdrop();
-        var header = headerColor();
-        if (!headerFound) {
-          var probe = topStack();
-          if (probe && probe.opaque) { header = probe.opaque; }
+        var preference, dark, header, backdrop;
+        if (fast && cachedTheme && cachedBackdropEl &&
+            cachedBackdropEl.isConnected) {
+          // Jalur cepat transisi: hanya baca warna/opacity
+          // elemen backdrop ter-cache (tanpa layout/rect,
+          // tanpa probe, tanpa pindai header/tema). Alpha
+          // dikuantisasi 0,01 supaya laporan ke native dan
+          // render ulang SwiftUI tidak berjalan 60x/detik.
+          preference = cachedTheme.preference;
+          dark = cachedTheme.dark;
+          header = cachedTheme.header;
+          backdrop = quantizeBackdrop(
+            backdropColorOf(cachedBackdropEl));
+        } else {
+          if (fast && Date.now() - lastFullScanAt < 100) {
+            return;
+          }
+          lastFullScanAt = Date.now();
+          preference = themePreference();
+          dark = detectDark();
+          backdrop = quantizeBackdrop(modalBackdrop());
+          header = headerColor();
+          if (!headerFound) {
+            var probe = topStack();
+            if (probe && probe.opaque) { header = probe.opaque; }
+          }
+          cachedTheme = { preference: preference, dark: dark,
+                          header: header };
+          if (backdrop && cachedBackdropEl &&
+              Date.now() < transitionUntil) {
+            promoteSheet(cachedBackdropEl);
+          }
         }
-        // Alpha yang sudah jauh di bawah target saat popup
-        // tercatat terbuka = sedang fade-out (ditutup
-        // programatik/geser), laporkan tutup sekarang supaya
-        // overlay native memudar keluar barengan, bukan
-        // menunggu backdrop hilang total.
-        // Rasio alpha rendah hanya berarti fade-out bila
-        // popup sudah terbuka melewati fade-in-nya (>650ms);
-        // di awal fade-in alpha memang masih jauh di bawah
-        // target dan tidak boleh terbaca sebagai tutup
-        // (overlay akan berkedip buka-tutup-buka).
-        var open = !!found && Date.now() >= modalClosingUntil &&
-          !(modalOpenState && found.targetA &&
-            Date.now() - modalStateChangedAt > 650 &&
-            found.a < found.targetA * 0.6);
-        if (open && cachedBackdropEl) {
-          promoteSheet(cachedBackdropEl);
-        }
-        if (!open) { demoteSheet(); }
-        var backdrop = open ? {
-          r: found.r, g: found.g, b: found.b,
-          a: Math.round((found.targetA || found.a) * 20) / 20
-        } : null;
-        if (open !== modalOpenState) {
-          modalOpenState = open;
-          modalStateChangedAt = Date.now();
-        }
-        var key = (preference || 'unknown') + '|' + dark + '|' +
-          (backdrop
-            ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b +
-              ',' + backdrop.a.toFixed(2)
-            : 'none') + '|' + (header
-            ? header.r + ',' + header.g + ',' + header.b : 'none');
+        var alpha = backdrop ? backdrop.a : 0;
+        var alphaChanged = Math.abs(alpha - prevBackdropAlpha) > 0.01;
+        prevBackdropAlpha = alpha;
+        var key = (preference || 'unknown') + '|' + dark + '|' + (backdrop
+          ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
+            backdrop.a.toFixed(2)
+          : 'none') + '|' + (header
+          ? header.r + ',' + header.g + ',' + header.b : 'none');
         if (key !== lastSent) {
           lastSent = key;
           try {
             window.webkit.messageHandlers.theme.postMessage({
               preference: preference,
               dark: dark,
-              modalOpen: open,
+              modalOpen: !!backdrop,
               backdrop: backdrop,
               header: header
             });
           } catch (e) {}
         }
+        // Backdrop yang alpha-nya sedang bergerak (sheet
+        // dibuka programatik tanpa ketukan) mulai dilacak
+        // per frame sampai fade selesai.
+        if (alphaChanged && !endingTransition &&
+            Date.now() >= transitionUntil) {
+          trackTransition();
+        }
+      }
+      // Pelacak transisi sheet/popup (v1.1.53): dulu alpha
+      // backdrop disampel timer 0/16/32/...ms dan tiap sampel
+      // menjalankan pemindaian penuh (probe tiga titik,
+      // effectiveOpacity banyak elemen, headerColor) di main
+      // thread yang sama dengan animasi sheet, sehingga
+      // geser/fade sheet patah. Sekarang satu rAF membaca
+      // elemen backdrop ter-cache saja; strip tetap memudar
+      // barengan backdrop, sheet tetap mulus. Sesudah
+      // transisi, satu pemindaian penuh merekonsiliasi.
+      var transitionUntil = 0;
+      var transitionRaf = null;
+      var endingTransition = false;
+      function trackTransition() {
+        transitionUntil = Date.now() + 650;
+        if (cachedBackdropEl) { promoteSheet(cachedBackdropEl); }
+        if (transitionRaf) { return; }
+        var step = function () {
+          transitionRaf = null;
+          sendNow(true);
+          if (Date.now() < transitionUntil) {
+            transitionRaf = window.requestAnimationFrame(step);
+          } else {
+            demoteSheet();
+            endingTransition = true;
+            sendNow(false);
+            endingTransition = false;
+          }
+        };
+        transitionRaf = window.requestAnimationFrame(step);
       }
       // Optimisasi v1.1.38: mutasi DOM yang tidak menyangkut
       // tema/modal/backdrop (heartbeat stok/harga POS, timer,
@@ -5096,16 +4528,14 @@ struct WebView: UIViewRepresentable {
         // mengikuti pudarnya bertahap, bukan melompat di akhir
         // (v1.1.50). send() dedupe, jadi sampel yang tidak
         // berubah tidak terkirim.
-        // Ketukan: periksa keadaan popup pada 16/90/380ms
-        // (tiga pemindaian, bukan sampling per frame) supaya
-        // popup yang baru fade-in terdeteksi di awal fade dan
-        // overlay native mulai memudar hampir barengan.
-        // Ketukan penutup yang jelas (Tutup/Batal/X/backdrop
-        // itu sendiri) saat popup terbuka langsung melaporkan
-        // tutup: overlay native fade-out seirama sheet, tidak
-        // menunggu backdrop hilang. Bila ternyata popup tetap
-        // terbuka (validasi), pemeriksaan 380ms membukanya lagi.
+        function sendDuringTransition() {
+          trackTransition();
+        }
         document.addEventListener('click', function (e) {
+          // Ketukan Kamera/Ambil Ulang membuka kamera native
+          // full-screen: sampel fade tidak relevan dan pemindaian
+          // backdrop beruntun hanya menambah jeda transisi
+          // kamera (v1.1.51).
           var t = e && e.target;
           var btn = t && t.closest ? t.closest('button, a') : null;
           var label = btn
@@ -5114,32 +4544,10 @@ struct WebView: UIViewRepresentable {
           if (label === 'Kamera' || label === 'Ambil Ulang') {
             return;
           }
-          var aria = btn
-            ? String(btn.getAttribute('aria-label') || '') : '';
-          var dismiss = btn && (btn.hasAttribute('data-dismiss') ||
-            btn.hasAttribute('data-bs-dismiss'));
-          var closeIntent = dismiss ||
-            /^(tutup|batal|close|cancel|×|x)$/i.test(label) ||
-            /tutup|close/i.test(aria) ||
-            (cachedBackdropEl && t === cachedBackdropEl);
-          if (closeIntent && modalOpenState) {
-            modalClosingUntil = Date.now() + 450;
-            sendNow(true);
-            scheduleModalChecks([500]);
-            return;
-          }
-          scheduleModalChecks([16, 90, 380]);
+          sendDuringTransition();
         }, true);
         document.addEventListener('keydown', function (e) {
-          if (e && e.key === 'Escape') {
-            if (modalOpenState) {
-              modalClosingUntil = Date.now() + 450;
-              sendNow(true);
-              scheduleModalChecks([500]);
-            } else {
-              scheduleModalChecks([90, 380]);
-            }
-          }
+          if (e && e.key === 'Escape') { sendDuringTransition(); }
         }, true);
         document.addEventListener('touchstart', function (e) {
           var y = window.scrollY ||
@@ -5177,13 +4585,6 @@ struct WebView: UIViewRepresentable {
         start();
       }
       window.addEventListener('load', send);
-      // Rekonsiliasi berkala (v1.1.54): sheet yang dibuka
-      // tanpa ketukan/mutasi yang terbaca tetap membuat strip
-      // menyatu backdrop paling lambat 2 detik kemudian;
-      // dedupe membuat laporan yang sama tidak terkirim.
-      setInterval(function () {
-        if (!document.hidden) { send(); }
-      }, 5000);
     })();
     """
 
@@ -5200,8 +4601,6 @@ struct WebView: UIViewRepresentable {
       window.__semogaHeaderInstalled = true;
       var lastSent = '';
       var decided = false;
-      var decidedLayout = null;
-      var brandCheckedFinal = false;
       var cachedHeader = null;
       var cachedBrand = null;
       var cachedMobileHeader = null;
@@ -5223,7 +4622,7 @@ struct WebView: UIViewRepresentable {
       // sehingga lonceng/avatar terasa tidak merespons padahal dropdown-nya
       // terbuka di belakang header native.
       var css = [
-        'html.semoga-header-pending .main-header, html.semoga-header-pending .brand-link, html.semoga-header-pending .mobile-header, html.semoga-header-pending .app-header, html.semoga-header-pending .topbar, html.semoga-header-pending .top-bar { visibility: hidden !important; }',
+        'html.semoga-header-pending .main-header, html.semoga-header-pending .brand-link { visibility: hidden !important; }',
         'html.semoga-native-header .semoga-hidden-web-header { height: 0 !important; min-height: 0 !important; max-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0 !important; border-bottom: 0 !important; overflow: visible !important; visibility: hidden !important; pointer-events: none !important; }',
         'html.semoga-native-header .semoga-hidden-web-header .dropdown-menu { visibility: visible !important; pointer-events: auto !important; z-index: 1050 !important; top: 58px !important; max-height: calc(100vh - 70px) !important; overflow-y: auto !important; }',
         'html.semoga-native-header .semoga-hidden-brand { display: none !important; }',
@@ -5239,13 +4638,14 @@ struct WebView: UIViewRepresentable {
         (document.head || document.documentElement).appendChild(style);
       }
       installStyle();
-      // Pengaman lebih singkat (v1.1.62): bila halaman ternyata
-      // memakai header web kompleks, segera pulihkan begitu
-      // DOMContentLoaded (atau maksimal 800 ms).
+      // Selama belum diputuskan, header AdminLTE disembunyikan sesaat
+      // (visibility saja) supaya tidak berkedip di bawah header native.
+      // Keputusan diambil begitu header terdeteksi atau DOMContentLoaded;
+      // pengaman waktu di bawah memastikan class ini tidak pernah menetap.
       document.documentElement.classList.add('semoga-header-pending');
       setTimeout(function () {
         document.documentElement.classList.remove('semoga-header-pending');
-      }, 800);
+      }, 1500);
 
       function textOf(el) {
         return ((el && el.textContent) || '').replace(/\\s+/g, ' ').trim();
@@ -5274,11 +4674,6 @@ struct WebView: UIViewRepresentable {
       }
       function findBrandLink() {
         if (cachedBrand && cachedBrand.isConnected) { return cachedBrand; }
-        // Hasil negatif sesudah DOM lengkap di-cache (v1.1.58):
-        // halaman mobile tanpa brand dulu memindai SEMUA tautan
-        // + textContent-nya di setiap detect() (DOMContentLoaded,
-        // load, mutasi tema) — beban parse yang tidak perlu.
-        if (brandCheckedFinal) { return null; }
         var el = document.querySelector('a.brand-link, .brand-link');
         if (el) { cachedBrand = el; return el; }
         var links = document.querySelectorAll('a');
@@ -5508,27 +4903,19 @@ struct WebView: UIViewRepresentable {
         var html = document.documentElement;
         html.classList.remove('semoga-header-pending');
         if ((layout === 'main' || layout === 'mobileNative') && header) {
-          if (!html.classList.contains('semoga-native-header')) {
-            html.classList.remove('semoga-web-header');
-            html.classList.add('semoga-native-header');
-          }
-          if (!header.classList.contains('semoga-hidden-web-header')) {
-            header.classList.add('semoga-hidden-web-header');
-          }
+          html.classList.remove('semoga-web-header');
+          html.classList.add('semoga-native-header');
+          header.classList.add('semoga-hidden-web-header');
           // Brand link di luar sidebar (tampil di kiri atas pada layout
           // utama) ikut disembunyikan; brand di dalam sidebar/drawer
           // dibiarkan supaya drawer tetap utuh.
           var brand = layout === 'main' ? findBrandLink() : null;
           if (brand && !(brand.closest && brand.closest('.main-sidebar, aside'))) {
-            if (!brand.classList.contains('semoga-hidden-brand')) {
-              brand.classList.add('semoga-hidden-brand');
-            }
+            brand.classList.add('semoga-hidden-brand');
           }
         } else {
-          if (!html.classList.contains('semoga-web-header')) {
-            html.classList.remove('semoga-native-header');
-            html.classList.add('semoga-web-header');
-          }
+          html.classList.remove('semoga-native-header');
+          html.classList.add('semoga-web-header');
           var hidden = document.querySelectorAll('.semoga-hidden-web-header, .semoga-hidden-brand');
           for (var i = 0; i < hidden.length; i++) {
             hidden[i].classList.remove('semoga-hidden-web-header');
@@ -5539,16 +4926,6 @@ struct WebView: UIViewRepresentable {
 
       function detect(final) {
         installStyle();
-        // Layout mobile/login yang sudah diputuskan tidak
-        // berubah tanpa navigasi (v1.1.58): detect ulang dari
-        // load/mutasi tema tidak perlu memindai header/brand/
-        // semua tautan lagi. Layout main/mobileNative tetap
-        // dideteksi ulang untuk bell/avatar/judul terbaru.
-        if (final && decided &&
-            (decidedLayout === 'mobile' ||
-             decidedLayout === 'login')) {
-          return decidedLayout;
-        }
         var header = findMainHeader();
         var bell = header ? findBell(header) : null;
         var avatarImg = header ? findAvatarImg(header) : null;
@@ -5558,9 +4935,8 @@ struct WebView: UIViewRepresentable {
         if (header && (bell || avatarImg || brand)) {
           layout = 'main';
         } else if (!final) {
-          // DOM belum lengkap: tunggu DOMContentLoaded untuk mobileNative
-          // supaya tombol & judul header ter-parse utuh dan header tidak
-          // berkedip/ngerefresh dua kali (v1.1.64).
+          // DOM belum lengkap: jangan putuskan mobile/login terlalu dini,
+          // header utama bisa saja belum ter-parse.
           return;
         } else if (document.querySelector('input[type="password"]') ||
             (document.querySelector('input[placeholder*="PIN" i], input[placeholder*="pin"], input[name*="pin" i], input[id*="pin" i]') &&
@@ -5582,8 +4958,6 @@ struct WebView: UIViewRepresentable {
         }
 
         decided = true;
-        decidedLayout = layout;
-        if (final && !brand) { brandCheckedFinal = true; }
         applyLayout(layout, header);
 
         var title = 'SEMOGA MAKMUR PART';
@@ -5658,14 +5032,7 @@ struct WebView: UIViewRepresentable {
             function (cb) { setTimeout(cb, 16); };
           raf(function () {
             earlyQueued = false;
-            // Hanya deteksi dini bila header utama benar-benar
-            // sudah ter-parse (v1.1.58): detect(false) penuh
-            // tiap frame selama parse (pindai header/brand/
-            // semua tautan) membebani first paint halaman
-            // mobile yang tidak punya .main-header sama sekali.
-            if (!decided && document.querySelector('.main-header')) {
-              detect(false);
-            }
+            if (!decided) { detect(false); }
             if (decided && earlyObserver) {
               earlyObserver.disconnect();
             }
@@ -5689,14 +5056,17 @@ struct WebView: UIViewRepresentable {
         var timer = null;
         function schedule() {
           if (timer) { clearTimeout(timer); }
-          timer = setTimeout(function () { detect(true); }, 1000);
+          timer = setTimeout(function () { detect(true); }, 600);
         }
         try {
           var observer = new MutationObserver(schedule);
           if (layout === 'main' && cachedHeader) {
-            observer.observe(cachedHeader, { childList: true, subtree: true });
+            observer.observe(cachedHeader, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'src'] });
           }
-          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+          if (layout === 'mobileNative' && cachedMobileHeader) {
+            observer.observe(cachedMobileHeader, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'src'] });
+          }
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
         } catch (e) {}
       }
       if (document.readyState === 'loading') {
@@ -6422,11 +5792,7 @@ struct WebView: UIViewRepresentable {
             active: markedActive >= 0 ? i === markedActive
                     : (bestScore >= 0 ? i === bestIndex
                                       : hasActiveMark(itemEls[i])),
-            badge: badgeOf(itemEls[i]),
-            // Menu ber-data-nav (mis. Dropship) handler-nya
-            // membuka popup, bukan navigasi: pool keep-alive
-            // v1.1.59 tidak boleh membypass klik aslinya.
-            dataNav: itemEls[i].getAttribute('data-nav') || ''
+            badge: badgeOf(itemEls[i])
           });
         }
         return items;
@@ -6817,9 +6183,7 @@ struct WebView: UIViewRepresentable {
       // Detak penyembuh: keadaan fokus/keyboard yang macet
       // (elemen hilang via PJAX, bfcache, baseline viewport) pulih
       // sendiri paling lambat 1 detik.
-      setInterval(function () {
-        if (!document.hidden) { detect(); }
-      }, 2500);
+      setInterval(function () { detect(); }, 1000);
       window.addEventListener('pageshow', function () {
         lastSent = '';
         scheduleDetect(0);
@@ -6891,25 +6255,40 @@ struct WebView: UIViewRepresentable {
     (function () {
       if (window.__semogaPrefetchInstalled) { return; }
       window.__semogaPrefetchInstalled = true;
-      // Prefetch hemat (v1.1.57). Cara lama (v1.1.44) justru
-      // memperlambat: tiap halaman selesai dimuat, ia
-      // me-fetch ulang sampai 60 aset statis (CSS/JS/gambar)
-      // untuk Cache Storage yang tidak pernah dipakai
-      // WKWebView menyajikan halaman, plus fetch HTML penuh
-      // sampai 8 halaman menu navbar. Semua itu berebut
-      // koneksi/CPU/server PHP dengan ketukan menu berikutnya
-      // — persis yang membuat pindah menu terasa kalah ngebut
-      // dari PWA. Sekarang tidak ada fetch latar belakang:
-      // hanya <link rel=prefetch> (prioritas terendah, browser
-      // yang mengatur, dibatalkan sendiri bila navigasi
-      // sungguhan jalan) untuk halaman menu navbar saat idle
-      // dan tautan yang disentuh, plus preconnect ke origin
-      // lintas-domain yang sudah dipakai halaman ini supaya
-      // halaman berikutnya tidak membayar DNS/TLS lagi.
-      // Navigasi sungguhan selalu memuat dari server
-      // mengikuti header cache-nya: data tetap fresh.
       var BLOCKED = ['logout', 'keluar', 'delete', 'hapus',
                      'sign-out', 'signout'];
+      var STATIC_RE =
+        /\\.(css|js|mjs|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf)(\\?|$)/i;
+      // --- Aset statis stale-while-revalidate ---
+      function cacheStaticAssets() {
+        if (!window.caches) { return; }
+        try {
+          var urls = [];
+          var seen = {};
+          document.querySelectorAll(
+            'link[rel="stylesheet"][href], script[src], img[src]'
+          ).forEach(function (el) {
+            var u = el.href || el.src || '';
+            if (!u || seen[u] || !STATIC_RE.test(u)) { return; }
+            seen[u] = true;
+            urls.push(u);
+          });
+          if (!urls.length) { return; }
+          caches.open('wms-static-v1').then(function (cache) {
+            urls.slice(0, 60).forEach(function (u) {
+              cache.match(u).then(function (hit) {
+                // Selalu revalidate di latar belakang.
+                fetch(u, { credentials: 'same-origin' })
+                  .then(function (res) {
+                    if (res && res.ok) { cache.put(u, res.clone()); }
+                  }).catch(function () {});
+                return hit;
+              }).catch(function () {});
+            });
+          }).catch(function () {});
+        } catch (e) {}
+      }
+      // --- Prefetch halaman menu navbar role ---
       var warmed = {};
       function warmPage(href) {
         if (!href || warmed[href]) { return; }
@@ -6923,46 +6302,32 @@ struct WebView: UIViewRepresentable {
         try {
           var link = document.createElement('link');
           link.rel = 'prefetch';
-          link.as = 'document';
           link.href = href;
           document.head.appendChild(link);
         } catch (e) {}
-      }
-      function preconnectOrigins() {
+        // fetch menghangatkan koneksi + cache HTTP server;
+        // hasil HTML-nya tidak dipakai sebagai data final.
         try {
-          var seen = {};
-          var entries = performance.getEntriesByType
-            ? performance.getEntriesByType('resource') : [];
-          for (var i = 0; i < entries.length; i++) {
-            var origin = '';
-            try {
-              origin = new URL(entries[i].name).origin;
-            } catch (e) {}
-            if (!origin || origin === window.location.origin ||
-                seen[origin]) { continue; }
-            seen[origin] = true;
-            var link = document.createElement('link');
-            link.rel = 'preconnect';
-            link.href = origin;
-            link.crossOrigin = 'anonymous';
-            document.head.appendChild(link);
-          }
+          fetch(href, { credentials: 'same-origin',
+                        cache: 'default',
+                        headers: { 'X-Semoga-Prefetch': '1' } })
+            .then(function (r) { return r && r.text(); })
+            .catch(function () {});
         } catch (e) {}
       }
       var ran = false;
       function run() {
         if (ran) { return; }
         ran = true;
-        preconnectOrigins();
+        cacheStaticAssets();
         var links = document.querySelectorAll(
           'nav.mobile-bottom-nav a[href]');
         for (var i = 0; i < links.length && i < 8; i++) {
           warmPage(links[i].href || '');
         }
       }
-      // Sentuh tautan = niat pindah: prefetch halaman itu
-      // seketika (prioritas rendah, tanpa fetch duplikat yang
-      // berebut dengan navigasi sungguhannya).
+      // Sentuh menu = niat pindah: hangatkan halaman itu
+      // seketika, sebelum ketukan selesai.
       document.addEventListener('pointerdown', function (e) {
         var a = e.target && e.target.closest
           ? e.target.closest('a[href]') : null;
@@ -6970,9 +6335,9 @@ struct WebView: UIViewRepresentable {
       }, true);
       function schedule() {
         if (window.requestIdleCallback) {
-          window.requestIdleCallback(run, { timeout: 2000 });
+          window.requestIdleCallback(run, { timeout: 1500 });
         } else {
-          setTimeout(run, 1000);
+          setTimeout(run, 800);
         }
       }
       if (document.readyState === 'complete') { schedule(); }
@@ -8476,29 +7841,17 @@ struct WebView: UIViewRepresentable {
           childList: true, subtree: true
         });
       }
-      // Instance yang dibuat sebelum skrip penuh tiba dicatat
-      // stub peta (v1.1.57); daftarkan sekarang supaya pusat/
-      // zoom/marker-nya persis seperti tangkapan langsung.
-      try {
-        var pendingMaps = window.__semogaMapPending;
-        if (pendingMaps) {
-          (pendingMaps.maps || []).forEach(function (item) {
-            register(item.el, item.map, item.kind);
-          });
-          (pendingMaps.markers || []).forEach(function (item) {
-            capturedMarkers.push(item);
-          });
-          window.__semogaMapPending = null;
-        }
-      } catch (e) {}
       setInterval(function () {
-        // Halaman tanpa peta tidak dipindai berkala sama
-        // sekali (v1.1.57; sebelumnya querySelector kontainer
-        // tetap jalan tiap 700ms di semua halaman). Mutasi
-        // node peta baru tertangkap observer di atas, dan
-        // stub peta memuat skrip ini begitu kontainer muncul.
-        if (document.hidden) { return; }
-        if (!Object.keys(entries).length) { return; }
+        // Optimisasi v1.1.38: halaman tanpa peta tidak
+        // dipindai berkala; mutasi node peta baru tetap
+        // tertangkap observer di atas.
+        if (!Object.keys(entries).length &&
+            !document.querySelector(
+              '.leaflet-container, .maplibregl-map, #sales-map, ' +
+              '#liveMap, #trip-map, ' +
+              'iframe[src*="openstreetmap"]')) {
+          return;
+        }
         syncAll(false);
       }, 700);
       if (document.readyState === 'loading') {
@@ -8514,22 +7867,6 @@ struct WebView: UIViewRepresentable {
                              CLLocationManagerDelegate {
         weak var webView: WKWebView?
         var loadedURL: URL?
-        /// Halaman ini yang sedang tampil (v1.1.59 keep-alive
-        /// ala Shisen): hanya halaman aktif yang boleh
-        /// memunculkan scanner/kamera/picker/dialog/peta dan
-        /// melaporkan keadaan ke chrome native. Halaman menu
-        /// lain dipertahankan hidup di latar belakang.
-        var isActivePage = true
-        /// Kapan halaman ini terakhir selesai dimuat, untuk
-        /// memutuskan refresh latar belakang saat ditampilkan
-        /// lagi supaya data tetap fresh.
-        private(set) var lastFinishedAt: Date?
-        /// Hook pool: halaman selesai/gagal dimuat (antrean
-        /// prewarm menu, tukar halaman pending, dsb).
-        var onPageFinished: ((Bool) -> Void)?
-        var isPresentingNative: Bool {
-            scannerPresented || photoCameraPresented
-        }
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
         private let onThemeColor: (Bool, UIColor?, UIColor?, String?) -> Void
@@ -8547,7 +7884,7 @@ struct WebView: UIViewRepresentable {
         /// supaya tidak ada flash putih/lompatan seperti di browser.
         private var snapshotOverlay: UIView?
         private var snapshotTimeout: DispatchWorkItem?
-        private(set) var hasLoadedPage = false
+        private var hasLoadedPage = false
         private var shouldSnapshotNextNavigation = false
         /// Snapshot khusus reload/tarik refresh (v1.1.49): ditahan
         /// sampai halaman baru benar-benar tampil, bukan dilepas
@@ -8577,11 +7914,6 @@ struct WebView: UIViewRepresentable {
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
         private var warmedPhotoCamera: NativePhotoCameraViewController?
-        /// Kamera foto yang sedang tampil; callback hanya
-        /// diterima dari kamera ini, callback basi sesi lama
-        /// tidak boleh membersihkan sesi baru (v1.1.56).
-        private weak var presentedPhotoCamera:
-            NativePhotoCameraViewController?
 
         // MARK: Passkey/WebAuthn native Face ID (v1.1.27)
         private let passkeyAuthenticator = NativePasskeyAuthenticator()
@@ -8651,62 +7983,6 @@ struct WebView: UIViewRepresentable {
             self.onBottomBarState = onBottomBarState
         }
 
-        /// Halaman menu disembunyikan (pindah tab): hentikan
-        /// kerja latar yang boros/berbahaya — watch GPS dan
-        /// overlay peta native tidak boleh jalan di halaman
-        /// yang tidak tampil. Keadaan halaman (scroll, form,
-        /// popup) sendiri dipertahankan apa adanya.
-        func suspendBackgroundWork() {
-            nativeMapManager.clearAll()
-            resetGeolocationState()
-            // Ringan (v1.1.60): kamera hangat halaman yang
-            // disembunyikan dibuang (sesi AVCapture tidak
-            // boleh hidup di latar) dan overlay snapshot
-            // dibersihkan, supaya RAM/CPU halaman latar
-            // benar-benar lepas.
-            if let warmed = warmedPhotoCamera {
-                warmedPhotoCamera = nil
-                warmed.discardPrewarm()
-            }
-            removeSnapshotOverlay(animated: false)
-        }
-
-        /// Tandai halaman basi (login/logout di halaman
-        /// lain): refresh latar belakang wajib jalan saat
-        /// halaman ini ditampilkan lagi.
-        func markStale() {
-            lastFinishedAt = nil
-        }
-
-        /// Refresh data lunak (v1.1.61) berhasil tanpa muat
-        /// ulang rangka: halaman dianggap fresh lagi.
-        func markRefreshed() {
-            lastFinishedAt = Date()
-        }
-
-        /// Reload khusus refresh data latar (v1.1.61) tidak
-        /// boleh ditahan snapshot: rangka tampil dari cache
-        /// halaman yang sama dan data fresh melukis
-        /// progresif, bukan menunggu didFinish + poll.
-        private var suppressNextReloadSnapshot = false
-        func reloadForDataRefresh() {
-            suppressNextReloadSnapshot = true
-            removeSnapshotOverlay(animated: false)
-            webView?.reload()
-        }
-
-        /// Muat ulang akar menu di webview ini (pengguna
-        /// mengetuk menu yang halamannya sudah bergeser ke
-        /// detail). Tanpa snapshot penahan (v1.1.61):
-        /// konten akar melukis progresif seketika mengikuti
-        /// ketukan, snapshot lama membuat konten terasa
-        /// tertinggal dari pill navbar.
-        func loadMenuRoot(_ url: URL) {
-            shouldSnapshotNextNavigation = false
-            removeSnapshotOverlay(animated: false)
-            webView?.load(URLRequest(url: url))
-        }
-
         // MARK: - Navigasi
 
         func webView(_ webView: WKWebView,
@@ -8719,10 +7995,8 @@ struct WebView: UIViewRepresentable {
             let scheme = url.scheme?.lowercased() ?? ""
 
             // Skema non-web (tel:, mailto:, whatsapp:, dsb) -> aplikasi luar.
-            // Halaman menu yang dipertahankan hidup di latar
-            // belakang tidak boleh membuka aplikasi luar.
             if scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob" && scheme != "data" {
-                if isActivePage { UIApplication.shared.open(url) }
+                UIApplication.shared.open(url)
                 decisionHandler(.cancel)
                 return
             }
@@ -8730,7 +8004,7 @@ struct WebView: UIViewRepresentable {
             // Link wa.me / api.whatsapp.com -> buka WhatsApp, jangan di dalam webview.
             if let host = url.host?.lowercased(),
                host == "wa.me" || host.hasSuffix(".whatsapp.com") || host == "whatsapp.com" {
-                if isActivePage { UIApplication.shared.open(url) }
+                UIApplication.shared.open(url)
                 decisionHandler(.cancel)
                 return
             }
@@ -8771,13 +8045,7 @@ struct WebView: UIViewRepresentable {
                     // snapshot dan laporan tema dibekukan selama
                     // tarikan (v1.1.46).
                     shouldSnapshotNextNavigation = false
-                    if suppressNextReloadSnapshot {
-                        suppressNextReloadSnapshot = false
-                        removeSnapshotOverlay(animated: false)
-                    } else {
-                        showSnapshotOverlay(of: webView,
-                                            isReload: true)
-                    }
+                    showSnapshotOverlay(of: webView, isReload: true)
                 default:
                     break
                 }
@@ -8851,15 +8119,12 @@ struct WebView: UIViewRepresentable {
             // laporan pengguna. Snapshot reload ditahan sampai
             // didFinish + pemeriksaan kesiapan konten.
             if snapshotOverlay != nil, !snapshotIsReload {
-                // Konten seketika (v1.1.61): snapshot dilepas
-                // tepat di commit, tanpa poll readyState.
-                // Poll v1.1.58 menahan konten lama sampai
-                // dokumen interactive sehingga konten terasa
-                // tertinggal dari pill navbar yang sudah
-                // berpindah; header web sudah disembunyikan
-                // bridge sejak documentStart, jadi tidak ada
-                // kedip header yang perlu ditunggu.
-                fadeOutSnapshotOverlay()
+                snapshotTimeout?.cancel()
+                let fade = DispatchWorkItem { [weak self] in
+                    self?.fadeOutSnapshotOverlay()
+                }
+                snapshotTimeout = fade
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: fade)
             }
         }
 
@@ -8879,8 +8144,6 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             hasLoadedPage = true
-            lastFinishedAt = Date()
-            onPageFinished?(true)
             if snapshotOverlay != nil, snapshotIsReload {
                 // Halaman baru selesai dimuat, tapi belum tentu
                 // sudah ter-render/berisi (data bisa menyusul
@@ -8891,39 +8154,6 @@ struct WebView: UIViewRepresentable {
                 fadeOutSnapshotOverlay()
             }
             onLoadSuccess()
-        }
-
-        /// Kesiapan halaman tujuan pindah menu (v1.1.58):
-        /// snapshot halaman lama baru memudar bila dokumen
-        /// sudah interactive/complete (header bridge sudah
-        /// memutuskan layout di DOMContentLoaded, jadi header
-        /// web tidak sempat berkedip di bawah header native).
-        private func pollMenuSnapshotReady(attempt: Int) {
-            guard snapshotOverlay != nil, !snapshotIsReload else {
-                return
-            }
-            guard let webView = webView else {
-                fadeOutSnapshotOverlay()
-                return
-            }
-            webView.evaluateJavaScript(
-                "document.readyState") { [weak self] result, _ in
-                guard let self = self,
-                      self.snapshotOverlay != nil,
-                      !self.snapshotIsReload else { return }
-                let ready = (result as? String) != "loading"
-                if ready || attempt >= 18 {
-                    self.fadeOutSnapshotOverlay()
-                    return
-                }
-                let poll = DispatchWorkItem { [weak self] in
-                    self?.pollMenuSnapshotReady(
-                        attempt: attempt + 1)
-                }
-                self.snapshotReadyPoll = poll
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + 0.05, execute: poll)
-            }
         }
 
         /// Pemeriksaan kesiapan halaman sesudah reload (v1.1.49):
@@ -8955,19 +8185,16 @@ struct WebView: UIViewRepresentable {
                 var ready = false
                 if let value = result as? String {
                     let parts = value.split(separator: "|")
-                    if parts.count == 2,
-                       parts[0] != "loading",
+                    if parts.count == 2, parts[0] == "complete",
                        let textLength = Int(parts[1]) {
                         ready = textLength >= 20
                     }
                 }
                 let streak = ready ? readyStreak + 1 : 0
-                // Konten seketika (v1.1.61): cukup dokumen
-                // interactive + teks tampil, sekali cek.
-                // Menunggu complete + dua streak v1.1.49
-                // menahan konten fresh di belakang snapshot
-                // lama berdetik-detik.
-                if streak >= 1 || attempt >= 40 {
+                // ~40 x 150ms = 6 detik batas menunggu konten;
+                // pengaman 10 detik di showSnapshotOverlay tetap
+                // menjadi batas terakhir.
+                if streak >= 2 || attempt >= 40 {
                     self.releaseReloadSnapshot()
                     return
                 }
@@ -8977,7 +8204,7 @@ struct WebView: UIViewRepresentable {
                 }
                 self.snapshotReadyPoll = poll
                 DispatchQueue.main.asyncAfter(
-                    deadline: .now() + 0.05, execute: poll)
+                    deadline: .now() + 0.15, execute: poll)
             }
         }
 
@@ -8985,9 +8212,10 @@ struct WebView: UIViewRepresentable {
         /// selesai sangat cepat, tahan sebentar (total tampil
         /// minimal 0,35 detik) supaya tidak berkedip sekejap.
         private func releaseReloadSnapshot() {
-            // Tanpa tahan minimum (v1.1.61): konten fresh
-            // tampil begitu siap, tidak ditahan 0,35 detik.
-            let wait: TimeInterval = 0
+            let shownFor = snapshotShownAt.map {
+                Date().timeIntervalSince($0)
+            } ?? 1
+            let wait = max(0, 0.35 - shownFor)
             if wait <= 0 {
                 fadeOutSnapshotOverlay()
                 return
@@ -9004,9 +8232,6 @@ struct WebView: UIViewRepresentable {
 
         private func showSnapshotOverlay(of webView: WKWebView,
                                          isReload: Bool) {
-            // Snapshot halaman latar tidak boleh menutupi
-            // halaman yang sedang tampil (v1.1.59).
-            guard isActivePage else { return }
             removeSnapshotOverlay(animated: false)
             guard let snapshot = webView.snapshotView(afterScreenUpdates: false),
                   let superview = webView.superview else { return }
@@ -9073,7 +8298,7 @@ struct WebView: UIViewRepresentable {
             // Reload dilepas lebih halus (0,28 detik) daripada
             // pindah menu (0,12 detik): halaman yang sama muncul
             // kembali, bukan halaman lain yang menggantikan.
-            let duration = snapshotIsReload ? 0.28 : 0.10
+            let duration = snapshotIsReload ? 0.28 : 0.12
             snapshotOverlay = nil
             snapshotIsReload = false
             snapshotShownAt = nil
@@ -9105,7 +8330,6 @@ struct WebView: UIViewRepresentable {
                      withError error: Error) {
             // Navigasi gagal: overlay langsung dibuang supaya layar error tampil.
             removeSnapshotOverlay(animated: false)
-            onPageFinished?(false)
             reportFailure(error)
         }
 
@@ -9113,7 +8337,6 @@ struct WebView: UIViewRepresentable {
                      didFail navigation: WKNavigation!,
                      withError error: Error) {
             removeSnapshotOverlay(animated: false)
-            onPageFinished?(false)
             reportFailure(error)
         }
 
@@ -9137,8 +8360,7 @@ struct WebView: UIViewRepresentable {
                      for navigationAction: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
             // Muat di webview yang sama supaya tidak ada jendela yatim.
-            // Halaman latar tidak boleh menavigasi dirinya diam-diam.
-            if isActivePage, let url = navigationAction.request.url {
+            if let url = navigationAction.request.url {
                 webView.load(URLRequest(url: url))
             }
             return nil
@@ -9155,10 +8377,7 @@ struct WebView: UIViewRepresentable {
                      initiatedByFrame frame: WKFrameInfo,
                      type: WKMediaCaptureType,
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-            // Kamera/mikrofon hanya untuk halaman yang tampil:
-            // halaman menu latar (mis. scanout yang di-prewarm)
-            // tidak boleh menyalakan kamera diam-diam.
-            decisionHandler(isActivePage ? .grant : .deny)
+            decisionHandler(.grant)
         }
 
         // MARK: - Dialog JavaScript (alert/confirm/prompt)
@@ -9223,7 +8442,7 @@ struct WebView: UIViewRepresentable {
         }
 
         private func present(_ alert: UIAlertController, fallback: @escaping () -> Void) {
-            guard isActivePage, let top = topViewController() else {
+            guard let top = topViewController() else {
                 fallback()
                 return
             }
@@ -9235,28 +8454,27 @@ struct WebView: UIViewRepresentable {
         /// Denyutan singkat saat tombol scan diketuk (v1.1.18),
         /// sama di semua modul scanner termasuk POS.
         private func playScanTapHaptic() {
-            guard isActivePage else { return }
             scanTapHaptic.prepare()
             scanTapHaptic.impactOccurred()
         }
 
         private func handleScannerMessage() {
-            // Halaman latar (prewarm menu scan) yang auto-start
-            // scanner dijawab batal, tidak memunculkan kamera
-            // di atas halaman yang sedang dipakai (v1.1.59).
-            guard isActivePage else {
-                evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
-                return
-            }
             // Scanner sudah tampil: panggilan berikutnya bergabung ke
             // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
             // Dulu keadaan ini memanggil __semogaScanCancel yang
             // me-reject semua promise dan memicu webapp retry membuka
             // kamera lagi — penyebab scanner tampil dua kali.
             if scannerPresented {
+                // Scanner benar-benar masih tampil: bergabung ke sesi
+                // yang sama. Tapi bila flag nyangkut (presentasi
+                // sebelumnya gagal/dismiss tanpa callback), reset
+                // supaya buka-ulang tidak diabaikan selamanya —
+                // penantian getUserMedia yang menggantung itulah yang
+                // membuat webapp menampilkan error kamera.
                 if let current = presentedScanner,
-                   !current.isBeingDismissed,
-                   (current.view.window != nil || current.isBeingPresented) {
+                   current.view.window != nil || current.isBeingPresented {
+                    // Akui ke bridge JS supaya watchdog-nya tidak
+                    // mengira presentasi gagal (v1.1.19).
                     evaluateScannerJS("window.__semogaScannerPresented && window.__semogaScannerPresented();")
                     return
                 }
@@ -9362,13 +8580,11 @@ struct WebView: UIViewRepresentable {
             // jalur ini; kamera hangat dibuang bila tidak dipakai
             // dalam 60 detik atau sesi lain mengambil alih.
             if (body["action"] as? String) == "prewarm" {
-                guard isActivePage,
-                      !photoCameraPresented, !scannerPresented
-                else { return }
-                let warmed = warmedPhotoCamera
-                    ?? NativePhotoCameraViewController()
-                warmed.prepareForReuse(
-                    facing: body["facing"] as? String ?? "environment")
+                guard !photoCameraPresented, !scannerPresented,
+                      warmedPhotoCamera == nil else { return }
+                let warmed = NativePhotoCameraViewController()
+                warmed.initialFacing =
+                    body["facing"] as? String ?? "environment"
                 warmed.modalPresentationStyle = .fullScreen
                 warmedPhotoCamera = warmed
                 warmed.prewarmSession()
@@ -9383,34 +8599,11 @@ struct WebView: UIViewRepresentable {
                 }
                 return
             }
-            guard isActivePage else {
-                evaluateScannerJS(cancelJS)
-                return
-            }
-            // Flag nyangkut (presentasi sebelumnya gagal/dismiss
-            // tanpa callback) tidak boleh mengunci kamera
-            // selamanya: bila kamera yang tercatat sudah tidak
-            // tampil, reset dan lanjutkan buka baru (v1.1.56).
-            if photoCameraPresented {
-                if let current = presentedPhotoCamera,
-                   current.viewIfLoaded?.window != nil ||
-                    current.isBeingPresented {
-                    if isDropship { evaluateScannerJS(cancelJS) }
-                    return
-                }
-                photoCameraPresented = false
-                presentedPhotoCamera = nil
-            }
-            guard !scannerPresented else {
+            guard !photoCameraPresented, !scannerPresented else {
                 if isDropship { evaluateScannerJS(cancelJS) }
                 return
             }
-            guard let top = topViewController(),
-                  !top.isBeingDismissed, !top.isBeingPresented,
-                  top.transitionCoordinator == nil else {
-                // Presenter sedang transisi (kamera/scanner baru
-                // dismiss): jawab batal supaya promise webapp
-                // tidak menggantung, pengguna ketuk lagi.
+            guard let top = topViewController() else {
                 evaluateScannerJS(cancelJS)
                 return
             }
@@ -9419,22 +8612,20 @@ struct WebView: UIViewRepresentable {
             // sudah berjalan, presentasi tanpa jeda konfigurasi.
             let requestedFacing =
                 body["facing"] as? String ?? "environment"
+            if let warmed = warmedPhotoCamera,
+               warmed.initialFacing != requestedFacing {
+                warmed.discardPrewarm()
+                warmedPhotoCamera = nil
+            }
             let camera = warmedPhotoCamera
                 ?? NativePhotoCameraViewController()
             warmedPhotoCamera = nil
-            camera.prepareForReuse(facing: requestedFacing)
+            camera.initialFacing = body["facing"] as? String ?? "environment"
             // Full-screen sungguhan, diset sebelum present (v1.1.2).
             camera.modalPresentationStyle = .fullScreen
-            camera.onPhoto = { [weak self, weak camera] dataURL in
-                guard let self = self,
-                      self.presentedPhotoCamera === camera else {
-                    return
-                }
+            camera.onPhoto = { [weak self] dataURL in
+                guard let self = self else { return }
                 self.photoCameraPresented = false
-                self.presentedPhotoCamera = nil
-                // Sesi yang sudah dikonfigurasi dipakai lagi
-                // untuk buka berikutnya (v1.1.55).
-                self.warmedPhotoCamera = camera
                 guard let data = try? JSONSerialization.data(withJSONObject: [dataURL]),
                       let jsonArray = String(data: data, encoding: .utf8) else {
                     if isDropship { self.evaluateScannerJS(cancelJS) }
@@ -9447,36 +8638,13 @@ struct WebView: UIViewRepresentable {
                     self.evaluateScannerJS("window.__semogaPhotoResult && window.__semogaPhotoResult(\(literal));")
                 }
             }
-            camera.onCancel = { [weak self, weak camera] in
-                guard let self = self,
-                      self.presentedPhotoCamera === camera else {
-                    return
-                }
+            camera.onCancel = { [weak self] in
+                guard let self = self else { return }
                 self.photoCameraPresented = false
-                self.presentedPhotoCamera = nil
-                self.warmedPhotoCamera = camera
                 self.evaluateScannerJS(cancelJS)
             }
-            presentedPhotoCamera = camera
             // Tanpa animasi, sama seperti scanner (v1.1.3).
             top.present(camera, animated: false)
-            // Verifikasi benar-benar tampil; present() yang
-            // gagal diam-diam (transisi lain berjalan) tidak
-            // boleh meninggalkan flag + promise menggantung.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                [weak self, weak camera] in
-                guard let self = self, let camera = camera,
-                      self.presentedPhotoCamera === camera else {
-                    return
-                }
-                if camera.viewIfLoaded?.window == nil,
-                   !camera.isBeingPresented {
-                    self.photoCameraPresented = false
-                    self.presentedPhotoCamera = nil
-                    self.warmedPhotoCamera = camera
-                    self.evaluateScannerJS(cancelJS)
-                }
-            }
         }
 
         private func evaluateScannerJS(_ script: String) {
@@ -9493,11 +8661,6 @@ struct WebView: UIViewRepresentable {
             guard let body = message.body as? [String: Any],
                   let action = body["action"] as? String,
                   let id = (body["id"] as? NSNumber)?.intValue else { return }
-            guard isActivePage else {
-                rejectPasskey(id: id, name: "NotAllowedError",
-                              message: "Halaman tidak aktif.")
-                return
-            }
             let requestURL = message.frameInfo.request.url
             let origin: String
             if let url = requestURL, let scheme = url.scheme,
@@ -9619,8 +8782,7 @@ struct WebView: UIViewRepresentable {
                         activeIcon: (raw["activeIcon"] as? String) ?? "",
                         active: (raw["active"] as? NSNumber)?
                             .boolValue ?? false,
-                        badge: (raw["badge"] as? String) ?? "",
-                        dataNav: (raw["dataNav"] as? String) ?? ""))
+                        badge: (raw["badge"] as? String) ?? ""))
                 }
             }
             // v1.1.35: tidak ada fallback menu terakhir. Kapsul
@@ -9734,33 +8896,6 @@ struct WebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
-            // Pemuatan malas bridge berat (v1.1.57, scanner
-            // v1.1.58): stub meminta skrip penuhnya disuntik
-            // sekali, lalu panggilan aslinya diteruskan stub
-            // ke sana. Harus diperiksa SEBELUM handler scanner
-            // di bawah, kalau tidak permintaan muat scanner
-            // terbaca sebagai perintah membuka scanner.
-            if (message.body as? [String: Any])?["action"]
-                as? String == "__load" {
-                let script: String?
-                switch message.name {
-                case "bluetooth": script = WebView.bluetoothBridgeScript
-                case "passkey": script = WebView.passkeyBridgeScript
-                case "nativeMap": script = WebView.nativeMapBridgeScript
-                case "scanner": script = WebView.scannerBridgeScript
-                default: script = nil
-                }
-                if let script = script {
-                    webView?.evaluateJavaScript(script) {
-                        [weak self] _, _ in
-                        self?.webView?.evaluateJavaScript(
-                            "window.__semogaLazyReady_\(message.name) && " +
-                            "window.__semogaLazyReady_\(message.name)();",
-                            completionHandler: nil)
-                    }
-                }
-                return
-            }
             if message.name == "scanner" {
                 let action = (message.body as? [String: Any])?["action"] as? String
                 if action == "haptic" {
@@ -9771,7 +8906,9 @@ struct WebView: UIViewRepresentable {
                 return
             }
             if message.name == "nativeMap" {
-                nativeMapManager.clearAll()
+                nativeMapManager.webView = webView
+                nativeMapManager.handle(
+                    body: message.body as? [String: Any] ?? [:])
                 return
             }
             if message.name == "passkey" {
@@ -9779,20 +8916,6 @@ struct WebView: UIViewRepresentable {
                 return
             }
             if message.name == "bluetooth" {
-                // Pemilih printer hanya dari halaman aktif;
-                // aksi lain (sambung/cetak printer tersimpan)
-                // tetap diteruskan ke bridge halaman ini.
-                let btBody = message.body as? [String: Any] ?? [:]
-                if !isActivePage,
-                   (btBody["action"] as? String) == "requestDevice",
-                   let btId = (btBody["id"] as? NSNumber)?.intValue {
-                    evaluateScannerJS(
-                        "window.__semogaBtReject && " +
-                        "window.__semogaBtReject(\(btId), " +
-                        "{name:'NotAllowedError'," +
-                        "message:'Halaman tidak aktif.'});")
-                    return
-                }
                 bluetoothBridge.handle(
                     body: message.body as? [String: Any] ?? [:])
                 return
@@ -9827,11 +8950,6 @@ struct WebView: UIViewRepresentable {
             }
             let options = body["options"] as? [String: Any] ?? [:]
 
-            if !isActivePage && hasLoadedPage {
-                rejectGeolocation(id: id, code: 2,
-                                  message: "Halaman tidak aktif.")
-                return
-            }
             switch action {
             case "getCurrentPosition":
                 handleGetCurrentPosition(id: id, options: options)
@@ -10166,745 +9284,5 @@ struct WebView: UIViewRepresentable {
                 self?.webView?.evaluateJavaScript(script, completionHandler: nil)
             }
         }
-    }
-}
-
-// MARK: - Pool keep-alive ala Shisen (v1.1.59)
-//
-// Shisen ngebut karena tab SwiftUI-nya dipertahankan hidup:
-// pindah tab menukar view yang sudah jadi, data menyusul
-// async. Cara yang sama diterapkan ke wrapper ini atas
-// permintaan pengguna (arah keep-alive pernah ditolak
-// 2026-12-22 karena kedip; kali ini dibuat tanpa kedip):
-//
-// - Satu WKWebView per menu navbar role yang sedang login,
-//   dipertahankan hidup di hierarki (opacity 0, tidak
-//   menerima sentuhan) dengan frame yang sama persis, jadi
-//   menukar halaman aktif tidak memicu layout/repaint dan
-//   tidak ada putih/kedip. Scroll, form, popup, dan riwayat
-//   back tiap menu tetap utuh seperti tab Shisen.
-// - Menu lain di-prewarm satu per satu saat idle sesudah
-//   halaman pertama selesai, jadi ketukan pertama pun
-//   seketika. Menu scanner tidak di-prewarm (auto-start
-//   kamera) dan menu ber-data-nav (popup Dropship) tetap
-//   memakai klik web aslinya.
-// - Sesudah halaman ditampilkan, data di-refresh di latar
-//   belakang bila sudah basi (>15 detik): reload ditutupi
-//   snapshot halaman yang sama (mekanisme v1.1.49), jadi
-//   yang terlihat tetap konten lama lalu berganti fresh
-//   tanpa putih. Refresh dilewati bila ada modal/form
-//   terisi/keyboard, dan di halaman POS/scan yang datanya
-//   sudah live (heartbeat/scanner).
-// - Hanya halaman aktif yang boleh memunculkan scanner,
-//   kamera, picker printer, Face ID, dialog, dan overlay
-//   peta; halaman latar yang auto-start kamera dijawab
-//   batal dan watch GPS-nya dihentikan saat disembunyikan.
-// - Header/navbar/tema tiap halaman di-cache dan dipulihkan
-//   seketika saat halaman itu ditampilkan lagi, jadi chrome
-//   native diam dan tidak berkedip menunggu deteksi DOM.
-// - Batas 6 rangka menu (LRU dibuang), peringatan memori
-//   membuang semua halaman latar, login/logout membuat
-//   halaman latar basi, ganti server mereset pool.
-
-/// Satu halaman menu yang dipertahankan hidup.
-final class PooledWebPage: Identifiable {
-    let id = UUID()
-    /// Kunci menu (path ternormalisasi) atau "main" untuk
-    /// halaman awal sebelum menu navbar dikenal.
-    var menuKey: String
-    /// URL akar menu ini.
-    var rootURL: URL
-    /// Path akhir sesudah redirect muat pertama (akar
-    /// sebenarnya, mis. dashboard kasir).
-    var finalRootPath: String?
-    let coordinator: WebView.Coordinator
-    let webView: WKWebView
-    var lastActivatedAt = Date()
-    /// Halaman baru dibuat dari ketukan menu dan menunggu
-    /// selesai dimuat sebelum ditukar tampil (halaman lama
-    /// tetap terlihat, tidak ada putih).
-    var pendingShow = false
-    // Cache chrome halaman ini.
-    var cachedHeader: NativeHeaderState?
-    var cachedBottomBar: NativeBottomBarState?
-    var cachedThemeDark = false
-    var cachedBackdrop: UIColor?
-    var cachedHeaderColor: UIColor?
-    var cachedThemePreference: String?
-    var hasCachedTheme = false
-
-    init(menuKey: String, rootURL: URL,
-         coordinator: WebView.Coordinator, webView: WKWebView) {
-        self.menuKey = menuKey
-        self.rootURL = rootURL
-        self.coordinator = coordinator
-        self.webView = webView
-    }
-
-    var currentPath: String {
-        WebPagePool.normalizedPath(webView.url?.path ?? "")
-    }
-
-    var isAtRoot: Bool {
-        let root = finalRootPath
-            ?? WebPagePool.normalizedPath(rootURL.path)
-        return currentPath == root
-    }
-}
-
-final class WebPagePool: ObservableObject {
-    @Published private(set) var pages: [PooledWebPage] = []
-    @Published private(set) var activeID: UUID?
-    /// Arah geser transisi tab native (v1.1.64): positif = ke kanan,
-    /// negatif = ke kiri; halaman non-aktif digeser ke sisi sebaliknya.
-    @Published private(set) var inactiveOffset: CGFloat = 24
-
-    // Callback chrome ke ContentView (diisi sekali).
-    var onLoadFailure: (Error) -> Void = { _ in }
-    var onLoadSuccess: () -> Void = {}
-    var onThemeColor: (Bool, UIColor?, UIColor?, String?) -> Void =
-        { _, _, _, _ in }
-    var onHeaderState: (NativeHeaderState) -> Void = { _ in }
-    var onBottomBarState: (NativeBottomBarState) -> Void = { _ in }
-    /// Webview aktif berganti: pegangan header native ikut.
-    var onActiveWebViewChanged: (WKWebView?) -> Void = { _ in }
-
-    private var serverURL: URL?
-    private var themeColor: UIColor = .white
-    private var interfaceIsDark = false
-    private var menuItems: [NativeBottomBarItem] = []
-    private var prewarmQueue: [NativeBottomBarItem] = []
-    private var prewarmWork: DispatchWorkItem?
-    private var prewarmingID: UUID?
-    private var pendingTimeout: DispatchWorkItem?
-    /// Rangka menu di-cache (v1.1.61, arahan pengguna):
-    /// shell tiap menu navbar dipertahankan hidup (maks 6,
-    /// halaman latar isHidden sungguhan v1.1.60 sehingga
-    /// tidak render/timer), pindah menu tinggal tukar
-    /// rangka yang sudah jadi; yang diambil fresh hanya
-    /// datanya di latar belakang.
-    private let maxPages = 6
-    private let staleAfter: TimeInterval = 120
-
-    init() {
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil, queue: .main) { [weak self] _ in
-            // Tekanan memori: buang semua halaman latar,
-            // halaman aktif tidak disentuh.
-            self?.evictHiddenPages(keepMostRecent: false)
-        }
-    }
-
-    var activePage: PooledWebPage? {
-        pages.first { $0.id == activeID }
-    }
-
-    static func normalizedPath(_ path: String) -> String {
-        var p = path.lowercased()
-        if p.hasPrefix("/index.php") {
-            p = String(p.dropFirst("/index.php".count))
-        }
-        if p.count > 1 && p.hasSuffix("/") {
-            p = String(p.dropLast())
-        }
-        if p.isEmpty || p == "/" || p == "/home" {
-            return "/dashboard"
-        }
-        return p
-    }
-
-    // MARK: Mulai / reset
-
-    func start(url: URL, themeColor: UIColor,
-               interfaceIsDark: Bool) {
-        self.themeColor = themeColor
-        self.interfaceIsDark = interfaceIsDark
-        if serverURL == url && !pages.isEmpty { return }
-        reset(url: url)
-    }
-
-    func reset(url: URL) {
-        prewarmWork?.cancel()
-        prewarmWork = nil
-        pendingTimeout?.cancel()
-        pendingTimeout = nil
-        prewarmQueue = []
-        prewarmingID = nil
-        menuItems = []
-        for page in pages {
-            page.webView.stopLoading()
-            page.coordinator.suspendBackgroundWork()
-        }
-        pages = []
-        activeID = nil
-        serverURL = url
-        let page = makePage(menuKey: "main", rootURL: url,
-                            active: true)
-        pages = [page]
-        activeID = page.id
-        onActiveWebViewChanged(page.webView)
-        page.webView.load(URLRequest(url: url))
-    }
-
-    func updateAppearance(themeColor: UIColor,
-                          interfaceIsDark: Bool) {
-        self.themeColor = themeColor
-        self.interfaceIsDark = interfaceIsDark
-    }
-
-    private func makePage(menuKey: String, rootURL: URL,
-                          active: Bool) -> PooledWebPage {
-        // Coordinator dibuat dulu dengan callback yang
-        // menangkap kunci halaman lewat kotak referensi,
-        // karena halaman dan coordinator saling menunjuk.
-        final class Box { weak var page: PooledWebPage? }
-        let box = Box()
-        let coordinator = WebView.Coordinator(
-            onLoadFailure: { [weak self] error in
-                guard let self = self, let page = box.page else {
-                    return
-                }
-                self.handleLoadFailure(page: page, error: error)
-            },
-            onLoadSuccess: { [weak self] in
-                guard let self = self, let page = box.page,
-                      page.id == self.activeID else { return }
-                self.onLoadSuccess()
-            },
-            onThemeColor: { [weak self] dark, backdrop, header,
-                             preference in
-                guard let self = self, let page = box.page else {
-                    return
-                }
-                page.cachedThemeDark = dark
-                page.cachedBackdrop = backdrop
-                if let header = header {
-                    page.cachedHeaderColor = header
-                }
-                page.cachedThemePreference = preference
-                page.hasCachedTheme = true
-                if page.id == self.activeID {
-                    self.onThemeColor(dark, backdrop, header,
-                                      preference)
-                }
-            },
-            onHeaderState: { [weak self] state in
-                guard let self = self, let page = box.page else {
-                    return
-                }
-                page.cachedHeader = state
-                if state.layout == .login {
-                    // Login/logout: halaman latar lain basi,
-                    // wajib refresh saat ditampilkan lagi.
-                    for other in self.pages where other.id != page.id {
-                        other.coordinator.markStale()
-                    }
-                }
-                if page.id == self.activeID {
-                    self.onHeaderState(state)
-                }
-            },
-            onBottomBarState: { [weak self] state in
-                guard let self = self, let page = box.page else {
-                    return
-                }
-                page.cachedBottomBar = state
-                if state.hasNav && !state.items.isEmpty {
-                    self.learnMenuItems(state.items, from: page)
-                }
-                if page.id == self.activeID {
-                    self.onBottomBarState(state)
-                }
-            })
-        coordinator.isActivePage = active
-        let webView = WebView.makeConfiguredWebView(
-            coordinator: coordinator,
-            themeColor: themeColor,
-            interfaceIsDark: interfaceIsDark)
-        let page = PooledWebPage(menuKey: menuKey,
-                                 rootURL: rootURL,
-                                 coordinator: coordinator,
-                                 webView: webView)
-        box.page = page
-        coordinator.onPageFinished = { [weak self, weak page]
-            success in
-            guard let self = self, let page = page else { return }
-            self.handlePageFinished(page: page, success: success)
-        }
-        return page
-    }
-
-    // MARK: Belajar menu + prewarm
-
-    private func learnMenuItems(_ items: [NativeBottomBarItem],
-                                from page: PooledWebPage) {
-        menuItems = items
-        // Halaman awal/aktif yang ternyata akar salah satu
-        // menu mengambil kunci menu itu.
-        if page.menuKey == "main" || page.id == activeID {
-            if let match = items.first(where: {
-                Self.normalizedPath(URL(string: $0.href)?.path ?? "")
-                    == page.currentPath
-            }) {
-                page.menuKey = Self.normalizedPath(
-                    URL(string: match.href)?.path ?? "")
-                page.rootURL = URL(string: match.href) ?? page.rootURL
-                page.finalRootPath = page.currentPath
-            }
-        }
-        schedulePrewarm()
-    }
-
-    private func schedulePrewarm() {
-        // Cache rangka (v1.1.61): rangka menu lain dimuat
-        // SATU PER SATU saat idle dan dipertahankan hidup
-        // tersembunyi (isHidden), supaya ketukan menu
-        // berikutnya menukar rangka yang sudah jadi
-        // seketika — tidak muat rangka lagi tiap pindah.
-        // Beda dari v1.1.59 yang berat: halaman latar
-        // sekarang isHidden sungguhan (render/rAF berhenti,
-        // timer di-throttle), prewarm berhenti total saat
-        // pengguna mengetuk menu (lihat activate), dan
-        // hanya jalan saat halaman aktif sudah selesai
-        // dimuat serta tidak menampilkan scanner/kamera.
-        guard prewarmWork == nil, prewarmingID == nil,
-              !pages.contains(where: { $0.pendingShow }),
-              let active = activePage,
-              active.coordinator.hasLoadedPage,
-              !active.webView.isLoading,
-              !active.coordinator.isPresentingNative else {
-            return
-        }
-        let wanted = menuItems.filter { item in
-            guard item.dataNav.isEmpty,
-                  let url = URL(string: item.href),
-                  url.scheme == "http" || url.scheme == "https",
-                  url.host == (activePage?.webView.url?.host
-                               ?? serverURL?.host) else {
-                return false
-            }
-            let key = Self.normalizedPath(url.path)
-            // Menu scanner tidak di-prewarm: halamannya
-            // auto-start kamera, ketukan pertamanya memakai
-            // jalur pending (halaman lama tetap tampil).
-            if key.contains("scanout") || key.contains("mobile_scan") {
-                return false
-            }
-            return !pages.contains { $0.menuKey == key }
-        }
-        guard !wanted.isEmpty else { return }
-        prewarmQueue = wanted
-        let work = DispatchWorkItem { [weak self] in
-            self?.prewarmNext()
-        }
-        prewarmWork = work
-        // Idle singkat (v1.1.62): segera siapkan rangka menu
-        // lain saat halaman aktif selesai muat, dan tetap
-        // langsung dibatalkan bila pengguna mengetuk menu.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5,
-                                      execute: work)
-    }
-
-    private func prewarmNext() {
-        prewarmWork = nil
-        guard prewarmingID == nil,
-              !pages.contains(where: { $0.pendingShow }),
-              let active = activePage,
-              !active.webView.isLoading,
-              !active.coordinator.isPresentingNative,
-              pages.count < maxPages,
-              !prewarmQueue.isEmpty else {
-            if !prewarmQueue.isEmpty { schedulePrewarmRetry() }
-            return
-        }
-        let item = prewarmQueue.removeFirst()
-        guard let url = URL(string: item.href) else {
-            prewarmNext()
-            return
-        }
-        let key = Self.normalizedPath(url.path)
-        guard !pages.contains(where: { $0.menuKey == key }) else {
-            prewarmNext()
-            return
-        }
-        let page = makePage(menuKey: key, rootURL: url,
-                            active: false)
-        pages.append(page)
-        prewarmingID = page.id
-        page.webView.load(URLRequest(url: url))
-    }
-
-    private func schedulePrewarmRetry() {
-        guard prewarmWork == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            self?.prewarmNext()
-        }
-        prewarmWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4,
-                                      execute: work)
-    }
-
-    private func handlePageFinished(page: PooledWebPage,
-                                    success: Bool) {
-        if page.finalRootPath == nil && success {
-            page.finalRootPath = page.currentPath
-        }
-        if prewarmingID == page.id {
-            prewarmingID = nil
-            page.coordinator.suspendBackgroundWork()
-            if !success {
-                // Prewarm gagal: buang, ketukan menu nanti
-                // mencoba lagi lewat jalur pending.
-                pages.removeAll { $0.id == page.id }
-            }
-            if !prewarmQueue.isEmpty {
-                schedulePrewarmRetry()
-            }
-            return
-        }
-        if page.pendingShow {
-            page.pendingShow = false
-            pendingTimeout?.cancel()
-            pendingTimeout = nil
-            switchTo(page, refreshIfStale: false)
-            if !success {
-                // Halaman tujuan gagal: tampilkan supaya layar
-                // error + Coba Lagi bekerja seperti biasa.
-                // (Pesan error diteruskan handleLoadFailure.)
-            }
-            return
-        }
-        if page.id == activeID {
-            schedulePrewarm()
-        }
-    }
-
-    private func handleLoadFailure(page: PooledWebPage,
-                                   error: Error) {
-        if page.id == activeID || page.pendingShow {
-            onLoadFailure(error)
-        }
-    }
-
-    // MARK: Ketukan menu navbar
-
-    /// Tangani ketukan menu lewat pool. Mengembalikan false
-    /// bila ketukan harus diteruskan ke klik web aslinya
-    /// (menu popup ber-data-nav, href tidak valid, atau
-    /// menu yang sedang aktif di akarnya — perilaku web
-    /// seperti reload/scroll dipertahankan).
-    func activate(item: NativeBottomBarItem) -> Bool {
-        guard item.dataNav.isEmpty,
-              let url = URL(string: item.href),
-              url.scheme == "http" || url.scheme == "https",
-              url.host == (activePage?.webView.url?.host
-                           ?? serverURL?.host) else {
-            return false
-        }
-        let key = Self.normalizedPath(url.path)
-        // Ketukan pengguna menang atas cache rangka latar:
-        // prewarm menu lain yang sedang jalan dibatalkan
-        // supaya tidak berebut koneksi/CPU dengan konten
-        // menu yang diketuk (v1.1.61). Rangka menu tujuan
-        // sendiri dipertahankan dan langsung ditukar.
-        prewarmWork?.cancel()
-        prewarmWork = nil
-        prewarmQueue = []
-        if let warmingID = prewarmingID,
-           let warming = pages.first(where: { $0.id == warmingID }),
-           warming.menuKey != key {
-            prewarmingID = nil
-            remove(warming)
-        }
-        for page in pages where page.pendingShow {
-            page.pendingShow = false
-            page.coordinator.isActivePage = false
-        }
-        pendingTimeout?.cancel()
-        pendingTimeout = nil
-
-        let currentIndex = menuItems.firstIndex(where: { $0.active })
-            ?? menuItems.firstIndex(where: {
-                Self.normalizedPath(URL(string: $0.href)?.path ?? "")
-                    == activePage?.menuKey
-            })
-            ?? item.index
-        inactiveOffset = item.index >= currentIndex ? -24 : 24
-        if let existing = pages.first(where: { $0.menuKey == key }) {
-            if existing.id == activeID {
-                if existing.isAtRoot {
-                    // Perilaku native iOS (v1.1.63): mengetuk tab aktif
-                    // saat halaman sudah digulir ke bawah akan menggulir
-                    // mulus kembali ke atas tanpa muat ulang web.
-                    let scroll = existing.webView.scrollView
-                    if scroll.contentOffset.y > 10 {
-                        scroll.setContentOffset(.zero, animated: true)
-                        return true
-                    }
-                    return false
-                }
-                // Menu yang sama tapi halaman sudah bergeser
-                // ke detail: kembali ke akar menu.
-                existing.coordinator.loadMenuRoot(existing.rootURL)
-                return true
-            }
-            // Rangka tujuan mungkin masih di-cache di latar
-            // (prewarm belum selesai): tukar SEKETIKA juga,
-            // konten melukis progresif di tempatnya, tidak
-            // menunggu didFinish (v1.1.61).
-            if prewarmingID == existing.id {
-                prewarmingID = nil
-            }
-            switchTo(existing, refreshIfStale: true)
-            if !existing.isAtRoot && !existing.webView.isLoading {
-                existing.coordinator.loadMenuRoot(existing.rootURL)
-            }
-            return true
-        }
-
-        // Halaman aktif ternyata sudah di akar menu ini
-        // (navigasi lewat tautan): ambil kuncinya, tanpa tukar.
-        if let active = activePage, active.currentPath == key {
-            active.menuKey = key
-            active.rootURL = url
-            active.finalRootPath = key
-            return false
-        }
-
-        // Menu belum punya rangka ter-cache: buat halamannya
-        // dan tukar SEKETIKA mengikuti ketukan (v1.1.61),
-        // sama cepatnya dengan pill navbar. Jalur pending
-        // lama menunggu didFinish (semua aset+data selesai)
-        // sebelum konten diganti — itulah delay parah yang
-        // dilaporkan: pill sudah pindah, konten tertinggal
-        // di menu lama. Sekarang rangka tujuan melukis
-        // progresif dari cache aset begitu HTML tiba, lalu
-        // rangka itu dipertahankan di pool untuk ketukan
-        // berikutnya.
-        evictIfNeeded()
-        let page = makePage(menuKey: key, rootURL: url,
-                            active: true)
-        pages.append(page)
-        switchTo(page, refreshIfStale: false)
-        page.webView.load(URLRequest(url: url))
-        return true
-    }
-
-    private func switchTo(_ page: PooledWebPage,
-                          refreshIfStale: Bool) {
-        for other in pages where other.id != page.id {
-            if other.coordinator.isActivePage {
-                other.coordinator.isActivePage = false
-                other.coordinator.suspendBackgroundWork()
-            }
-        }
-        page.coordinator.isActivePage = true
-        page.lastActivatedAt = Date()
-        activeID = page.id
-        onActiveWebViewChanged(page.webView)
-        // Chrome dipulihkan dari cache halaman ini seketika:
-        // header/navbar/tema tidak menunggu deteksi DOM.
-        if page.hasCachedTheme {
-            onThemeColor(page.cachedThemeDark,
-                         page.cachedBackdrop,
-                         page.cachedHeaderColor,
-                         page.cachedThemePreference)
-        }
-        if let header = page.cachedHeader {
-            onHeaderState(header)
-        }
-        if let bar = page.cachedBottomBar {
-            var restored = bar
-            restored.keyboardOpen = false
-            restored.scannerOpen = false
-            onBottomBarState(restored)
-        } else if !menuItems.isEmpty {
-            // Belum ada cache navbar: gambar menu yang dikenal
-            // dengan menu ini aktif, bridge halaman menyusul.
-            var items = menuItems
-            for i in items.indices {
-                let itemKey = Self.normalizedPath(
-                    URL(string: items[i].href)?.path ?? "")
-                items[i] = NativeBottomBarItem(
-                    index: items[i].index, label: items[i].label,
-                    href: items[i].href, icon: items[i].icon,
-                    activeIcon: items[i].activeIcon,
-                    active: itemKey == page.menuKey,
-                    badge: items[i].badge,
-                    dataNav: items[i].dataNav)
-            }
-            onBottomBarState(NativeBottomBarState(
-                hasNav: true, items: items,
-                keyboardOpen: false, scannerOpen: false))
-        }
-        onLoadSuccess()
-        // Rangka menu tidak dibuang karena umur (v1.1.61):
-        // eviksi >90 detik v1.1.60 membuat menu yang lama
-        // tidak dibuka harus muat rangka lagi dari nol.
-        // Yang membuang rangka hanya batas pool (LRU) dan
-        // peringatan memori.
-        evictIfNeeded()
-        if refreshIfStale {
-            scheduleBackgroundRefresh(page)
-        }
-        schedulePrewarm()
-    }
-
-    /// Rangka dari cache, data fresh (v1.1.61): halaman
-    /// yang ditampilkan lagi sesudah basi menampilkan
-    /// rangkanya seketika, lalu datanya di-refresh di
-    /// latar belakang — hook data webapp bila ada, reload
-    /// tanpa snapshot penahan bila tidak — kecuali ada
-    /// modal/form terisi atau halaman live POS/scan.
-    private func scheduleBackgroundRefresh(_ page: PooledWebPage) {
-        let finished = page.coordinator.lastFinishedAt
-        guard finished == nil ||
-              Date().timeIntervalSince(finished!) > staleAfter,
-              !page.webView.isLoading,
-              !page.coordinator.isPresentingNative else {
-            return
-        }
-        let path = page.currentPath
-        if path.contains("/pos") || path.contains("scanout")
-            || path.contains("mobile_scan") {
-            return
-        }
-        // Tanpa jeda tampil (v1.1.61): rangka sudah tampil
-        // seketika, data fresh menyusul di latar belakang
-        // dan tidak menghalangi.
-        DispatchQueue.main.async { [weak self, weak page] in
-            guard let self = self, let page = page,
-                  page.id == self.activeID,
-                  !page.webView.isLoading,
-                  !page.coordinator.isPresentingNative else {
-                return
-            }
-            let guardScript = """
-            (function () {
-              var modal = document.querySelector(
-                '.modal.show, .modal.in, dialog[open], ' +
-                '[aria-modal="true"]');
-              if (modal) { return 'modal'; }
-              var ae = document.activeElement;
-              if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) {
-                return 'focus';
-              }
-              var fields = document.querySelectorAll(
-                'input[type="text"], input[type="number"], ' +
-                'input[type="password"], input[type="tel"], ' +
-                'textarea');
-              for (var i = 0; i < fields.length; i++) {
-                if (fields[i].value &&
-                    fields[i].value.trim() !== '' &&
-                    fields[i].offsetParent !== null) {
-                  return 'form';
-                }
-              }
-              // Data saja yang fresh (v1.1.61): bila webapp
-              // menyediakan hook refresh data, pakai itu —
-              // rangka/CSS/layout tidak dimuat ulang sama
-              // sekali. Event semoga:refresh-data juga
-              // disiarkan untuk halaman yang mendengarnya.
-              try {
-                document.dispatchEvent(new CustomEvent(
-                  'semoga:refresh-data'));
-              } catch (e) {}
-              var hooks = ['refreshData', 'reloadData',
-                'loadData', 'fetchData', 'updateData',
-                'refreshPageData'];
-              for (var h = 0; h < hooks.length; h++) {
-                if (typeof window[hooks[h]] === 'function') {
-                  try { window[hooks[h]](); } catch (e) {}
-                  return 'soft';
-                }
-              }
-              return 'ok';
-            })()
-            """
-            page.webView.evaluateJavaScript(guardScript) {
-                [weak page] result, _ in
-                guard let page = page,
-                      !page.webView.isLoading else { return }
-                if (result as? String) == "soft" {
-                    page.coordinator.markRefreshed()
-                    return
-                }
-                guard (result as? String) == "ok" else { return }
-                // Anti-kedip & ngebut seperti PWA (v1.1.62):
-                // JANGAN memaksa webView.reload() otomatis saat
-                // pindah tab untuk halaman yang masih valid —
-                // full reload tiap 30 dtk menyebabkan halaman dan
-                // header berkedip serta membuang kecepatan pool.
-                // Hanya reload penuh bila halaman memang ditandai
-                // basi eksplisit (login/logout -> lastFinishedAt == nil).
-                if page.coordinator.lastFinishedAt == nil {
-                    page.coordinator.reloadForDataRefresh()
-                } else {
-                    page.coordinator.markRefreshed()
-                }
-            }
-        }
-    }
-
-    // MARK: Eviksi
-
-    private func evictIfNeeded() {
-        while pages.count > maxPages {
-            guard let victim = pages
-                .filter({ $0.id != activeID && !$0.pendingShow
-                          && $0.id != prewarmingID })
-                .min(by: { $0.lastActivatedAt < $1.lastActivatedAt })
-            else { return }
-            remove(victim)
-        }
-    }
-
-    private func evictHiddenPages(keepMostRecent: Bool) {
-        let hidden = pages.filter { $0.id != activeID }
-            .sorted { $0.lastActivatedAt > $1.lastActivatedAt }
-        for (index, page) in hidden.enumerated() {
-            if keepMostRecent && index == 0 { continue }
-            remove(page)
-        }
-    }
-
-    private func remove(_ page: PooledWebPage) {
-        page.webView.stopLoading()
-        page.coordinator.suspendBackgroundWork()
-        pages.removeAll { $0.id == page.id }
-    }
-}
-
-/// Representable satu halaman pool: webview yang sama
-/// dipertahankan SwiftUI selama halaman hidup di pool.
-struct PooledWebPageView: UIViewRepresentable {
-    let page: PooledWebPage
-    var themeColor: UIColor
-    var interfaceIsDark: Bool
-    var isActive: Bool
-
-    func makeUIView(context: Context) -> WKWebView {
-        page.webView.isHidden = !isActive
-        return page.webView
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        // Ringan (v1.1.60): halaman latar disembunyikan
-        // sungguhan (isHidden), bukan opacity 0. Opacity 0
-        // tetap di-composite GPU dan document.hidden tetap
-        // false, jadi heartbeat/observer/interval semua
-        // halaman latar terus jalan — itu yang membuat
-        // aplikasi terasa berat/makan RAM. isHidden membuat
-        // WebKit menandai halaman hidden: render berhenti,
-        // rAF berhenti, timer di-throttle, guard
-        // document.hidden di bridge bekerja. Menukar menu
-        // tinggal unhide halaman yang sudah jadi: seketika,
-        // tanpa muat ulang.
-        if uiView.isHidden == isActive {
-            uiView.isHidden = !isActive
-        }
-        WebView.applyThemeColor(themeColor, to: uiView)
-        WebView.applyInterfaceStyle(interfaceIsDark, to: uiView)
     }
 }

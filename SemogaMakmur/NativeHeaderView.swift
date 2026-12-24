@@ -109,14 +109,11 @@ struct NativeHeaderView: View {
                 .fill(isDarkBackground ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
                 .frame(height: 0.5)
         }
-        // TANPA animasi (v1.1.58 & v1.1.62): header native harus
-        // diam stabil; isi judul/aksi berganti seketika tanpa fade
-        // atau transisi implisit dari induk.
-        .transaction { $0.animation = nil }
-    }
-
-    private func triggerHaptic() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        // Transisi antar halaman mulus (v1.1.50): judul/aksi
+        // berganti dengan fade singkat, warna latar mengikuti
+        // animasi strip di ContentView, tidak kedip/patah.
+        .animation(.easeInOut(duration: 0.25), value: state)
+        .animation(.easeInOut(duration: 0.28), value: backgroundColor)
     }
 
     /// Header mobile native: kembali/menu kiri, judul +
@@ -127,7 +124,6 @@ struct NativeHeaderView: View {
         HStack(spacing: 6) {
             if !state.leadingAction.isEmpty {
                 Button {
-                    triggerHaptic()
                     onTapAction(state.leadingActionId)
                 } label: {
                     Image(systemName: state.leadingAction == "back"
@@ -155,10 +151,11 @@ struct NativeHeaderView: View {
                         .minimumScaleFactor(0.8)
                 }
             }
+            .id(state.pageTitle + "|" + state.pageSubtitle)
+            .transition(.opacity)
             Spacer(minLength: 8)
             ForEach(state.trailingActions) { action in
                 Button {
-                    triggerHaptic()
                     onTapAction(action.id)
                 } label: {
                     ZStack(alignment: .topTrailing) {
@@ -189,10 +186,7 @@ struct NativeHeaderView: View {
 
     private var mainHeader: some View {
         HStack(spacing: 10) {
-            Button(action: {
-                triggerHaptic()
-                onTapBrand()
-            }) {
+            Button(action: onTapBrand) {
                 HStack(spacing: 10) {
                     Image("StoreLogo")
                         .resizable()
@@ -221,10 +215,7 @@ struct NativeHeaderView: View {
 
             Spacer(minLength: 8)
 
-            Button(action: {
-                triggerHaptic()
-                onTapBell()
-            }) {
+            Button(action: onTapBell) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "bell")
                         .font(.system(size: 20, weight: .regular))
@@ -245,10 +236,7 @@ struct NativeHeaderView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Notifikasi")
 
-            Button(action: {
-                triggerHaptic()
-                onTapAvatar()
-            }) {
+            Button(action: onTapAvatar) {
                 avatarView
                     .frame(width: 38, height: 38)
                     .contentShape(Circle())
@@ -261,8 +249,17 @@ struct NativeHeaderView: View {
     @ViewBuilder
     private var avatarView: some View {
         if let avatarURL = state.avatarURL {
-            CachedAvatarImage(url: avatarURL, fallback: avatarFallback)
-                .clipShape(Circle())
+            AsyncImage(url: avatarURL) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .scaledToFill()
+                default:
+                    avatarFallback
+                }
+            }
+            .clipShape(Circle())
         } else {
             avatarFallback
         }
@@ -275,59 +272,6 @@ struct NativeHeaderView: View {
             Text(state.avatarInitial)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white)
-        }
-    }
-}
-
-/// Cache memori avatar header (v1.1.62): AsyncImage bawaan SwiftUI
-/// tidak menyimpan cache antar pergantian layout mainHeader <->
-/// mobileHeader sehingga avatar sempat berkedip menjadi lingkaran
-/// inisial biru tiap pindah menu. Dengan NSCache, avatar langsung
-/// tampil sinkron 0 ms tanpa kedip.
-private final class HeaderAvatarCache {
-    static let shared = HeaderAvatarCache()
-    private let cache = NSCache<NSURL, UIImage>()
-
-    func image(for url: URL) -> UIImage? {
-        cache.object(forKey: url as NSURL)
-    }
-
-    func store(_ image: UIImage, for url: URL) {
-        cache.setObject(image, forKey: url as NSURL)
-    }
-}
-
-private struct CachedAvatarImage<Fallback: View>: View {
-    let url: URL
-    let fallback: Fallback
-    @State private var image: UIImage?
-
-    var body: some View {
-        Group {
-            if let img = image ?? HeaderAvatarCache.shared.image(for: url) {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                fallback
-            }
-        }
-        .task(id: url) {
-            if let cached = HeaderAvatarCache.shared.image(for: url) {
-                if image == nil { image = cached }
-                return
-            }
-            do {
-                let (data, _) = try await URLSession.shared.data(from: url)
-                if let loaded = UIImage(data: data) {
-                    HeaderAvatarCache.shared.store(loaded, for: url)
-                    await MainActor.run {
-                        image = loaded
-                    }
-                }
-            } catch {
-                // Biarkan fallback tampil bila gagal unduh.
-            }
         }
     }
 }
