@@ -1194,6 +1194,18 @@ SemogaMakmur/
   elemen dalam dikenali, dan pin native diprioritaskan
   tampil.
 
+## Perbaikan v1.1.47
+
+- **Scanner native tidak blur lagi**: fokus/exposure scanner dulu
+  tidak disetel sama sekali, jadi bisa mewarisi kunci fokus kamera
+  foto dan berburu pelan. Sekarang continuous auto focus + exposure
+  di tengah, smooth AF dimatikan (kunci fokus cepat), rentang fokus
+  diprioritaskan jarak dekat, kamera virtual triple/dual-wide
+  dipakai supaya iPhone bisa fokus makro barcode dekat, ketuk layar
+  untuk fokus (indikator kuning) lalu kembali continuous, cubit
+  untuk zoom sampai 4x, dan perubahan area subjek memicu fokus
+  ulang. Buka-ulang sesudah X tidak berubah.
+
 ## Perbaikan v1.1.46
 
 - **Header tidak kedip saat tarik refresh**: selama halaman
