@@ -1642,3 +1642,33 @@ SemogaMakmur/
   `.continuousAutoExposure`, `.continuousAutoWhiteBalance`,
   `.quality`, flash `.on`/`.auto`, preset `.photo`/`.high`,
   orientasi `.portrait` semuanya case valid.
+
+## Perbaikan v1.1.70
+
+- **Hasil kamera dropship masih buram ditelusuri ke rantai
+  penyerahan foto**: foto yang diserahkan memang dari
+  AVCapturePhotoOutput, tetapi sebelum sampai webapp
+  tangkapan 4032 px diperkecil thumbnail ImageIO ke
+  2560 px (filter thumbnail lunak) lalu di-encode ulang
+  JPEG 0,92; canvas watermark webapp 1440x2560 kemudian
+  mengambil crop tengah pas 1440 px lebar 1:1 dan encode
+  lagi 0,9 — tiga kali kehilangan, tanpa supersampling,
+  jadi hasil akhir lunak dibanding PWA. Sekarang
+  tangkapan diserahkan pada resolusi penuhnya: JPEG asli
+  apa adanya bila sudah tegak, atau dirender tegak pada
+  ukuran piksel asli (maks sisi 4032) JPEG 0,95 sekali
+  bila orientasi EXIF miring; canvas men-downscale
+  potongan 2268 px ke 1440 px sehingga jernih. Preview
+  native tetap thumbnail 1080 px.
+- **Fokus shutter disamakan PWA**: kunci one-shot
+  `.autoFocus`/`.autoExpose` tepat saat shutter
+  (v1.1.68) dicabut — mengganti mode memicu AF berburu
+  ulang dan `isAdjustingFocus` bisa masih false sesaat
+  sebelum hunt mulai, sehingga jepret terjadi di tengah
+  perburuan. Sekarang fokus continuous yang sudah
+  menetap yang dijepret (seperti getUserMedia PWA);
+  penyesuaian yang sedang berjalan sesudah ganti
+  zoom/lensa tetap ditunggu menetap (maks 1,2 detik,
+  jeda minimum 0,25 detik sesudah ramp zoom selesai).
+  Stabilisasi gambar diam diaktifkan bila didukung,
+  untuk jepret malam/dalam ruangan.
