@@ -890,3 +890,33 @@ SemogaMakmur/
   dan sembunyi saat keyboard/form terbuka. Scanner, kamera
   foto, printer Bluetooth, Face ID, peta, header, dan
   viewport tidak diubah.
+
+## Perbaikan v1.1.33
+
+- **Navbar bawah native masih tidak muncul di perangkat
+  (v1.1.32 build 131, dashboard + kunjungan)**: audit semua
+  gerbang tampil menemukan beberapa yang bisa membuat kapsul
+  macet tersembunyi padahal navbar web sudah disembunyikan
+  bridge: (1) keadaan fokus editable tidak pernah dibersihkan
+  bila elemen form hilang via PJAX tanpa blur; (2) penyusutan
+  visualViewport tanpa fokus (header native muncul, safe area,
+  baseline dari halaman login full-screen) dianggap keyboard
+  terbuka; (3) auto-hide scroll diperpanjang terus oleh event
+  scroll kontainer dalam; (4) parse `items` native memakai cast
+  bersarang `[[String: Any]]` atas body WKScriptMessage — bila
+  gagal, items kosong dan `hasNav` dimatikan. Sekarang: fokus
+  dihitung ulang dari `document.activeElement` tiap deteksi,
+  keyboard hanya terbuka bila elemen editable benar-benar fokus
+  dan viewport menyusut karenanya, auto-hide hanya dari scroll
+  dokumen utama dan kedaluwarsa sendiri maks 1,2 detik, parse
+  items manual lewat NSArray/NSDictionary, dan detak 1 detik
+  menyembuhkan keadaan macet (termasuk bfcache/pageshow).
+- **Fallback menu terakhir**: halaman aplikasi mobile yang tidak
+  memuat `nav.mobile-bottom-nav` (sebagian halaman kunjungan)
+  tetap menampilkan kapsul dari menu terakhir yang diketahui
+  role itu (disimpan bridge + native); ketukan menavigasi
+  href menu itu. Login/PIN sungguhan (URL auth atau field
+  password yang benar-benar terlihat — bukan modal password
+  tersembunyi di dashboard) tetap tanpa navbar dan membersihkan
+  menu terakhir. Scanner, kamera foto, printer Bluetooth,
+  Face ID, peta, header, dan viewport tidak diubah.
