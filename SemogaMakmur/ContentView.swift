@@ -276,7 +276,7 @@ struct ContentView: View {
                     .offset(y: bottomBarState.isVisible ? 0 : 110)
                     .opacity(bottomBarState.isVisible ? 1 : 0)
                     .allowsHitTesting(bottomBarState.isVisible)
-                    .animation(.easeInOut(duration: 0.25),
+                    .animation(.easeOut(duration: 0.14),
                                value: bottomBarState.isVisible)
                 }
 

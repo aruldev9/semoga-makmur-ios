@@ -8015,6 +8015,7 @@ struct WebView: UIViewRepresentable {
         private var photoCameraPresented = false
         private var didWarmCameraDaemon = false
         private var pendingLoginTransition = false
+        private var lastBottomBarState = NativeBottomBarState()
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
         private var warmedPhotoCamera: NativePhotoCameraViewController?
@@ -8635,6 +8636,11 @@ struct WebView: UIViewRepresentable {
                 guard let self = self else { return }
                 self.scannerPresented = false
                 self.presentedScanner = nil
+                // Kembalikan navbar seketika bersamaan dengan popup hasil scan (v1.1.81).
+                if self.lastBottomBarState.scannerOpen {
+                    self.lastBottomBarState.scannerOpen = false
+                    self.onBottomBarState(self.lastBottomBarState)
+                }
                 // Kirim hasil ke halaman; skrip bridge mengisi textbox
                 // manual + klik OK dulu, baru me-reject getUserMedia.
                 guard let data = try? JSONSerialization.data(withJSONObject: [value]),
@@ -8646,6 +8652,10 @@ struct WebView: UIViewRepresentable {
                 guard let self = self else { return }
                 self.scannerPresented = false
                 self.presentedScanner = nil
+                if self.lastBottomBarState.scannerOpen {
+                    self.lastBottomBarState.scannerOpen = false
+                    self.onBottomBarState(self.lastBottomBarState)
+                }
                 self.evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
             }
             scannerPresented = true
@@ -8965,7 +8975,9 @@ struct WebView: UIViewRepresentable {
             state.scannerOpen =
                 (body["scannerOpen"] as? NSNumber)?.boolValue ?? false
             DispatchQueue.main.async { [weak self] in
-                self?.onBottomBarState(state)
+                guard let self = self else { return }
+                self.lastBottomBarState = state
+                self.onBottomBarState(state)
             }
         }
 
