@@ -987,3 +987,23 @@ SemogaMakmur/
   ber-navbar), dan pulih saat keyboard tutup. Auto-hide
   navbar, scanner, kamera foto, printer Bluetooth, Face ID,
   peta, dan header tidak diubah.
+
+## Perbaikan v1.1.37
+
+- **Strip status bar ikut backdrop modal**: saat popup/modal
+  webapp terbuka (mis. Pengaturan Printer Kasir di POS), area
+  status bar di atas tetap putih terang padahal halaman di
+  belakang modal sudah digelapkan backdrop. Sekarang bridge tema
+  juga mendeteksi modal/dialog/popup/sheet yang benar-benar
+  terbuka dan backdrop yang terlihat di modul mana pun, lalu
+  melaporkan warna backdrop-nya (rgba + opacity elemen, termasuk
+  wadah modal custom yang sekaligus backdrop-nya). Native
+  mencampur warna itu di atas warna strip palette halaman —
+  persis seperti backdrop web menggelapkan halaman — dan ikon
+  status bar mengikuti luminansi hasil campuran. Modal tutup:
+  strip (dan header native) kembali ke warna header/tema
+  halaman. Modal scanner/kamera web yang disembunyikan bridge
+  native dan sesi scanner/kamera native full-screen tidak
+  menggelapkan strip. Header native, navbar bawah, scanner,
+  kamera foto, printer Bluetooth, Face ID, peta, dan keyboard
+  tidak diubah.
