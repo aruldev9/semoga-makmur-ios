@@ -226,9 +226,19 @@ struct NativeBottomBarView: View {
                 WebMatchedNavIcon(
                     item: item,
                     isActive: isActive(item),
-                    color: isActive(item) ? activeColor : inactiveColor,
-                    size: iconSize)
+                    isDark: isDark,
+                    size: iconSize + 1)
                     .frame(height: 24)
+                    .background {
+                        if isActive(item) {
+                            Capsule(style: .continuous)
+                                .fill(activePillColor)
+                                .frame(width: 60, height: 36)
+                                .offset(y: -1)
+                                .matchedGeometryEffect(id: "activePill",
+                                                       in: pillNamespace)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
                             Text(item.badge)
@@ -251,24 +261,6 @@ struct NativeBottomBarView: View {
             .foregroundColor(isActive(item) ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
             .frame(height: pillHeight)
-            .background {
-                // Pill aktif oval memanjang mengikuti lebar item
-                // (v1.1.38, geometri dirapikan v1.1.42): tinggi
-                // 50 di kapsul 64 (inset 7 atas-bawah), inset 2
-                // di dalam item sehingga inset tepi kapsul 7 dan
-                // jarak antar pill 6. Radius 20 (di bawah
-                // setengah tinggi) supaya oval memanjang, bukan
-                // lingkaran; selisihnya dengan radius kapsul 26
-                // sama dengan inset, jadi sudutnya konsentris.
-                // Berpindah mulus antar menu.
-                if isActive(item) {
-                    Capsule(style: .continuous)
-                        .fill(activePillColor)
-                        .padding(.horizontal, 2)
-                        .matchedGeometryEffect(id: "activePill",
-                                               in: pillNamespace)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -279,14 +271,41 @@ struct NativeBottomBarView: View {
     }
 }
 
-/// Ikon vektor native SwiftUI yang menyamai persis ikon SVG duotone
-/// di navbar web (`dashboard_duotone_icons.php`), dengan fallback
-/// SF Symbols monochrome untuk menu lain.
+/// Ikon vektor native SwiftUI yang menyamai persis ikon SOLID TWO-TONE
+/// BRImo-style di navbar web (`dashboard_duotone_icons.php` mode default).
 private struct WebMatchedNavIcon: View {
     let item: NativeBottomBarItem
     let isActive: Bool
-    let color: Color
+    let isDark: Bool
     let size: CGFloat
+
+    private var primary: Color {
+        if isActive {
+            return isDark
+                ? Color(red: 0x60 / 255, green: 0xA5 / 255, blue: 0xFA / 255)
+                : Color(red: 0x0D / 255, green: 0x52 / 255, blue: 0xC9 / 255)
+        }
+        return isDark
+            ? Color.white.opacity(0.68)
+            : Color(red: 0x5F / 255, green: 0x6F / 255, blue: 0x85 / 255)
+    }
+
+    private var accent: Color {
+        if isActive {
+            return isDark
+                ? Color(red: 0x93 / 255, green: 0xC5 / 255, blue: 0xFD / 255)
+                : Color(red: 0x8E / 255, green: 0xC5 / 255, blue: 0xFF / 255)
+        }
+        return isDark
+            ? Color.white.opacity(0.28)
+            : Color(red: 0xA8 / 255, green: 0xB5 / 255, blue: 0xC7 / 255)
+    }
+
+    private var cut: Color {
+        isDark
+            ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255)
+            : .white
+    }
 
     private var kind: String {
         let label = item.label.lowercased()
@@ -306,18 +325,6 @@ private struct WebMatchedNavIcon: View {
         if label.contains("resi") || label.contains("cetak") || label.contains("print") || href.contains("shopee_resi") {
             return "resi"
         }
-        if label.contains("barang") || label.contains("item") || label.contains("produk") || href.contains("item_check") {
-            return "barang"
-        }
-        if label.contains("pos") || label.contains("kasir") || href.contains("/pos") {
-            return "pos"
-        }
-        if label.contains("po") || label.contains("pesan") || href.contains("quotation") {
-            return "po"
-        }
-        if label.contains("kunjungan") || label.contains("visit") || href.contains("sales_visits") {
-            return "visits"
-        }
         return ""
     }
 
@@ -327,75 +334,78 @@ private struct WebMatchedNavIcon: View {
             Canvas { ctx, sz in
                 let s = min(sz.width, sz.height) / 24.0
                 let house = Path { p in
-                    p.move(to: CGPoint(x: 3 * s, y: 10.5 * s))
-                    p.addLine(to: CGPoint(x: 12 * s, y: 3 * s))
-                    p.addLine(to: CGPoint(x: 21 * s, y: 10.5 * s))
-                    p.addLine(to: CGPoint(x: 21 * s, y: 19.5 * s))
-                    p.addQuadCurve(to: CGPoint(x: 19.5 * s, y: 21 * s), control: CGPoint(x: 21 * s, y: 21 * s))
-                    p.addLine(to: CGPoint(x: 4.5 * s, y: 21 * s))
-                    p.addQuadCurve(to: CGPoint(x: 3 * s, y: 19.5 * s), control: CGPoint(x: 3 * s, y: 21 * s))
+                    p.move(to: CGPoint(x: 12 * s, y: 3 * s))
+                    p.addLine(to: CGPoint(x: 3 * s, y: 10.2 * s))
+                    p.addLine(to: CGPoint(x: 3 * s, y: 19.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 4.5 * s, y: 21 * s), control: CGPoint(x: 3 * s, y: 21 * s))
+                    p.addLine(to: CGPoint(x: 19.5 * s, y: 21 * s))
+                    p.addQuadCurve(to: CGPoint(x: 21 * s, y: 19.5 * s), control: CGPoint(x: 21 * s, y: 21 * s))
+                    p.addLine(to: CGPoint(x: 21 * s, y: 10.2 * s))
                     p.closeSubpath()
                 }
-                let door = Path(roundedRect: CGRect(x: 9.5 * s, y: 13 * s, width: 5 * s, height: 8 * s), cornerRadius: 1.4 * s)
-                let strokeStyle = StrokeStyle(lineWidth: 1.95 * s, lineCap: .round, lineJoin: .round)
-                ctx.fill(house, with: .color(color.opacity(isActive ? 0.28 : 0.14)))
-                ctx.stroke(house, with: .color(color), style: strokeStyle)
-                ctx.fill(door, with: .color(color.opacity(isActive ? 0.35 : 0.16)))
-                ctx.stroke(door, with: .color(color), style: strokeStyle)
+                let door = Path { p in
+                    p.move(to: CGPoint(x: 9.5 * s, y: 21 * s))
+                    p.addLine(to: CGPoint(x: 9.5 * s, y: 14.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 11 * s, y: 13 * s), control: CGPoint(x: 9.5 * s, y: 13 * s))
+                    p.addLine(to: CGPoint(x: 13 * s, y: 13 * s))
+                    p.addQuadCurve(to: CGPoint(x: 14.5 * s, y: 14.5 * s), control: CGPoint(x: 14.5 * s, y: 13 * s))
+                    p.addLine(to: CGPoint(x: 14.5 * s, y: 21 * s))
+                    p.closeSubpath()
+                }
+                ctx.fill(house, with: .color(primary))
+                ctx.fill(door, with: .color(accent))
             }
             .frame(width: size + 2, height: size + 2)
         case "absen":
             Canvas { ctx, sz in
                 let s = min(sz.width, sz.height) / 24.0
-                let circle = Path(ellipseIn: CGRect(x: 3 * s, y: 3 * s, width: 18 * s, height: 18 * s))
-                let hand = Path { p in
-                    p.move(to: CGPoint(x: 12 * s, y: 7.5 * s))
-                    p.addLine(to: CGPoint(x: 12 * s, y: 12 * s))
-                    p.addLine(to: CGPoint(x: 15 * s, y: 14 * s))
+                let outer = Path(ellipseIn: CGRect(x: 3 * s, y: 3 * s, width: 18 * s, height: 18 * s))
+                let rightHalf = Path { p in
+                    p.move(to: CGPoint(x: 12 * s, y: 3 * s))
+                    p.addArc(center: CGPoint(x: 12 * s, y: 12 * s), radius: 9 * s, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                    p.closeSubpath()
                 }
-                let strokeStyle = StrokeStyle(lineWidth: 1.95 * s, lineCap: .round, lineJoin: .round)
-                ctx.fill(circle, with: .color(color.opacity(isActive ? 0.26 : 0.14)))
-                ctx.stroke(circle, with: .color(color), style: strokeStyle)
-                ctx.stroke(hand, with: .color(color), style: StrokeStyle(lineWidth: 2.0 * s, lineCap: .round, lineJoin: .round))
+                let inner = Path(ellipseIn: CGRect(x: 6 * s, y: 6 * s, width: 12 * s, height: 12 * s))
+                let hand = Path { p in
+                    p.move(to: CGPoint(x: 12 * s, y: 8 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 12 * s))
+                    p.addLine(to: CGPoint(x: 15 * s, y: 13.8 * s))
+                }
+                ctx.fill(outer, with: .color(accent))
+                ctx.fill(rightHalf, with: .color(primary))
+                ctx.fill(inner, with: .color(primary))
+                ctx.stroke(hand, with: .color(cut), style: StrokeStyle(lineWidth: 2.0 * s, lineCap: .round, lineJoin: .round))
             }
             .frame(width: size + 2, height: size + 2)
         case "scan":
             Canvas { ctx, sz in
                 let s = min(sz.width, sz.height) / 24.0
+                let innerSq = Path(roundedRect: CGRect(x: 6.5 * s, y: 6.5 * s, width: 11 * s, height: 11 * s), cornerRadius: 2.5 * s)
                 let corners = Path { p in
-                    p.move(to: CGPoint(x: 4 * s, y: 8.5 * s))
-                    p.addLine(to: CGPoint(x: 4 * s, y: 6 * s))
-                    p.addQuadCurve(to: CGPoint(x: 6 * s, y: 4 * s), control: CGPoint(x: 4 * s, y: 4 * s))
-                    p.addLine(to: CGPoint(x: 8.5 * s, y: 4 * s))
+                    p.move(to: CGPoint(x: 3.5 * s, y: 8.5 * s))
+                    p.addLine(to: CGPoint(x: 3.5 * s, y: 6 * s))
+                    p.addQuadCurve(to: CGPoint(x: 6 * s, y: 3.5 * s), control: CGPoint(x: 3.5 * s, y: 3.5 * s))
+                    p.addLine(to: CGPoint(x: 8.5 * s, y: 3.5 * s))
 
-                    p.move(to: CGPoint(x: 15.5 * s, y: 4 * s))
-                    p.addLine(to: CGPoint(x: 18 * s, y: 4 * s))
-                    p.addQuadCurve(to: CGPoint(x: 20 * s, y: 6 * s), control: CGPoint(x: 20 * s, y: 4 * s))
-                    p.addLine(to: CGPoint(x: 20 * s, y: 8.5 * s))
+                    p.move(to: CGPoint(x: 15.5 * s, y: 3.5 * s))
+                    p.addLine(to: CGPoint(x: 18 * s, y: 3.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 20.5 * s, y: 6 * s), control: CGPoint(x: 20.5 * s, y: 3.5 * s))
+                    p.addLine(to: CGPoint(x: 20.5 * s, y: 8.5 * s))
 
-                    p.move(to: CGPoint(x: 20 * s, y: 15.5 * s))
-                    p.addLine(to: CGPoint(x: 20 * s, y: 18 * s))
-                    p.addQuadCurve(to: CGPoint(x: 18 * s, y: 20 * s), control: CGPoint(x: 20 * s, y: 20 * s))
-                    p.addLine(to: CGPoint(x: 15.5 * s, y: 20 * s))
+                    p.move(to: CGPoint(x: 20.5 * s, y: 15.5 * s))
+                    p.addLine(to: CGPoint(x: 20.5 * s, y: 18 * s))
+                    p.addQuadCurve(to: CGPoint(x: 18 * s, y: 20.5 * s), control: CGPoint(x: 20.5 * s, y: 20.5 * s))
+                    p.addLine(to: CGPoint(x: 15.5 * s, y: 20.5 * s))
 
-                    p.move(to: CGPoint(x: 8.5 * s, y: 20 * s))
-                    p.addLine(to: CGPoint(x: 6 * s, y: 20 * s))
-                    p.addQuadCurve(to: CGPoint(x: 4 * s, y: 18 * s), control: CGPoint(x: 4 * s, y: 20 * s))
-                    p.addLine(to: CGPoint(x: 4 * s, y: 15.5 * s))
-
-                    p.move(to: CGPoint(x: 5.5 * s, y: 12 * s))
-                    p.addLine(to: CGPoint(x: 18.5 * s, y: 12 * s))
+                    p.move(to: CGPoint(x: 8.5 * s, y: 20.5 * s))
+                    p.addLine(to: CGPoint(x: 6 * s, y: 20.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 3.5 * s, y: 18 * s), control: CGPoint(x: 3.5 * s, y: 20.5 * s))
+                    p.addLine(to: CGPoint(x: 3.5 * s, y: 15.5 * s))
                 }
-                ctx.stroke(corners, with: .color(color), style: StrokeStyle(lineWidth: 2.05 * s, lineCap: .round, lineJoin: .round))
-                let rects = [
-                    CGRect(x: 7.5 * s, y: 7.5 * s, width: 3 * s, height: 2.2 * s),
-                    CGRect(x: 13.5 * s, y: 7.5 * s, width: 3 * s, height: 2.2 * s),
-                    CGRect(x: 7.5 * s, y: 14.3 * s, width: 3 * s, height: 2.2 * s),
-                    CGRect(x: 13.5 * s, y: 14.3 * s, width: 3 * s, height: 2.2 * s)
-                ]
-                for rect in rects {
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 0.6 * s), with: .color(color))
-                }
+                let bar = Path(roundedRect: CGRect(x: 5.5 * s, y: 11 * s, width: 13 * s, height: 2 * s), cornerRadius: 1.0 * s)
+                ctx.fill(innerSq, with: .color(accent))
+                ctx.stroke(corners, with: .color(primary), style: StrokeStyle(lineWidth: 2.3 * s, lineCap: .round))
+                ctx.fill(bar, with: .color(primary))
             }
             .frame(width: size + 2, height: size + 2)
         case "camera":
@@ -403,41 +413,39 @@ private struct WebMatchedNavIcon: View {
                 let s = min(sz.width, sz.height) / 24.0
                 let body = Path { p in
                     p.move(to: CGPoint(x: 4 * s, y: 8.5 * s))
-                    p.addQuadCurve(to: CGPoint(x: 6 * s, y: 6.5 * s), control: CGPoint(x: 4 * s, y: 6.5 * s))
-                    p.addLine(to: CGPoint(x: 8 * s, y: 6.5 * s))
-                    p.addLine(to: CGPoint(x: 9.5 * s, y: 4.5 * s))
-                    p.addLine(to: CGPoint(x: 14.5 * s, y: 4.5 * s))
-                    p.addLine(to: CGPoint(x: 16 * s, y: 6.5 * s))
-                    p.addLine(to: CGPoint(x: 18 * s, y: 6.5 * s))
-                    p.addQuadCurve(to: CGPoint(x: 20 * s, y: 8.5 * s), control: CGPoint(x: 20 * s, y: 6.5 * s))
-                    p.addLine(to: CGPoint(x: 20 * s, y: 18 * s))
-                    p.addQuadCurve(to: CGPoint(x: 18 * s, y: 20 * s), control: CGPoint(x: 20 * s, y: 20 * s))
-                    p.addLine(to: CGPoint(x: 6 * s, y: 20 * s))
-                    p.addQuadCurve(to: CGPoint(x: 4 * s, y: 18 * s), control: CGPoint(x: 4 * s, y: 20 * s))
+                    p.addQuadCurve(to: CGPoint(x: 6.5 * s, y: 6 * s), control: CGPoint(x: 4 * s, y: 6 * s))
+                    p.addLine(to: CGPoint(x: 8.2 * s, y: 6 * s))
+                    p.addLine(to: CGPoint(x: 9.6 * s, y: 4 * s))
+                    p.addLine(to: CGPoint(x: 14.4 * s, y: 4 * s))
+                    p.addLine(to: CGPoint(x: 15.8 * s, y: 6 * s))
+                    p.addLine(to: CGPoint(x: 17.5 * s, y: 6 * s))
+                    p.addQuadCurve(to: CGPoint(x: 20 * s, y: 8.5 * s), control: CGPoint(x: 20 * s, y: 6 * s))
+                    p.addLine(to: CGPoint(x: 20 * s, y: 17.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 17.5 * s, y: 20 * s), control: CGPoint(x: 20 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 6.5 * s, y: 20 * s))
+                    p.addQuadCurve(to: CGPoint(x: 4 * s, y: 17.5 * s), control: CGPoint(x: 4 * s, y: 20 * s))
                     p.closeSubpath()
                 }
-                let lens = Path(ellipseIn: CGRect(x: 8.8 * s, y: 9.8 * s, width: 6.4 * s, height: 6.4 * s))
-                let strokeStyle = StrokeStyle(lineWidth: 1.95 * s, lineCap: .round, lineJoin: .round)
-                ctx.fill(body, with: .color(color.opacity(isActive ? 0.26 : 0.14)))
-                ctx.stroke(body, with: .color(color), style: strokeStyle)
-                ctx.fill(lens, with: .color(color.opacity(isActive ? 0.28 : 0.14)))
-                ctx.stroke(lens, with: .color(color), style: strokeStyle)
+                let outerLens = Path(ellipseIn: CGRect(x: 8 * s, y: 9 * s, width: 8 * s, height: 8 * s))
+                let innerLens = Path(ellipseIn: CGRect(x: 10.2 * s, y: 11.2 * s, width: 3.6 * s, height: 3.6 * s))
+                let dot = Path(ellipseIn: CGRect(x: 16 * s, y: 8 * s, width: 2 * s, height: 2 * s))
+                ctx.fill(body, with: .color(primary))
+                ctx.fill(outerLens, with: .color(accent))
+                ctx.fill(innerLens, with: .color(primary))
+                ctx.fill(dot, with: .color(accent))
             }
             .frame(width: size + 2, height: size + 2)
         case "resi":
             Canvas { ctx, sz in
                 let s = min(sz.width, sz.height) / 24.0
-                let body = Path(roundedRect: CGRect(x: 3 * s, y: 8.3 * s, width: 18 * s, height: 8.5 * s), cornerRadius: 2.0 * s)
-                let topPaper = Path(roundedRect: CGRect(x: 7 * s, y: 3.5 * s, width: 10 * s, height: 4.8 * s), cornerRadius: 1.0 * s)
-                let botPaper = Path(roundedRect: CGRect(x: 7 * s, y: 13.5 * s, width: 10 * s, height: 7 * s), cornerRadius: 1.4 * s)
-                let dot = Path(ellipseIn: CGRect(x: 16.5 * s, y: 10.2 * s, width: 2 * s, height: 2 * s))
-                let strokeStyle = StrokeStyle(lineWidth: 1.9 * s, lineCap: .round, lineJoin: .round)
-                ctx.fill(body, with: .color(color.opacity(isActive ? 0.22 : 0.12)))
-                ctx.stroke(body, with: .color(color), style: strokeStyle)
-                ctx.stroke(topPaper, with: .color(color), style: strokeStyle)
-                ctx.fill(botPaper, with: .color(color.opacity(isActive ? 0.26 : 0.12)))
-                ctx.stroke(botPaper, with: .color(color), style: strokeStyle)
-                ctx.fill(dot, with: .color(color))
+                let topPaper = Path(roundedRect: CGRect(x: 6.5 * s, y: 3.5 * s, width: 11 * s, height: 5.5 * s), cornerRadius: 1.2 * s)
+                let body = Path(roundedRect: CGRect(x: 3 * s, y: 8 * s, width: 18 * s, height: 9 * s), cornerRadius: 2.8 * s)
+                let botPaper = Path(roundedRect: CGRect(x: 6.5 * s, y: 13.5 * s, width: 11 * s, height: 7 * s), cornerRadius: 1.5 * s)
+                let slit = Path(roundedRect: CGRect(x: 8.5 * s, y: 16 * s, width: 7 * s, height: 1.6 * s), cornerRadius: 0.8 * s)
+                ctx.fill(topPaper, with: .color(accent))
+                ctx.fill(body, with: .color(primary))
+                ctx.fill(botPaper, with: .color(accent))
+                ctx.fill(slit, with: .color(primary))
             }
             .frame(width: size + 2, height: size + 2)
         default:
