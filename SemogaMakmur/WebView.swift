@@ -4971,12 +4971,15 @@ struct WebView: UIViewRepresentable {
           // DOM belum lengkap: jangan putuskan mobile/login terlalu dini,
           // header utama bisa saja belum ter-parse.
           return;
-        } else if (document.querySelector('input[type="password"]') ||
-            (document.querySelector('input[placeholder*="PIN" i], input[placeholder*="pin"], input[name*="pin" i], input[id*="pin" i]') &&
-             !document.querySelector('.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav'))) {
-          // Login dan layar PIN mandiri (tanpa navigasi bawah):
-          // full-screen seperti PWA (v1.1.26). PIN absensi yang
-          // punya navigasi bawah tetap layout mobile biasa.
+        } else if (
+            (/\\/(login|auth|pin|lockscreen|forgot)/i.test((window.location && window.location.pathname) || '') ||
+             !document.querySelector('header, .mobile-header, .app-header, .topbar, nav.mobile-bottom-nav, .bottom-nav')) &&
+            (document.querySelector('input[type="password"]') ||
+             (document.querySelector('input[placeholder*="PIN" i], input[placeholder*="pin"], input[name*="pin" i], input[id*="pin" i]') &&
+              !document.querySelector('.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav')))) {
+          // Login dan layar PIN mandiri (tanpa header/navigasi bawah):
+          // full-screen seperti PWA (v1.1.26). Halaman profil yang
+          // punya input password ubah sandi tidak ikut dianggap login.
           layout = 'login';
         } else {
           // Halaman mobile: header sederhana diganti native
@@ -5108,6 +5111,11 @@ struct WebView: UIViewRepresentable {
         start();
       }
       window.addEventListener('load', function () { detect(true); });
+      window.addEventListener('pageshow', function () {
+        lastSent = '';
+        decided = false;
+        detect(true);
+      });
     })();
     """
 
@@ -5860,26 +5868,27 @@ struct WebView: UIViewRepresentable {
           'html.semoga-native-bottom-bar ' +
           '[data-semoga-native-empty-spacer] {' +
           'display:none !important;}' +
-          // Tinggi popup pas di antara header native & navbar native (v1.1.67):
-          // mobile-popup.js mengukur nav.mobile-bottom-nav yang disembunyikan
-          // (0px), sehingga popup memanjang menabrak navbar. Di sini padding dan
-          // max-height .mob-popup-layer / .mob-popup-card / .gd-preview-card
-          // dikunci agar rapi persis seperti di PWA.
+          // Tinggi popup pas di antara header & navbar native (v1.1.73):
+          // .mob-popup-layer selalu diberi padding-bottom 92px saat navbar
+          // native tampil, dan kartu di dalamnya memakai height/max-height 100%
+          // terhadap kotak isi .mob-popup-layer sehingga mustahil menabrak
+          // navbar (apa pun tinggi header atasnya).
           'html.semoga-native-bottom-bar body .mob-popup-layer {' +
-          'padding-bottom:90px !important;}' +
+          'padding-bottom:92px !important;}' +
           'html.semoga-native-bottom-bar.semoga-native-header body .mob-popup-layer {' +
-          'padding-top:10px !important;padding-bottom:90px !important;}' +
-          'html.semoga-native-bottom-bar body .mob-popup-card,' +
+          'padding-top:10px !important;padding-bottom:92px !important;}' +
+          'html.semoga-native-bottom-bar body .mob-popup-card {' +
+          'max-height:100% !important;}' +
           'html.semoga-native-bottom-bar body .gd-preview-card {' +
-          'max-height:calc(100vh - 104px) !important;}' +
-          'html.semoga-native-bottom-bar body .gd-preview-card {' +
-          'height:calc(100vh - 104px) !important;}' +
-          '@supports (height: 100dvh) {' +
-          'html.semoga-native-bottom-bar body .mob-popup-card,' +
-          'html.semoga-native-bottom-bar body .gd-preview-card {' +
-          'max-height:calc(100dvh - 104px) !important;}' +
-          'html.semoga-native-bottom-bar body .gd-preview-card {' +
-          'height:calc(100dvh - 104px) !important;}}' +
+          'height:100% !important;max-height:100% !important;}' +
+          'html.semoga-native-bottom-bar body #gd_step_preview:not(.mob-popup-layer) {' +
+          'padding:10px 10px 92px 10px !important;box-sizing:border-box !important;}' +
+          'html.semoga-native-bottom-bar body .modal.show,' +
+          'html.semoga-native-bottom-bar body .modal.in {' +
+          'padding-bottom:92px !important;}' +
+          'html.semoga-native-bottom-bar body .modal.show .modal-dialog,' +
+          'html.semoga-native-bottom-bar body .modal.in .modal-dialog {' +
+          'max-height:calc(100% - 16px) !important;}' +
           'html.semoga-keyboard-open ' +
           '[data-semoga-native-spacer] {' +
           'padding-bottom:0 !important;margin-bottom:0 !important;}' +
