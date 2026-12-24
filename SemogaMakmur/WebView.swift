@@ -4004,23 +4004,83 @@ struct WebView: UIViewRepresentable {
         return true;
       }
       // Backdrop yang benar-benar menggelapkan strip harus
-      // mencapai tepi atas viewport dan menerima sentuhan;
-      // lapisan tertutup (pointer-events:none) bukan backdrop.
+      // mencapai tepi atas viewport. pointer-events:none
+      // BUKAN tanda tertutup (v1.1.54): backdrop sheet sering
+      // click-through (klik ditangani wadahnya) sehingga tidak
+      // muncul di elementsFromPoint dan dulu ditolak di sini,
+      // strip jam tetap putih padahal halaman sudah blur+pudar
+      // full. Lapisan tertutup dibedakan dari opacity efektif/
+      // visibility/display di effectiveOpacity, bukan sentuhan.
       function reachesTop(el) {
         var rect = el.getBoundingClientRect
           ? el.getBoundingClientRect() : null;
         if (!rect || rect.top > 4) { return false; }
-        var style = window.getComputedStyle ? getComputedStyle(el) : null;
-        if (style && style.pointerEvents === 'none') { return false; }
         return true;
       }
-      function backdropColorOf(el) {
-        var style = window.getComputedStyle ? getComputedStyle(el) : null;
+      // Warna pudar backdrop bisa datang dari backgroundColor,
+      // gradient di backgroundImage, atau pseudo-element
+      // ::before/::after (overlay blur sheet sering digambar
+      // di pseudo-element, backgroundColor wadahnya transparan
+      // sehingga deteksi lama melewatkannya, v1.1.54).
+      function gradientColorOf(image) {
+        if (!image || image === 'none') { return null; }
+        var re = /rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([0-9.]+)\\s*)?\\)/g;
+        var m;
+        var best = null;
+        while ((m = re.exec(String(image).toLowerCase())) !== null) {
+          var a = m[4] === undefined ? 1 : parseFloat(m[4]);
+          if (a >= 0.01 && (!best || a > best.a)) {
+            best = { r: +m[1], g: +m[2], b: +m[3], a: a };
+          }
+        }
+        return best;
+      }
+      function styleBackdropColor(style) {
         if (!style) { return null; }
-        var color = parseColorAlpha(style.backgroundColor);
-        if (!color) { return null; }
-        color.a = color.a * effectiveOpacity(el);
-        return color.a >= 0.01 ? color : null;
+        var candidates = [
+          parseColorAlpha(style.backgroundColor),
+          gradientColorOf(style.backgroundImage)
+        ];
+        var opaque = null;
+        for (var i = 0; i < candidates.length; i++) {
+          var c = candidates[i];
+          if (!c || c.a < 0.01) { continue; }
+          if (c.a < 0.95) { return c; }
+          if (!opaque) { opaque = c; }
+        }
+        return opaque;
+      }
+      function backdropColorOf(el) {
+        if (!el || !window.getComputedStyle) { return null; }
+        var opacity = effectiveOpacity(el);
+        if (opacity <= 0.01) { return null; }
+        var styles = [getComputedStyle(el)];
+        try {
+          styles.push(getComputedStyle(el, '::before'));
+          styles.push(getComputedStyle(el, '::after'));
+        } catch (e) {}
+        var opaque = null;
+        var hasBlur = false;
+        for (var i = 0; i < styles.length; i++) {
+          var style = styles[i];
+          if (!style) { continue; }
+          var filter = String(style.backdropFilter ||
+            style.webkitBackdropFilter || '');
+          if (/blur\\(/.test(filter)) { hasBlur = true; }
+          var color = styleBackdropColor(style);
+          if (!color) { continue; }
+          color = { r: color.r, g: color.g, b: color.b,
+                    a: color.a * opacity };
+          if (color.a >= 0.01 && color.a < 0.95) { return color; }
+          if (color.a >= 0.95 && !opaque) { opaque = color; }
+        }
+        // Lapisan blur full-screen tanpa warna latar: halaman
+        // di belakangnya tetap tampak pudar/abu, strip jam
+        // diberi pudar slate setara supaya menyatu, bukan putih.
+        if (hasBlur && !opaque) {
+          return { r: 15, g: 23, b: 42, a: 0.5 * opacity };
+        }
+        return opaque;
       }
       // Elemen backdrop terakhir yang terbukti menggelapkan
       // strip (v1.1.53): selama transisi sheet/popup, alpha-nya
@@ -4076,7 +4136,9 @@ struct WebView: UIViewRepresentable {
           }
           if (!reachesTop(els[i])) { continue; }
           var color = backdropColorOf(els[i]);
-          if (color) { cachedBackdropEl = els[i]; return color; }
+          if (color && color.a <= 0.92) {
+            cachedBackdropEl = els[i]; return color;
+          }
         }
         return null;
       }
@@ -4154,15 +4216,32 @@ struct WebView: UIViewRepresentable {
             continue;
           }
           var color = backdropColorOf(el);
+          var layer = el;
           if (!color || color.a < 0.01 || color.a > 0.92) {
-            continue;
+            // Backdrop-nya bisa anak absolute inset-0 di dalam
+            // wadah fixed transparan (sheet bawah): wadahnya
+            // sendiri tidak berwarna, anaknya yang blur+pudar.
+            color = null;
+            var kids = el.querySelectorAll('*');
+            for (var k = 0; k < kids.length; k++) {
+              var kr = kids[k].getBoundingClientRect
+                ? kids[k].getBoundingClientRect() : null;
+              if (!kr || kr.width < vw * 0.9 ||
+                  kr.height < vh * 0.85 || kr.top > 4) { continue; }
+              if (!isVisible(kids[k])) { continue; }
+              var kc = backdropColorOf(kids[k]);
+              if (kc && kc.a >= 0.01 && kc.a <= 0.92) {
+                color = kc; layer = kids[k]; break;
+              }
+            }
+            if (!color) { continue; }
           }
           // Harus memuat kartu/dialog yang terlihat, bukan
           // sekadar lapisan gelap dekoratif.
           var card = el.querySelector(
             'button, input, select, textarea, a[href]');
           if (!card) { continue; }
-          cachedBackdropEl = el;
+          cachedBackdropEl = layer;
           return color;
         }
         return null;
@@ -4189,12 +4268,9 @@ struct WebView: UIViewRepresentable {
                 el === document.body) { continue; }
             var opacity = effectiveOpacity(el);
             if (opacity <= 0.01) { continue; }
-            var style = window.getComputedStyle
-              ? getComputedStyle(el) : null;
-            if (!style) { continue; }
-            var color = parseColorAlpha(style.backgroundColor);
+            var color = backdropColorOf(el);
             if (!color) { continue; }
-            var alpha = color.a * opacity;
+            var alpha = color.a;
             if (alpha >= 0.95) {
               if (!opaque) {
                 opaque = { r: color.r, g: color.g, b: color.b };
@@ -4206,8 +4282,7 @@ struct WebView: UIViewRepresentable {
               ? el.getBoundingClientRect() : null;
             var vh = window.innerHeight || 0;
             if (rect && rect.width >= vw * 0.8 &&
-                rect.height >= vh * 0.5 && rect.top <= 4 &&
-                style.pointerEvents !== 'none') {
+                rect.height >= vh * 0.5 && rect.top <= 4) {
               cachedBackdropEl = el;
               return {
                 backdrop: { r: color.r, g: color.g, b: color.b,
@@ -4231,10 +4306,15 @@ struct WebView: UIViewRepresentable {
         }
         var probe = topStack();
         if (probe && probe.backdrop) { return probe.backdrop; }
-        // Probe melihat header opak di tepi atas tanpa lapisan
-        // gelap di atasnya: tidak ada popup yang menggelapkan
-        // strip, jangan percaya deteksi class yang tertinggal.
-        if (probe && probe.opaque) { return null; }
+        // Probe melihat header opak BUKAN bukti tidak ada
+        // backdrop (v1.1.54): backdrop click-through
+        // (pointer-events:none) atau pseudo-element tidak
+        // muncul di elementsFromPoint, jadi header opak yang
+        // sebenarnya sudah dipudarkan tetap terbaca pertama
+        // dan strip jam tertinggal putih. Detektor class/
+        // wadah di bawah tetap dijalankan; lapisan tertutup
+        // sudah disaring opacity efektif/visibility/ukuran,
+        // jadi deteksi tertinggal tidak menggelapkan strip.
         return visibleBackdrop() || customOverlayBackdrop() ||
           openModal();
       }
@@ -4342,25 +4422,47 @@ struct WebView: UIViewRepresentable {
       var prevBackdropAlpha = 0;
       function quantizeBackdrop(backdrop) {
         if (!backdrop) { return null; }
-        var a = Math.round(backdrop.a * 100) / 100;
+        var a = Math.round(backdrop.a * 200) / 200;
         if (a < 0.01) { return null; }
         return { r: backdrop.r, g: backdrop.g, b: backdrop.b, a: a };
       }
       function sendNow(fast) {
         if (pullIsFrozen()) { return; }
         var preference, dark, header, backdrop;
-        if (fast && cachedTheme && cachedBackdropEl &&
-            cachedBackdropEl.isConnected) {
+        var cachedColor = (fast && cachedBackdropEl &&
+            cachedBackdropEl.isConnected)
+          ? backdropColorOf(cachedBackdropEl) : null;
+        if (fast && cachedTheme &&
+            (cachedColor || prevBackdropAlpha > 0)) {
           // Jalur cepat transisi: hanya baca warna/opacity
           // elemen backdrop ter-cache (tanpa layout/rect,
-          // tanpa probe, tanpa pindai header/tema). Alpha
-          // dikuantisasi 0,01 supaya laporan ke native dan
-          // render ulang SwiftUI tidak berjalan 60x/detik.
+          // tanpa probe, tanpa pindai header/tema), alpha
+          // dikuantisasi 0,005 supaya perubahan warna strip
+          // bertahap halus seirama fade web, tanpa lompat.
+          // Syarat cachedColor/alpha sebelumnya (v1.1.54):
+          // cache basi dari popup lama yang sudah tertutup
+          // tidak boleh mengunci jalur cepat ke backdrop null
+          // selama transisi — itu membuat strip baru berubah
+          // sesudah transisi selesai (lompat/delay nampak).
           preference = cachedTheme.preference;
           dark = cachedTheme.dark;
           header = cachedTheme.header;
-          backdrop = quantizeBackdrop(
-            backdropColorOf(cachedBackdropEl));
+          backdrop = quantizeBackdrop(cachedColor);
+        } else if (fast && cachedTheme &&
+            Date.now() < transitionUntil) {
+          // Transisi baru mulai dan backdrop belum ter-cache:
+          // pindai backdrop saja (tema/header dari cache)
+          // paling rapat 32ms sampai ketemu, lalu jalur cepat
+          // di atas mengambil alih per frame.
+          if (Date.now() - lastFullScanAt < 32) { return; }
+          lastFullScanAt = Date.now();
+          preference = cachedTheme.preference;
+          dark = cachedTheme.dark;
+          header = cachedTheme.header;
+          backdrop = quantizeBackdrop(modalBackdrop());
+          if (backdrop && cachedBackdropEl) {
+            promoteSheet(cachedBackdropEl);
+          }
         } else {
           if (fast && Date.now() - lastFullScanAt < 100) {
             return;
@@ -4386,7 +4488,7 @@ struct WebView: UIViewRepresentable {
         prevBackdropAlpha = alpha;
         var key = (preference || 'unknown') + '|' + dark + '|' + (backdrop
           ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
-            backdrop.a.toFixed(2)
+            backdrop.a.toFixed(3)
           : 'none') + '|' + (header
           ? header.r + ',' + header.g + ',' + header.b : 'none');
         if (key !== lastSent) {
@@ -4585,6 +4687,13 @@ struct WebView: UIViewRepresentable {
         start();
       }
       window.addEventListener('load', send);
+      // Rekonsiliasi berkala (v1.1.54): sheet yang dibuka
+      // tanpa ketukan/mutasi yang terbaca tetap membuat strip
+      // menyatu backdrop paling lambat 2 detik kemudian;
+      // dedupe membuat laporan yang sama tidak terkirim.
+      setInterval(function () {
+        if (Date.now() >= transitionUntil) { send(); }
+      }, 2000);
     })();
     """
 
