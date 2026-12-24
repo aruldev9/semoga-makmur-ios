@@ -1242,6 +1242,18 @@ struct WebView: UIViewRepresentable {
       // sesudah hasil/batal) tidak boleh menyentuh sesi scanner baru
       // yang dibuka cepat sesudahnya (buka-ulang beruntun).
       var visualGeneration = 0;
+      // Sinyal sesi scanner native untuk bridge navbar (v1.1.34):
+      // class webapp scanner-active/infi-native-scanner-active
+      // bisa tertinggal sesudah sesi selesai dan menyembunyikan
+      // navbar (mobile-sidebar-main.css display:none !important),
+      // jadi bridge navbar perlu tahu apakah sesi scanner NATIVE
+      // benar-benar masih aktif, bukan menebak dari class itu.
+      try {
+        Object.defineProperty(window, '__semogaScannerSessionActive', {
+          configurable: true,
+          get: function () { return !!(sessionActive || visualSession); }
+        });
+      } catch (e) {}
       // Sapuan observer dibatasi: MutationObserver subtree di halaman
       // ber-DOM besar (Daftar Barang) bisa menembak berkali-kali dan
       // tiap sapuan memindai modal/video + getComputedStyle anak
@@ -3938,6 +3950,22 @@ struct WebView: UIViewRepresentable {
       var lastSent = '';
       var currentNav = null;
       var currentItemEls = [];
+      // Class shell webapp yang menyembunyikan navbar bawah
+      // (v1.1.34): scanner-active (mobile-sidebar-main.css
+      // display:none !important, ditambah JS webapp saat scanner
+      // kamera dibuka) dan infi-native-scanner-active
+      // (pwa-shell.js). Dashboard dan Kunjungan sama-sama memuat
+      // nav.mobile-bottom-nav tanpa syarat; satu-satunya
+      // mekanisme shell yang menyembunyikannya adalah class ini
+      // tertinggal di html/body sesudah sesi scanner. Deteksi
+      // navbar mengabaikannya (nav tetap dianggap ada), dan class
+      // tertinggal dibersihkan bila tidak ada sesi scanner
+      // native/web yang benar-benar aktif.
+      var SCANNER_SHELL_CLASSES = ['scanner-active',
+        'infi-native-scanner-active'];
+      var scannerClassFirstSeenAt = 0;
+      var scannerClassObserver = null;
+      var observedScannerRoots = [];
 
       function classNameOf(el) {
         if (!el) { return ''; }
@@ -4503,6 +4531,167 @@ struct WebView: UIViewRepresentable {
         }
         return scrollHidden;
       }
+      function elementIsVisible(el) {
+        if (!el) { return false; }
+        var rect = null;
+        try { rect = el.getBoundingClientRect(); } catch (e) {}
+        if (!rect || rect.width <= 0 || rect.height <= 0 ||
+            rect.bottom <= 0 || rect.right <= 0 ||
+            rect.top >= (window.innerHeight || 844) ||
+            rect.left >= (window.innerWidth || 390)) {
+          return false;
+        }
+        var style = null;
+        try { style = window.getComputedStyle(el); } catch (e) {}
+        if (style && (style.display === 'none' ||
+            style.visibility === 'hidden' ||
+            style.visibility === 'collapse' ||
+            parseFloat(style.opacity) === 0)) {
+          return false;
+        }
+        return true;
+      }
+      // Scanner WEB yang benar-benar terbuka (pengecualian kamera
+      // asli CCTV/WhatsApp atau modal scanner web): modal/dialog
+      // atau overlay fixed besar yang terlihat dan berciri scanner
+      // (judul Scanner <modul>, textbox manual, video). Modal
+      // scanner tersembunyi yang tinggal di DOM dan section
+      // scanner inline halaman tidak dihitung. Class
+      // scanner-active sendiri BUKAN bukti scanner terbuka.
+      function visibleWebScannerOpen() {
+        var candidates = document.querySelectorAll(
+          '.modal, [role="dialog"], [class*="scanner" i], ' +
+          '[id*="scanner" i], [class*="scan-modal" i], ' +
+          '[id*="scan-modal" i]');
+        var viewW = window.innerWidth || 390;
+        var viewH = window.innerHeight || 844;
+        for (var i = 0; i < candidates.length; i++) {
+          var el = candidates[i];
+          if (el.closest && el.closest('nav.mobile-bottom-nav')) {
+            continue;
+          }
+          if (!elementIsVisible(el)) { continue; }
+          var rect = el.getBoundingClientRect();
+          if (rect.width < viewW * 0.6 || rect.height < viewH * 0.35) {
+            continue;
+          }
+          var style = null;
+          try { style = window.getComputedStyle(el); } catch (e) {}
+          var overlay = el.classList.contains('modal') ||
+            el.getAttribute('role') === 'dialog' ||
+            (style && (style.position === 'fixed' ||
+                       style.position === 'absolute'));
+          if (!overlay) { continue; }
+          var text = cleanText(el.textContent).toLowerCase();
+          if (text.length > 4000) { continue; }
+          var scannerText = text.indexOf('scanner ') >= 0 ||
+            text.indexOf('video packing') >= 0 ||
+            text.indexOf('aktifkan kamera') >= 0 ||
+            text.indexOf('izinkan & mulai scanner') >= 0 ||
+            text.indexOf('menghubungkan kamera') >= 0;
+          var manual = false;
+          var inputs = el.querySelectorAll('input');
+          for (var j = 0; j < inputs.length; j++) {
+            var ph = String(inputs[j].getAttribute('placeholder') || '')
+              .toLowerCase();
+            if (ph.indexOf('ketik barcode') >= 0 ||
+                ph.indexOf('ketik nomor resi') >= 0 ||
+                ph.indexOf('ketik kode barang') >= 0 ||
+                ph.indexOf('ketik no. resi') >= 0 ||
+                ph.indexOf('masukkan barcode') >= 0) {
+              manual = true;
+              break;
+            }
+          }
+          var video = el.querySelector('video');
+          if (scannerText || manual ||
+              (video && elementIsVisible(video))) {
+            return true;
+          }
+        }
+        return false;
+      }
+      function scannerSessionIsActive() {
+        if (window.__semogaScannerSessionActive) { return true; }
+        var html = document.documentElement;
+        if (html.classList.contains('semoga-native-scanning') ||
+            (document.body &&
+             document.body.classList.contains(
+               'semoga-native-scanning'))) {
+          return true;
+        }
+        return visibleWebScannerOpen();
+      }
+      // Kembalikan true hanya bila scanner benar-benar terbuka
+      // (kapsul boleh sembunyi). Class shell tertinggal tanpa
+      // sesi aktif tidak menyembunyikan kapsul dan dibersihkan
+      // sesudah masa tenggang 1,2 detik — tenggang supaya class
+      // yang baru ditambah webapp saat scanner mulai dibuka
+      // (modal/sesi belum sempat terlihat) tidak dibuang di
+      // tengah pembukaan; bila sesi/modal muncul, hitungan
+      // dibatalkan. Sesudah X/tutup, kapsul kembali seketika
+      // karena scannerOpen langsung false, pembersihan menyusul.
+      function reconcileScannerShellClasses() {
+        var roots = [document.documentElement, document.body];
+        var present = false;
+        var i, j;
+        for (i = 0; i < roots.length; i++) {
+          if (!roots[i]) { continue; }
+          for (j = 0; j < SCANNER_SHELL_CLASSES.length; j++) {
+            if (roots[i].classList.contains(
+                  SCANNER_SHELL_CLASSES[j])) {
+              present = true;
+            }
+          }
+        }
+        if (scannerSessionIsActive()) {
+          scannerClassFirstSeenAt = 0;
+          return true;
+        }
+        if (!present) {
+          scannerClassFirstSeenAt = 0;
+          return false;
+        }
+        if (!scannerClassFirstSeenAt) {
+          scannerClassFirstSeenAt = Date.now();
+          scheduleDetect(1300);
+          return false;
+        }
+        if (Date.now() - scannerClassFirstSeenAt >= 1200) {
+          for (i = 0; i < roots.length; i++) {
+            if (!roots[i]) { continue; }
+            for (j = 0; j < SCANNER_SHELL_CLASSES.length; j++) {
+              roots[i].classList.remove(SCANNER_SHELL_CLASSES[j]);
+            }
+          }
+          scannerClassFirstSeenAt = 0;
+        }
+        return false;
+      }
+      // Perubahan class html/body (scanner-active ditambah/dilepas
+      // webapp, semoga-native-scanning dilepas bridge scanner
+      // sesudah X) memicu deteksi seketika, tidak menunggu detak
+      // 1 detik, supaya kapsul kembali begitu scanner tutup.
+      function observeScannerShellClasses() {
+        var roots = [document.documentElement, document.body];
+        for (var i = 0; i < roots.length; i++) {
+          if (!roots[i] ||
+              observedScannerRoots.indexOf(roots[i]) >= 0) {
+            continue;
+          }
+          observedScannerRoots.push(roots[i]);
+          try {
+            if (!scannerClassObserver) {
+              scannerClassObserver = new MutationObserver(function () {
+                scheduleDetect(0);
+              });
+            }
+            scannerClassObserver.observe(roots[i], {
+              attributes: true, attributeFilter: ['class']
+            });
+          } catch (e) {}
+        }
+      }
       function normalizePath(path) {
         path = String(path || '/').toLowerCase();
         if (path.length > 1 &&
@@ -4677,6 +4866,13 @@ struct WebView: UIViewRepresentable {
       }
       function detect() {
         installStyle();
+        observeScannerShellClasses();
+        // Class scanner-active/infi-native-scanner-active yang
+        // tertinggal tidak pernah menggagalkan deteksi nav di
+        // bawah; ia hanya dibersihkan bila tidak ada sesi scanner
+        // aktif. scannerOpen true hanya saat scanner sungguhan
+        // terbuka, dan saat itulah kapsul boleh sembunyi.
+        var scannerOpen = reconcileScannerShellClasses();
         // Nav persis webapp menang atas tebakan login: login/PIN
         // tidak merender nav.mobile-bottom-nav, sedangkan dashboard
         // bisa punya field password tersembunyi (modal) yang di
@@ -4696,7 +4892,8 @@ struct WebView: UIViewRepresentable {
             html.classList.remove('semoga-native-bottom-bar');
             html.classList.remove('semoga-keyboard-open');
             send({ hasNav: false, items: [], authPage: true,
-                   keyboardOpen: false, scrollHidden: false });
+                   keyboardOpen: false, scrollHidden: false,
+                   scannerOpen: false });
             return;
           }
           if (lastKnownItems.length) {
@@ -4727,13 +4924,15 @@ struct WebView: UIViewRepresentable {
             });
             send({ hasNav: true, items: fbItems, authPage: false,
                    fallback: true, keyboardOpen: fbKeyboard,
+                   scannerOpen: scannerOpen,
                    scrollHidden: scrollIsHidden() && !fbKeyboard });
             return;
           }
           html.classList.remove('semoga-native-bottom-bar');
           html.classList.remove('semoga-keyboard-open');
           send({ hasNav: false, items: [], authPage: false,
-                 keyboardOpen: false, scrollHidden: false });
+                 keyboardOpen: false, scrollHidden: false,
+                 scannerOpen: scannerOpen });
           return;
         }
         clearMarks();
@@ -4757,7 +4956,7 @@ struct WebView: UIViewRepresentable {
           } catch (e) {}
         }
         send({ hasNav: true, items: builtItems, authPage: false,
-               keyboardOpen: keyboard,
+               keyboardOpen: keyboard, scannerOpen: scannerOpen,
                scrollHidden: scrollIsHidden() && !keyboard });
       }
       function scheduleDetect(delay) {
@@ -6566,6 +6765,8 @@ struct WebView: UIViewRepresentable {
                 (body["keyboardOpen"] as? NSNumber)?.boolValue ?? false
             state.scrollHidden =
                 (body["scrollHidden"] as? NSNumber)?.boolValue ?? false
+            state.scannerOpen =
+                (body["scannerOpen"] as? NSNumber)?.boolValue ?? false
             DispatchQueue.main.async { [weak self] in
                 self?.onBottomBarState(state)
             }

@@ -28,14 +28,21 @@ import UIKit
 ///   (menggantikan perilaku v1.1.29), muncul lagi sesudahnya.
 /// - scrollHidden: sedang scroll ke bawah -> auto-hide; scroll ke
 ///   atas atau berhenti -> muncul lagi.
+/// - scannerOpen: scanner native/web benar-benar terbuka ->
+///   kapsul sembunyi; sesudah tutup/X kapsul wajib kembali.
+///   Class webapp scanner-active yang tertinggal tanpa sesi
+///   aktif tidak pernah mengisi ini (bridge membersihkannya,
+///   v1.1.34).
 struct NativeBottomBarState: Equatable {
     var hasNav: Bool = false
     var items: [NativeBottomBarItem] = []
     var keyboardOpen: Bool = false
     var scrollHidden: Bool = false
+    var scannerOpen: Bool = false
 
     var isVisible: Bool {
         hasNav && !items.isEmpty && !keyboardOpen && !scrollHidden
+            && !scannerOpen
     }
 }
 
