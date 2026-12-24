@@ -19,8 +19,9 @@ struct ContentView: View {
     /// muncul-hilang saat pindah halaman layout utama.
     @State private var headerState = NativeHeaderState()
     /// Keadaan navbar bawah halaman saat ini (punya navbar web
-    /// atau tidak, menu aktif, keyboard, auto-hide scroll),
-    /// dilaporkan bridge navbar bawah (v1.1.30). Dipertahankan
+    /// atau tidak, daftar menu role yang sedang login, keyboard,
+    /// auto-hide scroll), dilaporkan bridge navbar bawah
+    /// (v1.1.30, dinamis v1.1.31). Dipertahankan
     /// selama navigasi sampai halaman baru terdeteksi supaya
     /// kapsul native tidak berkedip muncul-hilang pindah menu;
     /// menuju login/PIN disembunyikan lebih awal dari petunjuk URL.
@@ -121,13 +122,14 @@ struct ContentView: View {
                             : [.bottom, .leading, .trailing])
                 }
 
-                // Navbar bawah native (v1.1.30), cara Shisen iOS:
-                // kapsul melayang membulat dibungkus
-                // VStack { Spacer(); ... }.ignoresSafeArea(edges:
-                // .bottom) sehingga kapsul turun rapat 14pt dari
-                // tepi fisik bawah mengikuti lengkungan layar,
-                // desainnya desain web (Home/Absen/Scan/Dropship/
-                // Resi). Hanya tampil di halaman yang webapp-nya
+                // Navbar bawah native (v1.1.30, dinamis v1.1.31),
+                // cara Shisen iOS: kapsul melayang membulat
+                // dibungkus VStack { Spacer(); ... }
+                // .ignoresSafeArea(edges: .bottom) sehingga kapsul
+                // turun rapat 14pt dari tepi fisik bawah mengikuti
+                // lengkungan layar, desainnya desain web, menunya
+                // persis navbar role yang sedang login (beda role
+                // beda menu). Hanya tampil di halaman yang webapp-nya
                 // punya navbar bawah; auto-hide saat scroll ke
                 // bawah dan sembunyi saat keyboard/form terbuka,
                 // muncul lagi sesudahnya (animasi geser turun).
@@ -137,8 +139,8 @@ struct ContentView: View {
                         NativeBottomBarView(
                             state: bottomBarState,
                             isDark: isDark,
-                            onTap: { label in
-                                webController.bottomBarTap(label)
+                            onTap: { item in
+                                webController.bottomBarTap(item)
                             })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)

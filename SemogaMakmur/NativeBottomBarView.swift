@@ -2,67 +2,67 @@ import SwiftUI
 import UIKit
 
 /// Keadaan navbar bawah halaman webapp saat ini, dilaporkan bridge
-/// JS "bottomBar" di WebView.swift (v1.1.30).
+/// JS "bottomBar" di WebView.swift (v1.1.30, dinamis v1.1.31).
 ///
-/// Navbar bawah webapp (Home/Absen/Scan/Dropship/Resi) diganti
-/// navbar native ini: kapsul melayang membulat meniru cara Shisen
-/// iOS pengguna (floatingRoundedBottomBar dibungkus
+/// Navbar bawah webapp diganti navbar native ini: kapsul melayang
+/// membulat meniru cara Shisen iOS pengguna
+/// (floatingRoundedBottomBar dibungkus
 /// VStack { Spacer(); ... }.ignoresSafeArea(edges: .bottom),
 /// rapat 14pt dari tepi fisik bawah mengikuti lengkungan layar),
 /// tetapi desainnya desain web — kapsul putih, ikon + label abu,
 /// menu aktif biru. Navbar web disembunyikan bridge dan padding
 /// bawah halaman disesuaikan supaya konten tidak tertutup.
 ///
+/// Menunya TIDAK tetap: webapp punya banyak navbar, beda role
+/// beda menu yang tampil. Bridge membaca menu yang benar-benar
+/// dirender webapp untuk role yang sedang login (label, tautan,
+/// urutan, aktif, ikon, badge) dan kapsul menggambar persis
+/// daftar itu, berapa pun jumlahnya. Ganti role/halaman dengan
+/// navbar berbeda, kapsul ikut berubah.
+///
 /// - hasNav: halaman ini punya navbar bawah webapp. Login/PIN/
 ///   pengaturan server tidak punya, jadi navbar native tidak tampil.
-/// - activeLabel: menu aktif menurut URL/halaman saat ini.
+/// - items: menu navbar web saat ini, urutan persis DOM webapp.
 /// - keyboardOpen: form/keyboard terbuka -> navbar sembunyi
 ///   (menggantikan perilaku v1.1.29), muncul lagi sesudahnya.
 /// - scrollHidden: sedang scroll ke bawah -> auto-hide; scroll ke
 ///   atas atau berhenti -> muncul lagi.
 struct NativeBottomBarState: Equatable {
     var hasNav: Bool = false
-    var activeLabel: String = ""
+    var items: [NativeBottomBarItem] = []
     var keyboardOpen: Bool = false
     var scrollHidden: Bool = false
 
     var isVisible: Bool {
-        hasNav && !keyboardOpen && !scrollHidden
+        hasNav && !items.isEmpty && !keyboardOpen && !scrollHidden
     }
 }
 
-/// Satu menu navbar bawah: label persis seperti webapp, ikon SF
-/// Symbols yang paling mirip ikon web-nya.
-struct NativeBottomBarItem: Identifiable {
+/// Satu menu navbar bawah persis seperti dirender webapp untuk
+/// role yang sedang login: label dan tautan apa adanya, ikon SF
+/// Symbol hasil pemetaan bridge dari class ikon webapp/label
+/// (generik bila tidak dikenal — menu tidak pernah hilang).
+struct NativeBottomBarItem: Identifiable, Equatable {
+    let index: Int
     let label: String
+    let href: String
     let icon: String
     let activeIcon: String
+    let active: Bool
+    let badge: String
 
-    var id: String { label }
-
-    static let all: [NativeBottomBarItem] = [
-        NativeBottomBarItem(label: "Home", icon: "house",
-                            activeIcon: "house.fill"),
-        NativeBottomBarItem(label: "Absen", icon: "clock",
-                            activeIcon: "clock.fill"),
-        NativeBottomBarItem(label: "Scan", icon: "barcode.viewfinder",
-                            activeIcon: "barcode.viewfinder"),
-        NativeBottomBarItem(label: "Dropship", icon: "camera",
-                            activeIcon: "camera.fill"),
-        NativeBottomBarItem(label: "Resi", icon: "printer",
-                            activeIcon: "printer.fill")
-    ]
+    var id: String { "\(index)-\(href)-\(label)" }
 }
 
 /// Kapsul navbar bawah native. Ketukan menu diteruskan ke tautan
 /// navbar web yang sebenarnya lewat bridge, jadi navigasi webapp
-/// (termasuk Scan ke /scanout) tetap yang bekerja.
+/// tetap yang bekerja untuk role apa pun.
 struct NativeBottomBarView: View {
     let state: NativeBottomBarState
     /// Mode gelap halaman webapp (bridge tema); kapsul mengikuti
     /// tema halaman seperti navbar web.
     let isDark: Bool
-    var onTap: (String) -> Void
+    var onTap: (NativeBottomBarItem) -> Void
 
     /// Kapsul putih di mode terang seperti navbar web; mode gelap
     /// navy #0F1D3A (navbar bawah halaman mobile webapp, v1.1.4).
@@ -84,13 +84,45 @@ struct NativeBottomBarView: View {
         Color(red: 0x2F / 255, green: 0x7B / 255, blue: 0xFF / 255)
     }
 
+    /// Ukuran ikon/label menyesuaikan jumlah menu dan label
+    /// terpanjang role itu, supaya label tidak terpotong.
+    private var iconSize: CGFloat {
+        switch state.items.count {
+        case ...5: return 21
+        case 6: return 20
+        default: return 18
+        }
+    }
+
+    private var labelSize: CGFloat {
+        let longest = state.items.map { $0.label.count }.max() ?? 0
+        if state.items.count >= 7 || longest > 11 { return 9 }
+        if state.items.count >= 6 || longest > 8 { return 10 }
+        return 11
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(NativeBottomBarItem.all) { item in
-                itemView(item)
+        Group {
+            if state.items.count > 7 {
+                // Menu sangat banyak: kapsul bisa digeser mendatar,
+                // tiap menu lebar tetap supaya label utuh terbaca.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(state.items) { item in
+                            itemView(item).frame(width: 68)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(state.items) { item in
+                        itemView(item)
+                    }
+                }
+                .padding(.horizontal, 8)
             }
         }
-        .padding(.horizontal, 8)
         .frame(height: 62)
         .background(
             Capsule(style: .continuous)
@@ -110,30 +142,48 @@ struct NativeBottomBarView: View {
         // ContentView memakai ignoresSafeArea(edges: .bottom),
         // jadi padding ini dihitung dari tepi fisik, bukan safe area.
         .padding(.bottom, 14)
+        .animation(.easeInOut(duration: 0.25), value: state.items)
     }
 
     private func itemView(_ item: NativeBottomBarItem) -> some View {
-        let isActive = state.activeLabel
-            .caseInsensitiveCompare(item.label) == .orderedSame
-        return Button {
-            onTap(item.label)
+        Button {
+            onTap(item)
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: isActive ? item.activeIcon : item.icon)
-                    .font(.system(size: 21, weight: isActive ? .semibold : .regular))
+                Image(systemName: item.active
+                      ? (item.activeIcon.isEmpty ? item.icon
+                                                 : item.activeIcon)
+                      : item.icon)
+                    .font(.system(size: iconSize,
+                                  weight: item.active ? .semibold
+                                                      : .regular))
+                    .overlay(alignment: .topTrailing) {
+                        if !item.badge.isEmpty {
+                            Text(item.badge)
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.red))
+                                .offset(x: 12, y: -6)
+                        }
+                    }
                 Text(item.label)
-                    .font(.system(size: 11,
-                                  weight: isActive ? .bold : .medium))
+                    .font(.system(size: labelSize,
+                                  weight: item.active ? .bold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.7)
+                    .allowsTightening(true)
             }
-            .foregroundColor(isActive ? activeColor : inactiveColor)
+            .foregroundColor(item.active ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
             .frame(height: 54)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(item.label)
-        .accessibilityAddTraits(isActive ? [.isSelected] : [])
+        .accessibilityLabel(item.badge.isEmpty
+                            ? item.label
+                            : "\(item.label), \(item.badge)")
+        .accessibilityAddTraits(item.active ? [.isSelected] : [])
     }
 }
