@@ -1194,6 +1194,22 @@ SemogaMakmur/
   elemen dalam dikenali, dan pin native diprioritaskan
   tampil.
 
+## Perbaikan v1.1.49
+
+- **Refresh tidak lagi kosong putih**: reload/tarik refresh
+  sebelumnya tanpa snapshot (v1.1.46, demi header tidak kedip),
+  jadi webview kosong putih selama halaman baru dimuat.
+  Sekarang snapshot halaman sebelumnya diambil sebelum reload
+  dimulai — indikator refresh webapp ikut tertangkap — dan
+  ditahan sampai halaman baru selesai dimuat dan isinya
+  benar-benar tampil, lalu dilepas dengan fade halus. Spinner
+  native kecil di tengah atas meneruskan indikator refresh
+  selama menunggu. Snapshot hanya menutupi area webview dan
+  laporan tema tetap dibekukan selama tarikan, jadi header/
+  navbar native tidak berkedip. Pengaman 10 detik memastikan
+  snapshot tidak menggantung bila navigasi macet; pindah menu
+  tetap secepat sebelumnya.
+
 ## Perbaikan v1.1.48
 
 - **Keadaan kamera tidak bocor antar sesi**: AVCaptureDevice adalah
