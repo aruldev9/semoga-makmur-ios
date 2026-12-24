@@ -67,6 +67,74 @@ final class BluetoothPrinterBridge: NSObject, CBCentralManagerDelegate,
     private let savedIdKey = "semogaBluetoothPrinterId"
     private let savedNameKey = "semogaBluetoothPrinterName"
 
+    /// Service BLE printer thermal yang umum diiklankan (v1.1.52).
+    /// Daftar Ganti Printer dulu menampilkan SEMUA perangkat BLE
+    /// di sekitar (MacBook, gimbal, perangkat tanpa nama) karena
+    /// webapp memakai acceptAllDevices. Sekarang hanya perangkat
+    /// yang mengiklankan service printer ini, service dari filter
+    /// webapp, atau bernama printer dikenal yang ditampilkan.
+    /// Pemindaian tetap tanpa filter service CoreBluetooth karena
+    /// banyak printer (termasuk RPP02N) tidak mengiklankan UUID
+    /// service-nya dan hanya dikenali dari namanya.
+    private static let printerServiceUUIDs: Set<String> = [
+        "18F0", // printer POS umum (karakteristik tulis 2AF1)
+        "FF00", // printer thermal ESC/POS umum (tulis FF02)
+        "FFE0", // modul UART BLE pada sebagian printer (FFE1)
+        "FFF0", // printer thermal umum (FFF1/FFF2)
+        "AE30", // printer label/thermal sebagian merek
+        // ISSC transparent UART (Microchip), dipakai banyak
+        // printer thermal BLE termasuk keluarga RPP.
+        "49535343-FE7D-4AE5-8FA9-9FAFD205E455",
+        // Nordic UART Service, dipakai sebagian printer BLE.
+        "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+    ]
+
+    /// Service standar generik (rentang 18xx Bluetooth SIG,
+    /// mis. baterai 180F / info perangkat 180A) tidak
+    /// membuktikan perangkat adalah printer, jadi tidak
+    /// dihitung walau webapp menyebutnya di optionalServices.
+    /// 18F0 pengecualian: itu service printer POS.
+    private static func isGenericServiceUUID(_ uuid: String) -> Bool {
+        uuid.count == 4 && uuid.hasPrefix("18") && uuid != "18F0"
+    }
+
+    /// Samakan bentuk UUID: 000018F0-0000-1000-8000-00805F9B34FB
+    /// dan 18F0 adalah service yang sama.
+    private static func normalizedServiceUUID(_ uuid: CBUUID) -> String {
+        let string = uuid.uuidString.uppercased()
+        if string.hasPrefix("0000"),
+           string.hasSuffix("-0000-1000-8000-00805F9B34FB") {
+            return String(string.dropFirst(4).prefix(4))
+        }
+        return string
+    }
+
+    /// Apakah nama perangkat dikenali sebagai printer thermal/
+    /// label/kasir. Pencocokan token supaya "POS" tidak ikut
+    /// menangkap nama lain yang kebetulan mengandungnya.
+    private static func isKnownPrinterName(_ name: String) -> Bool {
+        let upper = name.uppercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if upper.isEmpty { return false }
+        let containsTokens = [
+            "PRINTER", "THERMAL", "RPP", "GOOJPRT", "XPRINTER",
+            "CASHINO", "INNERPRINTER", "BTPRINTER", "EPSON",
+            "STAR MICRONICS", "MPOP", "BIXOLON", "SEWOO",
+            "CITIZEN", "SNBC", "GAINSCHA", "HOIN", "ZEBRA",
+            "BROTHER", "YHD", "MTP-", "MTP_", "XP-", "XP_",
+            "PT-", "PT_", "QL-", "QL_", "TM-", "TM_",
+            "TSP", "GP-", "GP_", "ZC-", "ZC_", "RP-",
+            "RP_", "POS-", "POS_", "POS ", " POS"
+        ]
+        if containsTokens.contains(where: { upper.contains($0) }) {
+            return true
+        }
+        // Awalan model printer umum tanpa pemisah, mis. RPP02N
+        // (sudah kena RPP), POS58, RP80, MTP2.
+        let prefixes = ["POS", "RP0", "RP8", "MTP", "XP"]
+        return prefixes.contains(where: { upper.hasPrefix($0) })
+    }
+
     // MARK: - Pesan dari JS
 
     func handle(body: [String: Any]) {
@@ -197,10 +265,12 @@ final class BluetoothPrinterBridge: NSObject, CBCentralManagerDelegate,
     private func startScanIfPoweredOn() {
         let manager = ensureCentral()
         guard manager.state == .poweredOn else { return }
-        // Filter service dari webapp dipakai apa adanya (generik,
-        // tidak menghardcode UUID printer tertentu). Tanpa filter
-        // service / acceptAllDevices: pindai semua, nama disaring
-        // di didDiscover.
+        // Filter service eksplisit dari webapp dipakai apa adanya.
+        // Tanpa filter service / acceptAllDevices: pindai semua
+        // lalu saring printer di didDiscover (v1.1.52) — memindai
+        // dengan filter service saja akan melewatkan printer yang
+        // tidak mengiklankan UUID service-nya, termasuk RPP02N
+        // yang hanya dikenali dari namanya.
         let services: [CBUUID]? =
             (acceptAllDevices || scanServiceUUIDs.isEmpty) ? nil : scanServiceUUIDs
         manager.scanForPeripherals(withServices: services,
@@ -488,14 +558,43 @@ final class BluetoothPrinterBridge: NSObject, CBCentralManagerDelegate,
             return
         }
         guard picker != nil else { return }
-        // Saring nama sesuai filter webapp; tanpa filter nama,
-        // tampilkan semua yang bernama (printer tanpa nama tetap
-        // ditampilkan bila filter service yang menyaringnya).
+        // Saring nama sesuai filter webapp.
         if !filterNames.isEmpty && !filterNames.contains(name) { return }
         if !filterPrefixes.isEmpty &&
             !filterPrefixes.contains(where: { name.hasPrefix($0) }) { return }
+        // Hanya printer yang tampil (v1.1.52): perangkat lain di
+        // sekitar (MacBook, gimbal, perangkat tanpa nama, dll)
+        // tidak ditampilkan walau webapp acceptAllDevices.
+        // Lolos bila salah satu: printer tersimpan (supaya tetap
+        // bisa dipilih ulang), filter nama eksplisit webapp
+        // cocok, pemindaian sudah disaring service oleh
+        // CoreBluetooth, mengiklankan service printer thermal /
+        // service non-generik dari webapp, atau namanya dikenal
+        // sebagai printer (mis. RPP02N).
+        let advertised = ((advertisementData[
+            CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? [])
+            + ((advertisementData[
+                CBAdvertisementDataOverflowServiceUUIDsKey]
+                as? [CBUUID]) ?? [])
+        let advertisedStrings = Set(
+            advertised.map { Self.normalizedServiceUUID($0) })
+        let webappServices = Set(
+            scanServiceUUIDs.map { Self.normalizedServiceUUID($0) })
+            .filter { !Self.isGenericServiceUUID($0) }
+        let savedId = UserDefaults.standard.string(forKey: savedIdKey)
+        let isSaved = savedId == peripheral.identifier.uuidString
+        let explicitNameMatch = !filterNames.isEmpty
+            || !filterPrefixes.isEmpty
+        let scanFilteredByService = !acceptAllDevices
+            && !scanServiceUUIDs.isEmpty
+        let advertisesPrinterService =
+            !advertisedStrings.intersection(Self.printerServiceUUIDs).isEmpty
+            || !advertisedStrings.intersection(webappServices).isEmpty
+        guard isSaved || explicitNameMatch || scanFilteredByService
+                || advertisesPrinterService
+                || Self.isKnownPrinterName(name) else { return }
         discovered[peripheral.identifier] =
-            (name: name.isEmpty ? "Perangkat Bluetooth" : name,
+            (name: name.isEmpty ? "Printer Bluetooth" : name,
              rssi: RSSI.intValue)
         refreshPicker()
     }
