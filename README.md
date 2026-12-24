@@ -1388,3 +1388,35 @@ SemogaMakmur/
   backdrop, dan rekonsiliasi berkala 2 detik memastikan
   sheet yang dibuka tanpa ketukan yang terbaca tetap
   membuat strip menyatu.
+
+## Perbaikan v1.1.55
+
+- **Cara lain pudar strip: lapisan overlay native**: sampling
+  warna/alpha backdrop dari JS per frame (v1.1.37–1.1.54)
+  dibuang karena di perangkat tetap terasa patah/delay —
+  JS, bridge, dan render SwiftUI selalu tertinggal dari fade
+  web. Sekarang bridge tema hanya melaporkan popup
+  BUKA/TUTUP beserta warna dan alpha target backdrop sekali
+  per perubahan keadaan (deteksi pada 16/90/380ms sesudah
+  ketukan, ketukan Tutup/Batal/X/backdrop dan Escape
+  langsung melaporkan tutup), lalu lapisan hitam tembus
+  pandang native di atas strip status bar + header native
+  dianimasikan SwiftUI sendiri (easeInOut 0,30 detik masuk,
+  0,28 detik keluar) seirama fade popup web, mulus 60fps.
+  Warna strip dasar tidak lagi diganti per frame; ikon
+  status bar mengikuti luminansi sesudah overlay.
+- **Kamera foto native ringan**: preset sesi `.photo`
+  (preview resolusi sensor penuh) diganti `.high` 1080p
+  seperti scanner dengan preview dibatasi 30fps; hasil
+  jepret tetap maks 2560px dari daftar resmi perangkat
+  (hasil akhir maks 1920px). KVO `videoZoomFactor` yang
+  menganimasikan tombol zoom tiap perubahan faktor selama
+  ramp/cubit dibuang — tanda pilihan hanya beranimasi bila
+  pilihan berganti, ramp preset 0,35 detik, cubit
+  diterapkan paling rapat tiap 16ms. Sesi dikonfigurasi
+  sekali lalu dipakai ulang antar buka (buka berikutnya
+  hanya `startRunning`), preview layer dibuat sekali,
+  reset perangkat berjalan di antrean sesi bukan main
+  thread, prewarm mulai sejak `pointerdown` tombol
+  Kamera/selfie dan hanya memeriksa node DOM yang baru
+  muncul (bukan menyapu semua tombol tiap mutasi).
