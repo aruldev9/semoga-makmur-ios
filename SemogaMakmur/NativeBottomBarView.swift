@@ -227,13 +227,21 @@ struct NativeBottomBarView: View {
         } label: {
             // Ikon (24) + jarak 2 + label (13) = 39, tepat di
             // tengah pill 50 dengan ruang sama atas dan bawah.
-            VStack(spacing: 2) {
+            VStack(spacing: 3) {
                 WebMatchedNavIcon(
                     item: item,
                     isActive: isActive(item),
                     isDark: isDark,
                     size: iconSize)
-                    .frame(height: 26)
+                    .frame(width: 58, height: 34)
+                    .background {
+                        if isActive(item) {
+                            Capsule(style: .continuous)
+                                .fill(activePillColor)
+                                .matchedGeometryEffect(id: "activePill",
+                                                       in: pillNamespace)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
                             Text(item.badge)
@@ -242,7 +250,7 @@ struct NativeBottomBarView: View {
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(Color.red))
-                                .offset(x: 11, y: -5)
+                                .offset(x: -6, y: 1)
                         }
                     }
                 Text(item.label)
@@ -256,15 +264,6 @@ struct NativeBottomBarView: View {
             .foregroundColor(isActive(item) ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
             .frame(height: pillHeight)
-            .background {
-                if isActive(item) {
-                    Capsule(style: .continuous)
-                        .fill(activePillColor)
-                        .padding(.horizontal, 1)
-                        .matchedGeometryEffect(id: "activePill",
-                                               in: pillNamespace)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
