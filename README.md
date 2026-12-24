@@ -1129,3 +1129,22 @@ SemogaMakmur/
   role dan perpindahan pill tetap beranimasi mulus. Scanner,
   kamera foto, printer Bluetooth, Face ID, peta, header,
   keyboard, dan modal tidak diubah.
+
+## Perbaikan v1.1.43
+
+- **Mode light tidak lagi berbalik dark sendiri** (pengguna
+  memakai mode light, halaman tiba-tiba jadi gelap): bridge
+  tema sekarang membaca preferensi tema pilihan pengguna di
+  webapp (`themeMode`/`theme`/`theme_mode` di localStorage,
+  cadangan atribut data-theme dan deklarasi color-scheme).
+  Pilihan manual light/dark selalu menang: native mematok
+  `overrideUserInterfaceStyle` webview mengikuti pilihan itu,
+  jadi `prefers-color-scheme` yang dibaca skrip webapp tidak
+  pernah melawan mode light, dan deteksi strip/header native
+  tidak lagi bisa menggerakkan tema webapp. Mode auto tetap
+  mengikuti sistem iPhone. Class `dark-mode`/`light-mode`
+  diperlakukan sebagai hasil penerapan tema, bukan pilihan,
+  supaya hasil auto tidak mengunci native. Strip atas, navbar
+  bawah, dan peta native juga mengikuti preferensi manual
+  yang sama. Scanner, kamera foto, printer Bluetooth,
+  Face ID, header, keyboard, dan modal tidak diubah.
