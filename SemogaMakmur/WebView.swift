@@ -3171,8 +3171,67 @@ struct WebView: UIViewRepresentable {
       window.__semogaScannerPresented = function () {
         sessionAcked = true;
       };
+      var feedbackTimer = null;
+      var lastFeedbackKey = '';
+      function pollNativeFeedback() {
+        if (!sessionActive) {
+          if (feedbackTimer) { clearInterval(feedbackTimer); feedbackTimer = null; }
+          return;
+        }
+        try {
+          var fb = document.getElementById('scannerFeedback');
+          if (fb && fb.classList && fb.classList.contains('visible')) {
+            var cls = fb.className || '';
+            var st = cls.indexOf('is-success') !== -1 ? 'success'
+                   : cls.indexOf('is-error') !== -1 ? 'error'
+                   : cls.indexOf('is-warning') !== -1 ? 'warning' : 'loading';
+            if (st !== 'loading') {
+              var tEl = document.getElementById('scannerFeedbackTitle');
+              var dEl = document.getElementById('scannerFeedbackDetail');
+              var title = ((tEl && tEl.textContent) || '').trim();
+              var detail = ((dEl && dEl.textContent) || '').trim();
+              var key = st + '|' + title + '|' + detail;
+              if (title && key !== lastFeedbackKey) {
+                lastFeedbackKey = key;
+                window.webkit.messageHandlers.scanner.postMessage({
+                  action: 'feedback', style: st, title: title, detail: detail
+                });
+              }
+              return;
+            }
+          }
+          var toast = document.getElementById('statusToast');
+          if (toast && window.getComputedStyle && getComputedStyle(toast).display !== 'none') {
+            var tCls = toast.className || '';
+            var tSt = tCls.indexOf('success') !== -1 ? 'success' : 'error';
+            var txtEl = document.getElementById('toastText') || toast;
+            var msg = (txtEl.textContent || '').replace(/\\s+/g, ' ').trim();
+            var tKey = tSt + '|' + msg;
+            if (msg && tKey !== lastFeedbackKey) {
+              lastFeedbackKey = tKey;
+              window.webkit.messageHandlers.scanner.postMessage({
+                action: 'feedback',
+                style: tSt,
+                title: tSt === 'success' ? 'Berhasil' : 'Perhatian',
+                detail: msg
+              });
+            }
+          }
+        } catch (e) {}
+      }
       window.__semogaScanContinuousResult = function (value) {
+        lastFeedbackKey = '';
         injectResult(value);
+        if (feedbackTimer) { clearInterval(feedbackTimer); }
+        var ticks = 0;
+        feedbackTimer = setInterval(function () {
+          ticks++;
+          pollNativeFeedback();
+          if (ticks >= 40 || !sessionActive) {
+            clearInterval(feedbackTimer);
+            feedbackTimer = null;
+          }
+        }, 120);
       };
       window.__semogaScanResult = function (value) {
         // Tutup sesi + mulai jendela abaikan SEBELUM injeksi: handler OK
