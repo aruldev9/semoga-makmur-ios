@@ -59,6 +59,10 @@ struct WebView: UIViewRepresentable {
         // Cookie & sesi login persisten antar buka-tutup aplikasi.
         config.websiteDataStore = WKWebsiteDataStore.default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Selalu mode mobile seperti PWA di iPhone (v1.1.26): mode
+        // recommended bisa memilih layout desktop di layar lebar
+        // sehingga skala halaman (terutama login/PIN) beda dari PWA.
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
         // Izinkan video inline (kalau webapp memakainya) tanpa memaksa fullscreen.
         config.allowsInlineMediaPlayback = true
         // Suara pendek webapp (beep POS/scan) tidak boleh memunculkan
@@ -81,6 +85,7 @@ struct WebView: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "theme")
         userContentController.add(context.coordinator, name: "header")
         userContentController.add(context.coordinator, name: "bluetooth")
+        userContentController.add(context.coordinator, name: "passkey")
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,
@@ -132,6 +137,12 @@ struct WebView: UIViewRepresentable {
             source: Self.bottomNavIndicatorScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
+        // Polyfill passkey/WebAuthn native Face ID (v1.1.27): toggle
+        // "Login Biometrik" webapp yang sudah ada dibuat bekerja.
+        userContentController.addUserScript(WKUserScript(
+            source: Self.passkeyBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
         // Prefetch ringan halaman menu bawah saat idle (v1.1.3).
         userContentController.addUserScript(WKUserScript(
             source: Self.prefetchScript,
@@ -140,6 +151,9 @@ struct WebView: UIViewRepresentable {
         config.userContentController = userContentController
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        // Skala halaman persis 1 seperti PWA (v1.1.26), tidak ada
+        // zoom bawaan yang membuat login/PIN terasa lebih luas.
+        webView.pageZoom = 1.0
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         // Geser dari tepi kiri untuk kembali, seperti Safari.
@@ -293,9 +307,12 @@ struct WebView: UIViewRepresentable {
     })();
     """
 
-    /// Memastikan meta viewport ada dan memuat width=device-width, HANYA
-    /// bila meta belum ada atau belum memuat width=device-width. Viewport
-    /// webapp yang sudah benar tidak disentuh. Pemeriksaan dijalankan saat
+    /// Memastikan meta viewport sama seperti PWA (v1.1.26):
+    /// width=device-width, initial-scale=1, viewport-fit=cover.
+    /// Direktif lain webapp (maximum-scale, user-scalable, dsb)
+    /// dipertahankan. Tanpa initial-scale=1/viewport-fit=cover,
+    /// skala dan tinggi viewport login/PIN di wrapper beda dari
+    /// PWA iPhone (terasa zoom/rasio mengecil). Pemeriksaan dijalankan saat
     /// DOMContentLoaded (head sudah ter-parse) supaya tidak menduplikasi
     /// meta yang sebenarnya sudah dipasang webapp — di documentStart head
     /// masih kosong sehingga meta webapp belum terlihat. Tanpa viewport
@@ -303,15 +320,32 @@ struct WebView: UIViewRepresentable {
     private static let viewportGuardScript = """
     (function () {
       function fix() {
-        var m = document.querySelector('meta[name="viewport"]');
+        var m = document.querySelector('meta[name=\"viewport\"]');
         if (!m) {
           m = document.createElement('meta');
           m.name = 'viewport';
           m.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
           (document.head || document.documentElement).appendChild(m);
-        } else if (!/width\\s*=\\s*device-width/i.test(m.content || '')) {
-          m.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+          return;
         }
+        var parts = (m.content || '').split(',');
+        var out = [];
+        var seen = {};
+        for (var i = 0; i < parts.length; i++) {
+          var kv = parts[i].split('=');
+          var key = (kv[0] || '').trim().toLowerCase();
+          if (!key) { continue; }
+          seen[key] = true;
+          if (key === 'width') { out.push('width=device-width'); }
+          else if (key === 'initial-scale') { out.push('initial-scale=1'); }
+          else if (key === 'viewport-fit') { out.push('viewport-fit=cover'); }
+          else { out.push(parts[i].trim()); }
+        }
+        if (!seen['width']) { out.push('width=device-width'); }
+        if (!seen['initial-scale']) { out.push('initial-scale=1'); }
+        if (!seen['viewport-fit']) { out.push('viewport-fit=cover'); }
+        var next = out.join(', ');
+        if (next !== (m.content || '')) { m.content = next; }
       }
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', fix);
@@ -3718,7 +3752,12 @@ struct WebView: UIViewRepresentable {
           // DOM belum lengkap: jangan putuskan mobile/login terlalu dini,
           // header utama bisa saja belum ter-parse.
           return;
-        } else if (document.querySelector('input[type="password"]')) {
+        } else if (document.querySelector('input[type="password"]') ||
+            (document.querySelector('input[placeholder*="PIN" i], input[placeholder*="pin"], input[name*="pin" i], input[id*="pin" i]') &&
+             !document.querySelector('.bottom-nav, .bottom-bar, .tab-bar, .mobile-nav'))) {
+          // Login dan layar PIN mandiri (tanpa navigasi bawah):
+          // full-screen seperti PWA (v1.1.26). PIN absensi yang
+          // punya navigasi bawah tetap layout mobile biasa.
           layout = 'login';
         } else {
           // Halaman mobile khusus (scanout/picking/dengan navigasi bawah)
@@ -4067,6 +4106,264 @@ struct WebView: UIViewRepresentable {
     })();
     """
 
+
+
+    /// Polyfill passkey/WebAuthn native Face ID (v1.1.27).
+    /// Webapp sudah punya toggle "Login Biometrik" yang memakai
+    /// navigator.credentials.create/get, tetapi WKWebView menolaknya
+    /// ("The request is not allowed by the user agent or the
+    /// platform...") dan toggle macet di "Memproses aktivasi
+    /// biometrik...". Skrip ini mengambil alih create/get beropsi
+    /// publicKey dan meneruskannya ke authenticator native
+    /// (NativePasskeyAuthenticator: kunci ES256 Secure
+    /// Enclave/Keychain dilindungi Face ID), lalu mengembalikan
+    /// PublicKeyCredential yang bentuknya sama seperti browser.
+    /// Promise selalu selesai — sukses atau reject NotAllowedError —
+    /// supaya toggle webapp tidak pernah menggantung. Tidak ada UI
+    /// biometrik kedua; toggle webapp yang sudah ada yang bekerja.
+    private static let passkeyBridgeScript = """
+    (function () {
+      if (window.__semogaPasskeyInstalled) { return; }
+      window.__semogaPasskeyInstalled = true;
+
+      var pending = {};
+      var nextId = 1;
+
+      function b64urlFromBuffer(buffer) {
+        var bytes = new Uint8Array(buffer);
+        var binary = '';
+        for (var i = 0; i < bytes.length; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        return btoa(binary).replace(/[+]/g, '-').replace(/[/]/g, '_')
+          .replace(/=+$/, '');
+      }
+      function bufferFromB64url(text) {
+        var b64 = String(text || '').replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4) { b64 += '='; }
+        var binary = atob(b64);
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i++) { bytes[i] = binary.charCodeAt(i); }
+        return bytes.buffer;
+      }
+      function bufferOf(value) {
+        if (!value) { return null; }
+        if (value instanceof ArrayBuffer) { return value; }
+        if (ArrayBuffer.isView(value)) {
+          return value.buffer.slice(value.byteOffset,
+            value.byteOffset + value.byteLength);
+        }
+        return null;
+      }
+      function domError(name, message) {
+        try { return new DOMException(message, name); }
+        catch (e) {
+          var err = new Error(message);
+          err.name = name;
+          return err;
+        }
+      }
+      function callNative(action, payload, timeoutMs) {
+        return new Promise(function (resolve, reject) {
+          var id = nextId++;
+          var timer = setTimeout(function () {
+            if (pending[id]) {
+              delete pending[id];
+              reject(domError('NotAllowedError',
+                'Permintaan biometrik melewati batas waktu.'));
+            }
+          }, timeoutMs || 120000);
+          pending[id] = {
+            resolve: function (value) { clearTimeout(timer); resolve(value); },
+            reject: function (error) { clearTimeout(timer); reject(error); }
+          };
+          payload.action = action;
+          payload.id = id;
+          try {
+            window.webkit.messageHandlers.passkey.postMessage(payload);
+          } catch (e) {
+            delete pending[id];
+            clearTimeout(timer);
+            reject(domError('NotAllowedError',
+              'Bridge biometrik native tidak tersedia.'));
+          }
+        });
+      }
+      window.__semogaPasskeyResolve = function (id, value) {
+        var entry = pending[id];
+        if (!entry) { return; }
+        delete pending[id];
+        entry.resolve(value);
+      };
+      window.__semogaPasskeyReject = function (id, name, message) {
+        var entry = pending[id];
+        if (!entry) { return; }
+        delete pending[id];
+        entry.reject(domError(name || 'NotAllowedError', message || 'Gagal.'));
+      };
+
+      function makeCredential(result, response) {
+        var credential = Object.create(window.PublicKeyCredential.prototype);
+        Object.defineProperties(credential, {
+          id: { value: result.credentialId, enumerable: true },
+          rawId: { value: bufferFromB64url(result.credentialId), enumerable: true },
+          type: { value: 'public-key', enumerable: true },
+          authenticatorAttachment: { value: 'platform', enumerable: true },
+          response: { value: response, enumerable: true }
+        });
+        credential.getClientExtensionResults = function () { return {}; };
+        credential.toJSON = function () {
+          var json = {
+            id: credential.id,
+            rawId: credential.id,
+            type: credential.type,
+            authenticatorAttachment: 'platform',
+            clientExtensionResults: {},
+            response: {}
+          };
+          Object.keys(response).forEach(function (key) {
+            var value = response[key];
+            if (value instanceof ArrayBuffer) {
+              json.response[key] = b64urlFromBuffer(value);
+            } else if (value !== null && value !== undefined &&
+                       typeof value !== 'function') {
+              json.response[key] = value;
+            }
+          });
+          return json;
+        };
+        return credential;
+      }
+
+      function createCredential(publicKey) {
+        if (!publicKey || !publicKey.challenge) {
+          return Promise.reject(domError('NotSupportedError',
+            'Opsi passkey tidak lengkap.'));
+        }
+        var challenge = b64urlFromBuffer(bufferOf(publicKey.challenge));
+        var clientDataJSON = JSON.stringify({
+          type: 'webauthn.create',
+          challenge: challenge,
+          origin: window.location.origin,
+          crossOrigin: false
+        });
+        var algorithms = (publicKey.pubKeyCredParams || []).map(function (p) {
+          return p.alg;
+        });
+        var excludeIds = (publicKey.excludeCredentials || []).map(function (c) {
+          return b64urlFromBuffer(bufferOf(c.id));
+        });
+        var user = publicKey.user || {};
+        return callNative('create', {
+          challenge: challenge,
+          clientDataJSON: clientDataJSON,
+          rp: { id: (publicKey.rp && publicKey.rp.id) || window.location.hostname,
+                name: (publicKey.rp && publicKey.rp.name) || '' },
+          user: { id: user.id ? b64urlFromBuffer(bufferOf(user.id)) : null,
+                  name: user.name || '',
+                  displayName: user.displayName || '' },
+          algorithms: algorithms,
+          excludeCredentialIds: excludeIds,
+          attestation: publicKey.attestation || 'none'
+        }, publicKey.timeout).then(function (result) {
+          var response = {
+            clientDataJSON: bufferFromB64url(result.clientDataJSON),
+            attestationObject: bufferFromB64url(result.attestationObject)
+          };
+          response.getTransports = function () { return ['internal']; };
+          response.getAuthenticatorData = function () {
+            return bufferFromB64url(result.authenticatorData);
+          };
+          response.getPublicKey = function () {
+            return bufferFromB64url(result.publicKeySPKI);
+          };
+          response.getPublicKeyAlgorithm = function () { return -7; };
+          return makeCredential(result, response);
+        });
+      }
+
+      function getCredential(publicKey) {
+        if (!publicKey || !publicKey.challenge) {
+          return Promise.reject(domError('NotSupportedError',
+            'Opsi passkey tidak lengkap.'));
+        }
+        var challenge = b64urlFromBuffer(bufferOf(publicKey.challenge));
+        var clientDataJSON = JSON.stringify({
+          type: 'webauthn.get',
+          challenge: challenge,
+          origin: window.location.origin,
+          crossOrigin: false
+        });
+        var allowIds = (publicKey.allowCredentials || []).map(function (c) {
+          return b64urlFromBuffer(bufferOf(c.id));
+        });
+        return callNative('get', {
+          challenge: challenge,
+          clientDataJSON: clientDataJSON,
+          rpId: publicKey.rpId || window.location.hostname,
+          allowCredentialIds: allowIds,
+          userVerification: publicKey.userVerification || 'preferred'
+        }, publicKey.timeout).then(function (result) {
+          var response = {
+            clientDataJSON: bufferFromB64url(result.clientDataJSON),
+            authenticatorData: bufferFromB64url(result.authenticatorData),
+            signature: bufferFromB64url(result.signature),
+            userHandle: result.userHandle ?
+              bufferFromB64url(result.userHandle) : null
+          };
+          return makeCredential(result, response);
+        });
+      }
+
+      if (!window.PublicKeyCredential) {
+        window.PublicKeyCredential = function PublicKeyCredential() {};
+      }
+      window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable =
+        function () { return Promise.resolve(true); };
+      window.PublicKeyCredential.isConditionalMediationAvailable =
+        function () { return Promise.resolve(false); };
+
+      if (!navigator.credentials) {
+        try {
+          Object.defineProperty(navigator, 'credentials', {
+            value: {}, configurable: true
+          });
+        } catch (e) {}
+      }
+      var originalCreate = navigator.credentials &&
+        navigator.credentials.create ?
+        navigator.credentials.create.bind(navigator.credentials) : null;
+      var originalGet = navigator.credentials && navigator.credentials.get ?
+        navigator.credentials.get.bind(navigator.credentials) : null;
+
+      navigator.credentials.create = function (options) {
+        if (options && options.publicKey) {
+          // Selalu native: jalur bawaan WKWebView yang gagal dengan
+          // "request is not allowed..." tidak pernah dicoba, dan promise
+          // ini selalu selesai (sukses atau reject) supaya toggle
+          // webapp tidak macet di "Memproses aktivasi biometrik...".
+          return createCredential(options.publicKey);
+        }
+        if (originalCreate) { return originalCreate(options); }
+        return Promise.reject(domError('NotSupportedError',
+          'Jenis kredensial ini tidak didukung.'));
+      };
+      navigator.credentials.get = function (options) {
+        if (options && options.publicKey) {
+          if (options.mediation === 'conditional') {
+            // Autofill kondisional tidak didukung; jawab null seperti
+            // browser tanpa passkey supaya form login tetap normal.
+            return Promise.resolve(null);
+          }
+          return getCredential(options.publicKey);
+        }
+        if (originalGet) { return originalGet(options); }
+        return Promise.reject(domError('NotSupportedError',
+          'Jenis kredensial ini tidak didukung.'));
+      };
+    })();
+    """
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                              WKDownloadDelegate, WKScriptMessageHandler,
                              CLLocationManagerDelegate {
@@ -4096,6 +4393,9 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
+
+        // MARK: Passkey/WebAuthn native Face ID (v1.1.27)
+        private let passkeyAuthenticator = NativePasskeyAuthenticator()
 
         // MARK: Printer Bluetooth native (v1.1.23)
         private lazy var bluetoothBridge: BluetoothPrinterBridge = {
@@ -4215,7 +4515,9 @@ struct WebView: UIViewRepresentable {
                     var state = NativeHeaderState()
                     state.layout = .mobile
                     onHeaderState(state)
-                } else if path.contains("login") || path.contains("/auth") {
+                } else if path.contains("login") || path.contains("/auth")
+                    || path.contains("/pin") || path.contains("pin_lock")
+                    || path.contains("lockscreen") {
                     var state = NativeHeaderState()
                     state.layout = .login
                     onHeaderState(state)
@@ -4601,6 +4903,66 @@ struct WebView: UIViewRepresentable {
             }
         }
 
+        /// Pesan polyfill passkey (v1.1.27). Origin diambil dari
+        /// frame pengirim, bukan dari JS, dan setiap permintaan
+        /// selalu dijawab resolve/reject supaya toggle "Login
+        /// Biometrik" webapp tidak macet di "Memproses aktivasi".
+        private func handlePasskeyMessage(_ message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any],
+                  let action = body["action"] as? String,
+                  let id = (body["id"] as? NSNumber)?.intValue else { return }
+            let requestURL = message.frameInfo.request.url
+            let origin: String
+            if let url = requestURL, let scheme = url.scheme,
+               let host = url.host {
+                origin = url.port.map { "\(scheme)://\(host):\($0)" }
+                    ?? "\(scheme)://\(host)"
+            } else {
+                origin = ""
+            }
+            let completion: (Result<[String: Any],
+                NativePasskeyAuthenticator.PasskeyError>) -> Void =
+            { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success(let value):
+                    guard let data = try? JSONSerialization.data(
+                        withJSONObject: value),
+                        let json = String(data: data, encoding: .utf8)
+                    else {
+                        self.rejectPasskey(id: id, name: "UnknownError",
+                                           message: "Hasil passkey tidak bisa dibaca.")
+                        return
+                    }
+                    self.evaluateScannerJS(
+                        "window.__semogaPasskeyResolve && window.__semogaPasskeyResolve(\(id), \(json));")
+                case .failure(let error):
+                    self.rejectPasskey(id: id, name: error.domName,
+                                       message: error.message)
+                }
+            }
+            switch action {
+            case "create":
+                passkeyAuthenticator.create(
+                    options: body, origin: origin, completion: completion)
+            case "get":
+                passkeyAuthenticator.get(
+                    options: body, origin: origin, completion: completion)
+            default:
+                rejectPasskey(id: id, name: "NotSupportedError",
+                              message: "Permintaan passkey tidak dikenal.")
+            }
+        }
+
+        private func rejectPasskey(id: Int, name: String, message: String) {
+            guard let data = try? JSONSerialization.data(
+                withJSONObject: [name, message]),
+                let json = String(data: data, encoding: .utf8) else { return }
+            let literals = String(json.dropFirst().dropLast())
+            evaluateScannerJS(
+                "window.__semogaPasskeyReject && window.__semogaPasskeyReject(\(id), \(literals));")
+        }
+
         private func handleHeaderMessage(_ body: [String: Any]) {
             var state = NativeHeaderState()
             if let layoutRaw = body["layout"] as? String,
@@ -4660,7 +5022,7 @@ struct WebView: UIViewRepresentable {
             // File tersimpan di folder Documents aplikasi (terlihat di app Files
             // karena UIFileSharingEnabled aktif). Beri tahu pengguna secukupnya.
             presentAlert(title: "Unduhan selesai",
-                         message: "File tersimpan di folder Semoga Makmur pada aplikasi Files.",
+                         message: "File tersimpan di folder WMS pada aplikasi Files.",
                          actions: [UIAlertAction(title: "OK", style: .default)],
                          fallback: {})
         }
@@ -4683,6 +5045,10 @@ struct WebView: UIViewRepresentable {
                 } else {
                     handleScannerMessage()
                 }
+                return
+            }
+            if message.name == "passkey" {
+                handlePasskeyMessage(message)
                 return
             }
             if message.name == "bluetooth" {
@@ -4798,7 +5164,7 @@ struct WebView: UIViewRepresentable {
                 locationManager.requestWhenInUseAuthorization()
             case .denied, .restricted:
                 rejectAllGeolocation(code: 1,
-                                     message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Lokasi.")
+                                     message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > WMS > Lokasi.")
             case .authorizedWhenInUse, .authorizedAlways:
                 requestTemporaryFullAccuracyIfNeeded()
                 startLocationUpdates()
@@ -4913,7 +5279,7 @@ struct WebView: UIViewRepresentable {
                 startLocationUpdates()
             case .denied, .restricted:
                 rejectAllGeolocation(code: 1,
-                                     message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Lokasi.")
+                                     message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > WMS > Lokasi.")
             case .notDetermined:
                 break
             @unknown default:
@@ -4986,7 +5352,7 @@ struct WebView: UIViewRepresentable {
             let clError = error as? CLError
             if clError?.code == .denied {
                 rejectAllGeolocation(code: 1,
-                                     message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Lokasi.")
+                                     message: "Izin lokasi ditolak. Aktifkan di Pengaturan iPhone > WMS > Lokasi.")
                 return
             }
             // Error sementara (mis. lokasi belum diketahui): jangan
