@@ -26,8 +26,8 @@ import UIKit
 /// - items: menu navbar web saat ini, urutan persis DOM webapp.
 /// - keyboardOpen: form/keyboard terbuka -> navbar sembunyi
 ///   (menggantikan perilaku v1.1.29), muncul lagi sesudahnya.
-/// - scrollHidden: sedang scroll ke bawah -> auto-hide; scroll ke
-///   atas atau berhenti -> muncul lagi.
+/// Kapsul tetap tampil saat scroll ke bawah/atas (auto-hide
+/// scroll dimatikan v1.1.39 atas permintaan pengguna).
 /// - scannerOpen: scanner native/web benar-benar terbuka ->
 ///   kapsul sembunyi; sesudah tutup/X kapsul wajib kembali.
 ///   Class webapp scanner-active yang tertinggal tanpa sesi
@@ -37,12 +37,10 @@ struct NativeBottomBarState: Equatable {
     var hasNav: Bool = false
     var items: [NativeBottomBarItem] = []
     var keyboardOpen: Bool = false
-    var scrollHidden: Bool = false
     var scannerOpen: Bool = false
 
     var isVisible: Bool {
-        hasNav && !items.isEmpty && !keyboardOpen && !scrollHidden
-            && !scannerOpen
+        hasNav && !items.isEmpty && !keyboardOpen && !scannerOpen
     }
 }
 
@@ -71,6 +69,9 @@ struct NativeBottomBarView: View {
     /// tema halaman seperti navbar web.
     let isDark: Bool
     var onTap: (NativeBottomBarItem) -> Void
+    /// Pill aktif besar ala Shisen (v1.1.38): satu pill yang
+    /// berpindah antar menu dengan matchedGeometryEffect.
+    @Namespace private var pillNamespace
 
     /// Desain persis navbar web (mobile-app.css): kapsul putih
     /// radius 30; mode gelap navy #0F1D3A.
@@ -87,8 +88,8 @@ struct NativeBottomBarView: View {
             : Color(red: 0x5F / 255, green: 0x6F / 255, blue: 0x85 / 255)
     }
 
-    /// Teks/ikon aktif web: #1977F2, dengan pill biru muda
-    /// #E4EFFF di belakang ikon item aktif.
+    /// Teks/ikon aktif web: #1977F2, dengan pill besar biru muda
+    /// #E4EFFF di belakang ikon+label item aktif (gaya Shisen).
     private var activeColor: Color {
         Color(red: 0x19 / 255, green: 0x77 / 255, blue: 0xF2 / 255)
     }
@@ -158,7 +159,8 @@ struct NativeBottomBarView: View {
         // ContentView memakai ignoresSafeArea(edges: .bottom),
         // jadi padding ini dihitung dari tepi fisik, bukan safe area.
         .padding(.bottom, 14)
-        .animation(.easeInOut(duration: 0.25), value: state.items)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                   value: state.items)
     }
 
     private func itemView(_ item: NativeBottomBarItem) -> some View {
@@ -173,11 +175,7 @@ struct NativeBottomBarView: View {
                     .font(.system(size: iconSize,
                                   weight: item.active ? .semibold
                                                       : .regular))
-                    .frame(width: 44, height: 28)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(item.active ? activePillColor
-                                              : Color.clear))
+                    .frame(height: 28)
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
                             Text(item.badge)
@@ -199,6 +197,17 @@ struct NativeBottomBarView: View {
             .foregroundColor(item.active ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
             .frame(height: 54)
+            .background {
+                // Pill aktif besar membulat memenuhi tinggi kapsul
+                // (oval lebar di belakang ikon+label, gaya Shisen
+                // pengguna v1.1.38), berpindah mulus antar menu.
+                if item.active {
+                    Capsule(style: .continuous)
+                        .fill(activePillColor)
+                        .matchedGeometryEffect(id: "activePill",
+                                               in: pillNamespace)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

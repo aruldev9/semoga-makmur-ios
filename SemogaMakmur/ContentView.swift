@@ -27,7 +27,7 @@ struct ContentView: View {
     @State private var headerState = NativeHeaderState()
     /// Keadaan navbar bawah halaman saat ini (punya navbar web
     /// atau tidak, daftar menu role yang sedang login, keyboard,
-    /// auto-hide scroll), dilaporkan bridge navbar bawah
+    /// scanner terbuka), dilaporkan bridge navbar bawah
     /// (v1.1.30, dinamis v1.1.31). Dipertahankan
     /// selama navigasi sampai halaman baru terdeteksi supaya
     /// kapsul native tidak berkedip muncul-hilang pindah menu;
@@ -170,8 +170,9 @@ struct ContentView: View {
                 // lengkungan layar, desainnya desain web, menunya
                 // persis navbar role yang sedang login (beda role
                 // beda menu). Hanya tampil di halaman yang webapp-nya
-                // punya navbar bawah; auto-hide saat scroll ke
-                // bawah dan sembunyi saat keyboard/form terbuka,
+                // punya navbar bawah; tetap tampil saat scroll
+                // (auto-hide scroll dimatikan v1.1.39), sembunyi
+                // hanya saat keyboard/form atau scanner terbuka,
                 // muncul lagi sesudahnya (animasi geser turun).
                 if bottomBarState.hasNav && loadError == nil {
                     VStack(spacing: 0) {

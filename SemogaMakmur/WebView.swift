@@ -67,7 +67,7 @@ struct WebView: UIViewRepresentable {
     var onHeaderState: (NativeHeaderState) -> Void
     /// Dipanggil saat keadaan navbar bawah terdeteksi/berubah
     /// (halaman punya navbar web atau tidak, daftar menu role
-    /// yang sedang login, keyboard terbuka, auto-hide scroll)
+    /// yang sedang login, keyboard/scanner terbuka)
     /// (v1.1.30, dinamis v1.1.31).
     var onBottomBarState: (NativeBottomBarState) -> Void
     /// Diisi webview yang tampil untuk meneruskan ketukan header native.
@@ -162,8 +162,8 @@ struct WebView: UIViewRepresentable {
         // Navbar bawah native (v1.1.30, dinamis v1.1.31): deteksi
         // navbar web apa pun yang dirender untuk role yang sedang
         // login (beda role beda menu), sembunyikan, sesuaikan
-        // padding bawah, laporkan daftar menu/keyboard/auto-hide
-        // scroll ke navbar kapsul native. Menggantikan indikator
+        // padding bawah, laporkan daftar menu/keyboard/scanner
+        // ke navbar kapsul native. Menggantikan indikator
         // menu bawah v1.1.4 dan perilaku keyboard v1.1.29.
         userContentController.addUserScript(WKUserScript(
             source: Self.nativeBottomBarScript,
@@ -740,7 +740,15 @@ struct WebView: UIViewRepresentable {
         });
         anchor.appendChild(closeBtn);
       }
-      setInterval(injectPreviewClose, 500);
+      setInterval(function () {
+        // Optimisasi v1.1.38: tanpa modal/dialog terbuka,
+        // pemindaian tombol popup hasil foto dilewati.
+        if (!document.querySelector(
+              '.modal.show, .modal.open, [role="dialog"]')) {
+          return;
+        }
+        injectPreviewClose();
+      }, 500);
       document.addEventListener('click', function (event) {
         var target = event.target;
         var link = target.closest ? target.closest('a, button') : null;
@@ -3700,20 +3708,54 @@ struct WebView: UIViewRepresentable {
           } catch (e) {}
         }, 120);
       }
+      // Optimisasi v1.1.38: mutasi DOM yang tidak menyangkut
+      // tema/modal/backdrop (heartbeat stok/harga POS, timer,
+      // tabel) tidak lagi memicu pemindaian modal penuh.
+      // Hanya mutasi pada elemen berclass modal/backdrop/dialog/
+      // popup/sheet/overlay, html/body (tema), atau node baru/
+      // hilang yang memuat elemen seperti itu yang relevan.
+      function themeMutationRelevant(mutations) {
+        for (var i = 0; i < mutations.length; i++) {
+          var m = mutations[i];
+          var t = m.target;
+          if (t === document.documentElement || t === document.body) {
+            return true;
+          }
+          var cls = (t && t.className && t.className.toString()) || '';
+          if (/modal|backdrop|dialog|popup|sheet|overlay/i.test(cls)) {
+            return true;
+          }
+          var nodes = m.addedNodes && m.addedNodes.length
+            ? m.addedNodes : m.removedNodes;
+          for (var j = 0; nodes && j < nodes.length; j++) {
+            var node = nodes[j];
+            if (node.nodeType !== 1) { continue; }
+            var ncls = (node.className &&
+                        node.className.toString()) || '';
+            if (/modal|backdrop|dialog|popup|sheet|overlay/i
+                  .test(ncls)) { return true; }
+            if (node.querySelector && node.querySelector(
+                  '.modal, .modal-backdrop, [role="dialog"], ' +
+                  '.popup, .sheet')) { return true; }
+          }
+        }
+        return false;
+      }
       function start() {
         send();
         try {
-          var observer = new MutationObserver(send);
-          var opts = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-bs-theme'] };
-          observer.observe(document.documentElement, opts);
-          if (document.body) { observer.observe(document.body, opts); }
-          // Modal dibuka/ditutup lewat class/style/childList di
-          // kedalaman berapa pun (v1.1.37); send() ter-throttle
-          // 120ms dan dedupe, jadi mutasi halaman yang ramai
-          // (heartbeat POS) tidak membanjiri native.
+          var observer = new MutationObserver(function (mutations) {
+            if (themeMutationRelevant(mutations)) { send(); }
+          });
+          // Satu observasi subtree saja (dulu html+body diamati
+          // dobel): modal dibuka/ditutup lewat class/style/
+          // childList di kedalaman berapa pun (v1.1.37), send()
+          // ter-throttle 120ms dan dedupe.
           observer.observe(document.documentElement, {
             childList: true, subtree: true,
-            attributes: true, attributeFilter: ['class', 'style', 'open']
+            attributes: true,
+            attributeFilter: ['class', 'style', 'open',
+                              'data-theme', 'data-bs-theme']
           });
         } catch (e) {}
         try {
@@ -3983,9 +4025,21 @@ struct WebView: UIViewRepresentable {
       // langsung sembunyikan supaya tidak berkedip di bawah header native.
       var earlyObserver = null;
       try {
+        var earlyQueued = false;
         earlyObserver = new MutationObserver(function () {
-          if (!decided) { detect(false); }
-          if (decided && earlyObserver) { earlyObserver.disconnect(); }
+          // Optimisasi v1.1.38: gabungkan ledakan mutasi parse
+          // DOM jadi satu detect per frame.
+          if (decided || earlyQueued) { return; }
+          earlyQueued = true;
+          var raf = window.requestAnimationFrame ||
+            function (cb) { setTimeout(cb, 16); };
+          raf(function () {
+            earlyQueued = false;
+            if (!decided) { detect(false); }
+            if (decided && earlyObserver) {
+              earlyObserver.disconnect();
+            }
+          });
         });
         earlyObserver.observe(document.documentElement, { childList: true, subtree: true });
       } catch (e) {}
@@ -4029,7 +4083,7 @@ struct WebView: UIViewRepresentable {
     /// selector persis webapp v1.1.32).
     /// Navbar web diganti kapsul native (NativeBottomBarView, cara
     /// Shisen iOS pengguna: melayang membulat rapat 14pt dari tepi
-    /// fisik bawah, auto-hide saat scroll) dengan desain web.
+    /// fisik bawah, tetap tampil saat scroll) dengan desain web.
     /// Webapp punya banyak navbar — beda role beda menu yang
     /// tampil — jadi TIDAK ada daftar menu tetap: skrip ini
     /// membaca menu yang benar-benar dirender webapp untuk role
@@ -4039,7 +4093,7 @@ struct WebView: UIViewRepresentable {
     /// bawah halaman ke ruang kapsul native supaya konten tidak
     /// tertutup/memanjangan, dan melaporkan daftar menu itu,
     /// keyboard/form terbuka (navbar sembunyi, menggantikan
-    /// v1.1.29), serta auto-hide scroll ke native lewat handler
+    /// v1.1.29) serta scanner terbuka ke native lewat handler
     /// "bottomBar". Ganti role/halaman dengan navbar berbeda,
     /// kapsul ikut berubah. Login tidak pernah menampilkan navbar
     /// native. Ketukan menu native diteruskan
@@ -4054,8 +4108,6 @@ struct WebView: UIViewRepresentable {
       var editableFocused = false;
       var focusAt = 0;
       var keyboardOpen = false;
-      var scrollHidden = false;
-      var scrollHiddenUntil = 0;
       // v1.1.35: TIDAK ada fallback menu terakhir dan TIDAK ada
       // deteksi generik. Pengguna: tidak semua menu menampilkan
       // navbar — kapsul hanya di halaman yang webapp-nya memang
@@ -4063,10 +4115,17 @@ struct WebView: UIViewRepresentable {
       // (mis. POS Semua/AKI/ASLI/BAN/CAIRAN) bukan navbar.
       var blurTimer = null;
       var scanTimer = null;
-      var scrollIdleTimer = null;
       var baselineHeight = 0;
-      var lastScrollY = null;
       var lastSent = '';
+      // Optimisasi v1.1.38: tanda tangan menu terakhir; detect
+      // berkala yang tidak menemukan perubahan melewati kerja
+      // berat (clearMarks/markSpacers/protectBottomBars/
+      // buildItems) dan hanya mengirim perubahan keadaan
+      // keyboard/scanner.
+      var lastNavSignature = '';
+      var lastBuiltItems = [];
+      var lastScannerCheckAt = 0;
+      var lastScannerOpen = false;
       var currentNav = null;
       var currentItemEls = [];
       // Class shell webapp yang menyembunyikan navbar bawah
@@ -4482,12 +4541,6 @@ struct WebView: UIViewRepresentable {
         if (keyboardOpen) { return true; }
         return Date.now() - focusAt < 700;
       }
-      function scrollIsHidden() {
-        if (scrollHidden && Date.now() > scrollHiddenUntil) {
-          scrollHidden = false;
-        }
-        return scrollHidden;
-      }
       function elementIsVisible(el) {
         if (!el) { return false; }
         var rect = null;
@@ -4568,7 +4621,7 @@ struct WebView: UIViewRepresentable {
         }
         return false;
       }
-      function scannerSessionIsActive() {
+      function scannerSessionIsActive(force) {
         if (window.__semogaScannerSessionActive) { return true; }
         var html = document.documentElement;
         if (html.classList.contains('semoga-native-scanning') ||
@@ -4577,7 +4630,15 @@ struct WebView: UIViewRepresentable {
                'semoga-native-scanning'))) {
           return true;
         }
-        return visibleWebScannerOpen();
+        // Pemindaian modal scanner web mahal; hasil dipakai
+        // ulang maks 400ms kecuali dipaksa mutasi relevan.
+        var now = Date.now();
+        if (!force && now - lastScannerCheckAt < 400) {
+          return lastScannerOpen;
+        }
+        lastScannerCheckAt = now;
+        lastScannerOpen = visibleWebScannerOpen();
+        return lastScannerOpen;
       }
       // Kembalikan true hanya bila scanner benar-benar terbuka
       // (kapsul boleh sembunyi). Class shell tertinggal tanpa
@@ -4588,7 +4649,7 @@ struct WebView: UIViewRepresentable {
       // tengah pembukaan; bila sesi/modal muncul, hitungan
       // dibatalkan. Sesudah X/tutup, kapsul kembali seketika
       // karena scannerOpen langsung false, pembersihan menyusul.
-      function reconcileScannerShellClasses() {
+      function reconcileScannerShellClasses(force) {
         var roots = [document.documentElement, document.body];
         var present = false;
         var i, j;
@@ -4601,7 +4662,7 @@ struct WebView: UIViewRepresentable {
             }
           }
         }
-        if (scannerSessionIsActive()) {
+        if (scannerSessionIsActive(force)) {
           scannerClassFirstSeenAt = 0;
           return true;
         }
@@ -4640,7 +4701,7 @@ struct WebView: UIViewRepresentable {
           try {
             if (!scannerClassObserver) {
               scannerClassObserver = new MutationObserver(function () {
-                scheduleDetect(0);
+                scheduleDetect(0, true);
               });
             }
             scannerClassObserver.observe(roots[i], {
@@ -4876,7 +4937,17 @@ struct WebView: UIViewRepresentable {
           window.webkit.messageHandlers.bottomBar.postMessage(state);
         } catch (e) { lastSent = ''; }
       }
-      function detect() {
+      function navSignature(nav) {
+        var parts = [];
+        for (var i = 0; i < nav.itemEls.length; i++) {
+          var el = nav.itemEls[i];
+          parts.push((el.getAttribute('href') || '') + '|' +
+            classNameOf(el) + '|' +
+            cleanText(el.textContent).substring(0, 40));
+        }
+        return parts.join(';;');
+      }
+      function detect(force) {
         installStyle();
         observeScannerShellClasses();
         // Class scanner-active/infi-native-scanner-active yang
@@ -4884,7 +4955,7 @@ struct WebView: UIViewRepresentable {
         // bawah; ia hanya dibersihkan bila tidak ada sesi scanner
         // aktif. scannerOpen true hanya saat scanner sungguhan
         // terbuka, dan saat itulah kapsul boleh sembunyi.
-        var scannerOpen = reconcileScannerShellClasses();
+        var scannerOpen = reconcileScannerShellClasses(force);
         // Nav persis webapp menang atas tebakan login: login/PIN
         // tidak merender nav.mobile-bottom-nav, sedangkan dashboard
         // bisa punya field password tersembunyi (modal) yang di
@@ -4897,6 +4968,8 @@ struct WebView: UIViewRepresentable {
         if (!nav) {
           currentNav = null;
           currentItemEls = [];
+          lastNavSignature = '';
+          lastBuiltItems = [];
           clearMarks();
           html.classList.remove('semoga-native-bottom-bar');
           // Halaman tanpa navbar tetap perlu class keyboard
@@ -4911,33 +4984,41 @@ struct WebView: UIViewRepresentable {
             html.classList.remove('semoga-keyboard-open');
           }
           send({ hasNav: false, items: [], authPage: isAuthPage(),
-                 keyboardOpen: keyboardNoNav, scrollHidden: false,
+                 keyboardOpen: keyboardNoNav,
                  scannerOpen: scannerOpen });
           return;
         }
-        clearMarks();
+        var signature = navSignature(nav);
+        var unchanged = !force && signature === lastNavSignature &&
+          currentNav === nav.container &&
+          nav.container.hasAttribute('data-semoga-native-nav');
         currentNav = nav.container;
         currentItemEls = nav.itemEls;
         html.classList.add('semoga-native-bottom-bar');
-        nav.container.setAttribute('data-semoga-native-nav', '1');
-        markSpacers();
-        protectBottomBars();
+        if (!unchanged) {
+          clearMarks();
+          nav.container.setAttribute('data-semoga-native-nav', '1');
+          markSpacers();
+          protectBottomBars();
+          lastNavSignature = signature;
+          lastBuiltItems = buildItems(nav.itemEls);
+        }
         var keyboard = keyboardIsOpen();
         if (keyboard) {
           html.classList.add('semoga-keyboard-open');
         } else {
           html.classList.remove('semoga-keyboard-open');
         }
-        var builtItems = buildItems(nav.itemEls);
-        send({ hasNav: true, items: builtItems, authPage: false,
-               keyboardOpen: keyboard, scannerOpen: scannerOpen,
-               scrollHidden: scrollIsHidden() && !keyboard });
+        send({ hasNav: true, items: lastBuiltItems, authPage: false,
+               keyboardOpen: keyboard, scannerOpen: scannerOpen });
       }
-      function scheduleDetect(delay) {
-        if (scanTimer) { clearTimeout(scanTimer); }
+      function scheduleDetect(delay, force) {
+        // Throttle, bukan debounce: mutasi beruntun tidak boleh
+        // menunda deteksi tanpa batas (starvation).
+        if (scanTimer) { return; }
         scanTimer = setTimeout(function () {
           scanTimer = null;
-          detect();
+          detect(force);
         }, delay || 60);
       }
 
@@ -5030,43 +5111,6 @@ struct WebView: UIViewRepresentable {
         setTimeout(refreshViewport, 250);
       });
 
-      document.addEventListener('scroll', function (event) {
-        var target = event.target;
-        // Hanya scroll dokumen utama: scroll kontainer dalam
-        // (daftar, peta) tidak boleh menyembunyikan kapsul.
-        if (target !== document &&
-            target !== document.documentElement &&
-            target !== document.body && target) {
-          return;
-        }
-        var y = window.scrollY ||
-          document.documentElement.scrollTop || 0;
-        if (lastScrollY === null) { lastScrollY = y; return; }
-        var delta = y - lastScrollY;
-        lastScrollY = y;
-        var next = scrollHidden;
-        if (y < 40) { next = false; }
-        else if (delta > 10 && y > 90) { next = true; }
-        else if (delta < -6) { next = false; }
-        if (next && !scrollHidden) {
-          // Auto-hide kedaluwarsa sendiri maks 1,2 detik dan tidak
-          // diperpanjang event scroll berikutnya, jadi kapsul
-          // tidak bisa macet tersembunyi.
-          scrollHiddenUntil = Date.now() + 1200;
-          if (scrollIdleTimer) { clearTimeout(scrollIdleTimer); }
-          scrollIdleTimer = setTimeout(function () {
-            scrollIdleTimer = null;
-            if (scrollHidden) {
-              scrollHidden = false;
-              detect();
-            }
-          }, 1250);
-        }
-        if (next !== scrollHidden) {
-          scrollHidden = next;
-          detect();
-        }
-      }, true);
 
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', function () {
@@ -5079,8 +5123,6 @@ struct WebView: UIViewRepresentable {
         scheduleDetect(0);
       });
       window.addEventListener('popstate', function () {
-        scrollHidden = false;
-        lastScrollY = null;
         scheduleDetect(0);
       });
       try {
@@ -5088,7 +5130,6 @@ struct WebView: UIViewRepresentable {
         var replace = history.replaceState;
         history.pushState = function () {
           var r = push.apply(this, arguments);
-          scrollHidden = false;
           scheduleDetect(0);
           return r;
         };
@@ -5101,18 +5142,54 @@ struct WebView: UIViewRepresentable {
       // Navbar yang dirender ulang webapp (termasuk ganti role)
       // ikut terbaca; hanya childList yang diamati supaya tanda
       // kita sendiri (atribut) tidak memicu putaran.
-      // Detak penyembuh: keadaan fokus/keyboard/scroll yang macet
+      // Detak penyembuh: keadaan fokus/keyboard yang macet
       // (elemen hilang via PJAX, bfcache, baseline viewport) pulih
       // sendiri paling lambat 1 detik.
       setInterval(function () { detect(); }, 1000);
       window.addEventListener('pageshow', function () {
-        scrollHidden = false;
         lastSent = '';
         scheduleDetect(0);
       });
       try {
-        var observer = new MutationObserver(function () {
-          scheduleDetect(120);
+        var observer = new MutationObserver(function (mutations) {
+          // Optimisasi v1.1.38: hanya mutasi yang menyangkut
+          // navbar/cart yang memicu deteksi penuh; mutasi lain
+          // (heartbeat POS, tabel, timer) diabaikan. Detak 1
+          // detik tetap jadi penyembuh cadangan.
+          for (var i = 0; i < mutations.length; i++) {
+            var m = mutations[i];
+            var t = m.target;
+            if (currentNav && t && currentNav.contains &&
+                currentNav.contains(t)) {
+              scheduleDetect(60, true);
+              return;
+            }
+            var nodes = [];
+            var a;
+            for (a = 0; a < m.addedNodes.length; a++) {
+              nodes.push(m.addedNodes[a]);
+            }
+            for (a = 0; a < m.removedNodes.length; a++) {
+              nodes.push(m.removedNodes[a]);
+            }
+            for (var j = 0; j < nodes.length; j++) {
+              var node = nodes[j];
+              if (node.nodeType !== 1) { continue; }
+              var ncls = classNameOf(node);
+              if (ncls.indexOf('mobile-bottom-nav') >= 0 ||
+                  ncls.indexOf('cart') >= 0 ||
+                  ncls.indexOf('checkout') >= 0 ||
+                  (node.querySelector && node.querySelector(
+                    'nav.mobile-bottom-nav'))) {
+                scheduleDetect(60, true);
+                return;
+              }
+            }
+          }
+          if (currentNav && !document.documentElement
+                .contains(currentNav)) {
+            scheduleDetect(60, true);
+          }
         });
         observer.observe(document.documentElement, {
           childList: true, subtree: true
@@ -5131,7 +5208,6 @@ struct WebView: UIViewRepresentable {
     (function () {
       if (window.__semogaPrefetchInstalled) { return; }
       window.__semogaPrefetchInstalled = true;
-      var LABELS = ['home', 'absen', 'scan', 'dropship', 'resi', 'dashboard'];
       var BLOCKED = ['logout', 'keluar', 'delete', 'hapus', 'sign-out', 'signout'];
       var ran = false;
       function run() {
@@ -5140,10 +5216,14 @@ struct WebView: UIViewRepresentable {
         try {
           var seen = {};
           var count = 0;
-          var links = document.querySelectorAll('a[href]');
+          // Optimisasi v1.1.38: prefetch persis menu navbar role
+          // yang sedang login (nav.mobile-bottom-nav), bukan
+          // daftar label tetap; halaman tanpa navbar tidak
+          // memprefetch apa pun.
+          var links = document.querySelectorAll(
+            'nav.mobile-bottom-nav a[href]');
           for (var i = 0; i < links.length && count < 6; i++) {
             var href = links[i].href || '';
-            var label = (links[i].textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
             if (!href || href.indexOf(window.location.origin) !== 0) { continue; }
             if (href === window.location.href || seen[href]) { continue; }
             var path = href.toLowerCase();
@@ -5152,13 +5232,6 @@ struct WebView: UIViewRepresentable {
               if (path.indexOf(BLOCKED[b]) !== -1) { blocked = true; break; }
             }
             if (blocked) { continue; }
-            var wanted = false;
-            for (var j = 0; j < LABELS.length; j++) {
-              if (label === LABELS[j] || label.indexOf(LABELS[j]) === 0) {
-                wanted = true; break;
-              }
-            }
-            if (!wanted) { continue; }
             seen[href] = true;
             var link = document.createElement('link');
             link.rel = 'prefetch';
@@ -5438,20 +5511,33 @@ struct WebView: UIViewRepresentable {
     })();
     """
 
-    /// Peta native Apple Maps (v1.1.28). Webapp memakai peta
-    /// OpenStreetMap/Leaflet di beberapa modul (kunjungan, trip
-    /// kurir, dan lainnya). Skrip ini mendeteksi kontainer
-    /// .leaflet-container (dan iframe embed OpenStreetMap),
-    /// menyembunyikan tile OSM-nya, lalu mengirim posisi/ukuran,
-    /// pusat, zoom, marker, dan polyline/polygon/circle ke
+    /// Peta native Apple Maps (v1.1.28, MapLibre v1.1.40).
+    /// Webapp memakai dua mesin peta: MapLibre GL v4 di
+    /// Kunjungan (kontainer #sales-map di #map-view-container,
+    /// instance salesMap = new maplibregl.Map, marker DOM
+    /// .customer-map-marker/.user-location-marker, rute GeoJSON
+    /// source "route" layer "route-line", tombol HTML
+    /// #map-route-calc-btn "Rute Kunjungan") dan Leaflet di
+    /// trip kurir (#liveMap, #trip-map) serta modul lain
+    /// (.leaflet-container, iframe embed OpenStreetMap). Skrip
+    /// ini mendeteksi keduanya, menyembunyikan tile/canvas
+    /// web-nya, lalu mengirim posisi/ukuran, pusat, zoom,
+    /// marker, dan polyline/polygon/circle ke
     /// NativeMapOverlayManager yang menaruh MKMapView persis di
-    /// tempat yang sama. Instance Leaflet ditangkap saat window.L
-    /// dimuat; bila Leaflet dibundel lokal, pusat/zoom/marker
-    /// dibaca dari tile dan ikon marker DOM. Ketuk/geser/zoom di
-    /// peta native kembali sebagai klik/move Leaflet, jadi handler
-    /// webapp (pilih lokasi, isi koordinat) tetap yang bekerja.
-    /// Thumbnail peta yang sudah terbakar di canvas/foto watermark
-    /// dropship tidak disentuh (bukan kontainer Leaflet).
+    /// tempat yang sama. Instance ditangkap saat window.L /
+    /// window.maplibregl dimuat; bila dibundel lokal, Leaflet
+    /// dibaca dari tile/ikon DOM dan MapLibre dari global
+    /// salesMap. Tombol HTML di atas peta (Rute Kunjungan)
+    /// dikirim sebagai lubang (holes) supaya overlay native
+    /// tidak menutupinya dan tetap bisa diklik; kontrol
+    /// zoom/lokasi bawaan Leaflet/MapLibre disembunyikan.
+    /// Overlay dipotong di atas kapsul navbar bawah native
+    /// (cadangan 92px) supaya peta/kontrol tidak bertabrakan
+    /// navbar. Ketuk/geser/zoom di peta native kembali sebagai
+    /// klik/move Leaflet/MapLibre, jadi handler webapp (pilih
+    /// lokasi, isi koordinat, klik marker) tetap yang bekerja.
+    /// Thumbnail peta yang sudah terbakar di canvas/foto
+    /// watermark dropship tidak disentuh.
     private static let nativeMapBridgeScript = """
     (function () {
       if (window.__semogaNativeMapInstalled) { return; }
@@ -5460,6 +5546,14 @@ struct WebView: UIViewRepresentable {
       var entries = {};
       var sequence = 0;
       var scheduled = false;
+      // Instance marker MapLibre yang tertangkap saat dibuat
+      // webapp (koordinat persis dari getLngLat, bukan tebakan
+      // posisi DOM).
+      var capturedMarkers = [];
+      // Ruang kapsul navbar bawah native: tinggi kapsul 62pt +
+      // 14pt dari tepi bawah + napas; sama dengan padding bawah
+      // halaman 92px di bridge navbar.
+      var BOTTOM_NAV_RESERVE = 92;
 
       function post(message) {
         try {
@@ -5507,7 +5601,19 @@ struct WebView: UIViewRepresentable {
         style.id = 'semoga-native-map-style';
         style.textContent =
           '.semoga-native-map .leaflet-tile-pane,' +
-          '.semoga-native-map .leaflet-tile { opacity: 0 !important; }' +
+          '.semoga-native-map .leaflet-tile,' +
+          '.semoga-native-map .maplibregl-canvas ' +
+          '{ opacity: 0 !important; }' +
+          // Kontrol zoom/kompas/lokasi/attribution bawaan mesin
+          // peta web disembunyikan: zoom/geser lewat peta native,
+          // attribution dari MapKit. Tombol HTML webapp sendiri
+          // (mis. #map-route-calc-btn) BUKAN kontrol bawaan dan
+          // tetap tampil lewat lubang overlay (holes).
+          '.semoga-native-map .maplibregl-ctrl-group,' +
+          '.semoga-native-map .maplibregl-ctrl-attrib,' +
+          '.semoga-native-map .leaflet-control-zoom,' +
+          '.semoga-native-map .leaflet-control-attribution ' +
+          '{ display: none !important; }' +
           '.semoga-native-map { background: transparent !important; }';
         (document.head || document.documentElement).appendChild(style);
       }
@@ -5588,6 +5694,303 @@ struct WebView: UIViewRepresentable {
         }
         try { map.eachLayer(visit); } catch (e) {}
         return { markers: markers, paths: paths };
+      }
+
+
+      // Koordinat GeoJSON urutannya [lng, lat], kebalikan Leaflet.
+      function normalizeGeoJSONCoord(value) {
+        if (!Array.isArray(value) || value.length < 2) { return null; }
+        return validLatLng(Number(value[1]), Number(value[0]))
+          ? { lat: Number(value[1]), lng: Number(value[0]) } : null;
+      }
+
+      function flattenGeoJSONCoords(value, output) {
+        if (!value) { return; }
+        var single = normalizeGeoJSONCoord(value);
+        if (single) {
+          if (output.length < 1000) { output.push(single); }
+          return;
+        }
+        if (Array.isArray(value)) {
+          for (var i = 0; i < value.length; i++) {
+            flattenGeoJSONCoords(value[i], output);
+          }
+        }
+      }
+
+      function geoJSONPaths(data, paths, color) {
+        if (!data || typeof data !== 'object' || paths.length >= 50) {
+          return;
+        }
+        if (data.type === 'FeatureCollection' &&
+            Array.isArray(data.features)) {
+          for (var i = 0; i < data.features.length; i++) {
+            geoJSONPaths(data.features[i], paths, color);
+          }
+          return;
+        }
+        if (data.type === 'Feature') {
+          geoJSONPaths(data.geometry, paths, color);
+          return;
+        }
+        var coords = data.coordinates;
+        if (!coords) { return; }
+        if (data.type === 'LineString' || data.type === 'Polygon') {
+          var points = [];
+          flattenGeoJSONCoords(coords, points);
+          if (points.length >= 2) {
+            paths.push({
+              type: data.type === 'Polygon' ? 'polygon' : 'polyline',
+              points: points,
+              color: color || ''
+            });
+          }
+        } else if (data.type === 'MultiLineString' ||
+                   data.type === 'MultiPolygon') {
+          for (var j = 0; j < coords.length && paths.length < 50; j++) {
+            var part = [];
+            flattenGeoJSONCoords(coords[j], part);
+            if (part.length >= 2) {
+              paths.push({
+                type: data.type === 'MultiPolygon'
+                  ? 'polygon' : 'polyline',
+                points: part,
+                color: color || ''
+              });
+            }
+          }
+        }
+      }
+
+      function markerKindOf(el) {
+        var cls = (el && el.className &&
+          el.className.toString()) || '';
+        if (cls.indexOf('user-location') >= 0) { return 'user'; }
+        if (cls.indexOf('customer') >= 0) { return 'customer'; }
+        return '';
+      }
+
+      function markerTitleOf(el) {
+        if (!el) { return ''; }
+        var title = el.getAttribute && (el.getAttribute('data-name') ||
+          el.getAttribute('data-title') || el.getAttribute('title') ||
+          el.getAttribute('aria-label'));
+        if (!title && el.querySelector) {
+          var label = el.querySelector(
+            '.marker-label, .customer-name, .map-marker-label, span');
+          if (label) { title = label.textContent; }
+        }
+        if (!title) { title = el.textContent; }
+        return stripHTML(title || '');
+      }
+
+      // Marker + rute MapLibre (Kunjungan): marker pelanggan DOM
+      // .customer-map-marker, lokasi pengguna
+      // .user-location-marker, rute GeoJSON source "route"
+      // (layer "route-line"). Koordinat marker diambil dari
+      // instance maplibregl.Marker tertangkap bila ada, selain
+      // itu diproyeksikan dari posisi DOM terhadap pusat/zoom.
+      function collectMapLibre(entry, center, zoomLeaflet) {
+        var el = entry.el;
+        var map = entry.map;
+        var markers = [];
+        var paths = [];
+        var seenEls = [];
+        var rect = el.getBoundingClientRect();
+        var centerWorld = latLngToWorld(center, zoomLeaflet);
+        function pushMarker(point, title, kind) {
+          if (!point || markers.length >= 200) { return; }
+          for (var i = 0; i < markers.length; i++) {
+            if (Math.abs(markers[i].lat - point.lat) < 0.000001 &&
+                Math.abs(markers[i].lng - point.lng) < 0.000001 &&
+                markers[i].title === title) {
+              return;
+            }
+          }
+          markers.push({
+            lat: point.lat, lng: point.lng,
+            title: title || '', kind: kind || ''
+          });
+        }
+        for (var i = 0; i < capturedMarkers.length; i++) {
+          var captured = capturedMarkers[i];
+          var markerEl = captured.element;
+          if (!markerEl || !el.contains(markerEl)) { continue; }
+          seenEls.push(markerEl);
+          var lngLat = null;
+          try {
+            lngLat = captured.marker.getLngLat &&
+              captured.marker.getLngLat();
+          } catch (e) {}
+          pushMarker(normalizeLatLng(lngLat),
+            markerTitleOf(markerEl), markerKindOf(markerEl));
+        }
+        var domMarkers = el.querySelectorAll(
+          '.customer-map-marker, .user-location-marker, ' +
+          '.maplibregl-marker');
+        for (var j = 0; j < domMarkers.length; j++) {
+          var domEl = domMarkers[j];
+          if (seenEls.indexOf(domEl) >= 0) { continue; }
+          var markerRect = domEl.getBoundingClientRect();
+          if (!markerRect.width && !markerRect.height) { continue; }
+          // Jangkar marker MapLibre bawaan di tengah elemen;
+          // marker pelanggan webapp labelnya di bawah pin, jadi
+          // titik pin kira-kira di tengah-atas elemen.
+          var dx = markerRect.left + markerRect.width / 2 -
+            (rect.left + rect.width / 2);
+          var dy = markerRect.top + markerRect.height / 2 -
+            (rect.top + rect.height / 2);
+          pushMarker(
+            worldToLatLng(centerWorld.x + dx, centerWorld.y + dy,
+              zoomLeaflet),
+            markerTitleOf(domEl), markerKindOf(domEl));
+        }
+        // Rute: source GeoJSON dari style (source "route") dan
+        // dari getSource langsung; warna dari layer route-line.
+        var routeColor = '';
+        try {
+          var style = map && typeof map.getStyle === 'function'
+            ? map.getStyle() : null;
+          if (style && Array.isArray(style.layers)) {
+            for (var k = 0; k < style.layers.length; k++) {
+              var layer = style.layers[k];
+              if (layer && layer.id === 'route-line' && layer.paint &&
+                  typeof layer.paint['line-color'] === 'string') {
+                routeColor = layer.paint['line-color'];
+              }
+            }
+          }
+          if (style && style.sources) {
+            Object.keys(style.sources).forEach(function (name) {
+              var source = style.sources[name];
+              if (source && source.type === 'geojson' &&
+                  source.data && typeof source.data === 'object') {
+                geoJSONPaths(source.data, paths,
+                  name === 'route' ? routeColor : '');
+              }
+            });
+          }
+        } catch (e) {}
+        if (!paths.length && map &&
+            typeof map.getSource === 'function') {
+          try {
+            var routeSource = map.getSource('route');
+            var data = routeSource &&
+              (routeSource._data ||
+               (routeSource._options && routeSource._options.data));
+            if (data && typeof data === 'object') {
+              geoJSONPaths(data, paths, routeColor);
+            }
+          } catch (e) {}
+        }
+        return { markers: markers, paths: paths };
+      }
+
+      // Lubang overlay: tombol HTML webapp di atas peta (mis.
+      // #map-route-calc-btn "Rute Kunjungan" kanan atas) dan
+      // popup peta harus tetap terlihat dan bisa diklik, jadi
+      // rect-nya dikirim ke native untuk dilubangi dari overlay
+      // MKMapView. Kontrol bawaan Leaflet/MapLibre tidak masuk
+      // (disembunyikan CSS), marker tidak masuk (digambar
+      // native, ketukannya diteruskan ke elemen marker).
+      function collectHoles(entry, rect, clipRect) {
+        var el = entry.el;
+        var holes = [];
+        var candidates = [];
+        var routeBtn = document.getElementById('map-route-calc-btn');
+        if (routeBtn) { candidates.push(routeBtn); }
+        var scopes = [el];
+        var parent = el.parentElement;
+        if (parent) { scopes.push(parent); }
+        var wrap = document.getElementById('map-view-container');
+        if (wrap && scopes.indexOf(wrap) < 0) { scopes.push(wrap); }
+        scopes.forEach(function (scope) {
+          if (!scope.querySelectorAll) { return; }
+          var found = scope.querySelectorAll(
+            'button, a[href], input, select, [role="button"], ' +
+            '.maplibregl-popup, .leaflet-popup');
+          for (var i = 0; i < found.length; i++) {
+            if (candidates.indexOf(found[i]) < 0) {
+              candidates.push(found[i]);
+            }
+          }
+        });
+        candidates.forEach(function (node) {
+          if (holes.length >= 12) { return; }
+          if (node.closest && node.closest(
+                '.maplibregl-ctrl-group, .maplibregl-ctrl-attrib, ' +
+                '.leaflet-control, .customer-map-marker, ' +
+                '.user-location-marker, .maplibregl-marker, ' +
+                '.leaflet-marker-icon, nav.mobile-bottom-nav')) {
+            return;
+          }
+          var r = node.getBoundingClientRect();
+          if (r.width < 24 || r.height < 20) { return; }
+          if (r.width > rect.width * 0.85 &&
+              r.height > rect.height * 0.5) { return; }
+          var x = Math.max(r.left, clipRect.x);
+          var y = Math.max(r.top, clipRect.y);
+          var right = Math.min(r.right, clipRect.x + clipRect.width);
+          var bottom = Math.min(r.bottom, clipRect.y + clipRect.height);
+          if (right - x < 20 || bottom - y < 16) { return; }
+          // Hanya yang benar-benar menimpa area peta.
+          if (r.right <= rect.left || r.left >= rect.right ||
+              r.bottom <= rect.top || r.top >= rect.bottom) {
+            return;
+          }
+          var style = null;
+          try { style = window.getComputedStyle(node); } catch (e) {}
+          if (style && (style.display === 'none' ||
+              style.visibility === 'hidden' ||
+              Number(style.opacity) === 0)) {
+            return;
+          }
+          holes.push({
+            x: x, y: y,
+            width: right - x, height: bottom - y,
+            borderRadius: style
+              ? (parseFloat(style.borderTopLeftRadius) || 0) : 0
+          });
+        });
+        return holes;
+      }
+
+      // Cadangan ruang kapsul navbar bawah native di bawah
+      // viewport. Kapsul hanya ada di halaman ber-navbar
+      // (nav.mobile-bottom-nav yang memang ditampilkan);
+      // halaman yang sengaja menyembunyikan navbar dan keadaan
+      // keyboard terbuka (kapsul sembunyi) tidak dicadangkan.
+      function bottomNavReserve() {
+        if (document.documentElement.classList.contains(
+              'semoga-keyboard-open')) {
+          return 0;
+        }
+        var navs = document.querySelectorAll('nav.mobile-bottom-nav');
+        for (var i = 0; i < navs.length; i++) {
+          if (!navs[i].querySelector('.mobile-nav-item')) { continue; }
+          if (navs[i].hasAttribute('data-semoga-native-nav')) {
+            return BOTTOM_NAV_RESERVE;
+          }
+          var roots = [document.documentElement, document.body];
+          var scannerClass = false;
+          roots.forEach(function (root) {
+            if (root && (root.classList.contains('scanner-active') ||
+                root.classList.contains(
+                  'infi-native-scanner-active'))) {
+              scannerClass = true;
+            }
+          });
+          if (scannerClass) { return BOTTOM_NAV_RESERVE; }
+          var style = null;
+          try { style = window.getComputedStyle(navs[i]); } catch (e) {}
+          if (style && (style.display === 'none' ||
+              style.visibility === 'hidden' ||
+              parseFloat(style.opacity) === 0)) {
+            continue;
+          }
+          return BOTTOM_NAV_RESERVE;
+        }
+        return 0;
       }
 
       function worldToLatLng(px, py, zoom) {
@@ -5704,6 +6107,20 @@ struct WebView: UIViewRepresentable {
         if (clip.right - clip.x < 40 || clip.bottom - clip.y < 40) {
           return null;
         }
+        // Tabrakan navbar (v1.1.40): overlay dipotong di atas
+        // kapsul navbar bawah native, supaya peta dan kontrol
+        // bawahnya tidak tertutup kapsul. Kapsul native bukan
+        // elemen DOM, jadi elementFromPoint di bawah tidak bisa
+        // melihatnya; cadangan ruangnya dihitung dari ada
+        // tidaknya navbar web di halaman ini.
+        var reserve = bottomNavReserve();
+        if (reserve > 0) {
+          clip.bottom = Math.min(clip.bottom,
+            viewportHeight - reserve);
+        }
+        if (clip.right - clip.x < 40 || clip.bottom - clip.y < 40) {
+          return null;
+        }
         // Elemen tetap yang menutupi peta (header/navigasi bawah/modal):
         // titik tengah tertutup berarti peta sedang di belakang modal,
         // sembunyikan overlay. Bilah lebar di tepi atas/bawah memotong
@@ -5785,13 +6202,27 @@ struct WebView: UIViewRepresentable {
           var center = normalizeLatLng(entry.map.getCenter());
           var zoom = Number(entry.map.getZoom());
           if (center && isNumber(zoom)) {
-            var layers = collectLayers(entry.map);
-            state = {
-              center: center,
-              zoom: zoom,
-              markers: layers.markers,
-              paths: layers.paths
-            };
+            if (entry.kind === 'maplibre') {
+              // Zoom MapLibre berbasis tile 512px, Leaflet/native
+              // 256px: skala yang sama adalah zoom Leaflet =
+              // zoom MapLibre + 1.
+              var zoomLeaflet = zoom + 1;
+              var ml = collectMapLibre(entry, center, zoomLeaflet);
+              state = {
+                center: center,
+                zoom: zoomLeaflet,
+                markers: ml.markers,
+                paths: ml.paths
+              };
+            } else {
+              var layers = collectLayers(entry.map);
+              state = {
+                center: center,
+                zoom: zoom,
+                markers: layers.markers,
+                paths: layers.paths
+              };
+            }
           }
         }
         if (!state && el.tagName === 'IFRAME') {
@@ -5809,6 +6240,8 @@ struct WebView: UIViewRepresentable {
           return;
         }
         el.classList.add('semoga-native-map');
+        entry.lastCenter = state.center;
+        entry.lastZoom = state.zoom;
         var message = {
           action: 'upsert',
           id: entry.id,
@@ -5822,6 +6255,7 @@ struct WebView: UIViewRepresentable {
           zoom: state.zoom,
           markers: state.markers,
           paths: state.paths,
+          holes: collectHoles(entry, rect, visible.clipRect),
           dark: isDarkPage()
         };
         var serialized = JSON.stringify(message);
@@ -5852,7 +6286,7 @@ struct WebView: UIViewRepresentable {
         }
       }
 
-      function register(el, map) {
+      function register(el, map, kind) {
         if (!el || el.nodeType !== 1) { return null; }
         ensureStyle();
         var id = el.getAttribute('data-semoga-native-map-id');
@@ -5867,17 +6301,30 @@ struct WebView: UIViewRepresentable {
             id: id,
             el: el,
             map: map || null,
+            kind: kind || '',
+            lastCenter: null,
+            lastZoom: 15,
             lastSent: '',
             lastVisible: false,
             suppressUntil: 0
           };
           entries[id] = entry;
         }
+        if (kind && !entry.kind) { entry.kind = kind; }
         if (map && entry.map !== map) {
           entry.map = map;
+          if (kind) { entry.kind = kind; }
           entry.lastSent = '';
           if (typeof map.on === 'function') {
-            map.on('moveend zoomend layeradd layerremove resize', scheduleSync);
+            if (entry.kind === 'maplibre') {
+              ['moveend', 'zoomend', 'resize', 'load',
+               'sourcedata', 'styledata'].forEach(function (name) {
+                try { map.on(name, scheduleSync); } catch (e) {}
+              });
+            } else {
+              map.on('moveend zoomend layeradd layerremove resize',
+                scheduleSync);
+            }
           }
         }
         return entry;
@@ -5886,12 +6333,35 @@ struct WebView: UIViewRepresentable {
       function discover() {
         var containers = document.querySelectorAll('.leaflet-container');
         for (var i = 0; i < containers.length; i++) {
-          register(containers[i], null);
+          register(containers[i], null, 'leaflet');
+        }
+        // MapLibre Kunjungan: #sales-map (.maplibregl-map sesudah
+        // instance dibuat). Instance global salesMap dipakai
+        // bila tangkapan konstruktor terlewat (mis. PJAX).
+        var mlContainers = document.querySelectorAll(
+          '.maplibregl-map, #sales-map');
+        for (var m = 0; m < mlContainers.length; m++) {
+          var mlMap = null;
+          try {
+            if (window.salesMap &&
+                typeof window.salesMap.getContainer === 'function' &&
+                window.salesMap.getContainer() === mlContainers[m]) {
+              mlMap = window.salesMap;
+            }
+          } catch (e) {}
+          register(mlContainers[m], mlMap, 'maplibre');
+        }
+        // Trip kurir Leaflet: #liveMap, #trip-map (biasanya sudah
+        // .leaflet-container, ini jaring pengaman sebelum init).
+        var tripContainers = document.querySelectorAll(
+          '#liveMap, #trip-map');
+        for (var t = 0; t < tripContainers.length; t++) {
+          register(tripContainers[t], null, 'leaflet');
         }
         var frames = document.querySelectorAll(
           'iframe[src*="openstreetmap"]');
         for (var j = 0; j < frames.length; j++) {
-          register(frames[j], null);
+          register(frames[j], null, 'iframe');
         }
       }
 
@@ -5917,7 +6387,7 @@ struct WebView: UIViewRepresentable {
               el = map.getContainer();
             }
             if (el) {
-              register(el, map);
+              register(el, map, 'leaflet');
               setTimeout(scheduleSync, 0);
               setTimeout(scheduleSync, 300);
             }
@@ -5942,6 +6412,82 @@ struct WebView: UIViewRepresentable {
         });
       } catch (e) {}
 
+      function wrapMapLibre(gl) {
+        if (!gl || typeof gl.Map !== 'function' ||
+            gl.__semogaNativeMapWrapped) {
+          return gl;
+        }
+        try {
+          Object.defineProperty(gl, '__semogaNativeMapWrapped', {
+            value: true, configurable: true
+          });
+        } catch (e) {
+          gl.__semogaNativeMapWrapped = true;
+        }
+        var OriginalMap = gl.Map;
+        function WrappedMap(options) {
+          var map = new OriginalMap(options);
+          try {
+            var el = typeof map.getContainer === 'function'
+              ? map.getContainer() : null;
+            if (!el && options && options.container) {
+              el = typeof options.container === 'string'
+                ? document.getElementById(options.container)
+                : options.container;
+            }
+            if (el) {
+              register(el, map, 'maplibre');
+              setTimeout(scheduleSync, 0);
+              setTimeout(scheduleSync, 300);
+              setTimeout(scheduleSync, 1000);
+            }
+          } catch (e) {}
+          return map;
+        }
+        WrappedMap.prototype = OriginalMap.prototype;
+        Object.keys(OriginalMap).forEach(function (key) {
+          WrappedMap[key] = OriginalMap[key];
+        });
+        gl.Map = WrappedMap;
+        if (typeof gl.Marker === 'function') {
+          var OriginalMarker = gl.Marker;
+          function WrappedMarker(options) {
+            var marker = new OriginalMarker(options);
+            try {
+              var element = typeof marker.getElement === 'function'
+                ? marker.getElement()
+                : (options && options.element) || null;
+              capturedMarkers.push({ marker: marker, element: element });
+              if (capturedMarkers.length > 500) {
+                capturedMarkers.splice(0,
+                  capturedMarkers.length - 500);
+              }
+              setTimeout(scheduleSync, 0);
+            } catch (e) {}
+            return marker;
+          }
+          WrappedMarker.prototype = OriginalMarker.prototype;
+          Object.keys(OriginalMarker).forEach(function (key) {
+            WrappedMarker[key] = OriginalMarker[key];
+          });
+          gl.Marker = WrappedMarker;
+        }
+        return gl;
+      }
+
+      // Tangkap MapLibre saat dimuat webapp, sebelum salesMap
+      // dibuat, sama seperti Leaflet di atas.
+      var currentGL = window.maplibregl;
+      if (currentGL) { wrapMapLibre(currentGL); }
+      try {
+        Object.defineProperty(window, 'maplibregl', {
+          configurable: true,
+          enumerable: true,
+          get: function () { return currentGL; },
+          set: function (value) { currentGL = wrapMapLibre(value); }
+        });
+      } catch (e) {}
+
       // Peristiwa dari peta native: ketukan (pilih lokasi) dan geser/zoom.
       // Diteruskan ke Leaflet sebagai klik/move webapp sendiri, jadi
       // handler webapp (isi koordinat, pindah marker) tetap yang bekerja.
@@ -5951,7 +6497,61 @@ struct WebView: UIViewRepresentable {
         entry.suppressUntil = Date.now() + 900;
         var point = { lat: Number(lat), lng: Number(lng) };
         try {
-          if (entry.map) {
+          if (entry.map && entry.kind === 'maplibre') {
+            if (type === 'tap') {
+              // Ketukan tepat di marker pelanggan: klik elemen
+              // marker aslinya supaya handler webapp (buka detail
+              // toko/popup) tetap yang bekerja.
+              var tappedMarker = null;
+              if (entry.lastCenter) {
+                var mapRect = entry.el.getBoundingClientRect();
+                var cWorld = latLngToWorld(entry.lastCenter,
+                  entry.lastZoom || 15);
+                var pWorld = latLngToWorld(point,
+                  entry.lastZoom || 15);
+                var tapX = mapRect.left + mapRect.width / 2 +
+                  (pWorld.x - cWorld.x);
+                var tapY = mapRect.top + mapRect.height / 2 +
+                  (pWorld.y - cWorld.y);
+                var markerEls = entry.el.querySelectorAll(
+                  '.customer-map-marker, .user-location-marker, ' +
+                  '.maplibregl-marker');
+                for (var mi = 0; mi < markerEls.length; mi++) {
+                  var mr = markerEls[mi].getBoundingClientRect();
+                  if (tapX >= mr.left - 8 && tapX <= mr.right + 8 &&
+                      tapY >= mr.top - 8 && tapY <= mr.bottom + 8) {
+                    tappedMarker = markerEls[mi];
+                    break;
+                  }
+                }
+              }
+              if (tappedMarker) {
+                tappedMarker.dispatchEvent(new MouseEvent('click', {
+                  bubbles: true, cancelable: true
+                }));
+              } else if (typeof entry.map.fire === 'function') {
+                var pointPx = null;
+                try {
+                  pointPx = typeof entry.map.project === 'function'
+                    ? entry.map.project([point.lng, point.lat]) : null;
+                } catch (e) {}
+                entry.map.fire('click', {
+                  lngLat: { lng: point.lng, lat: point.lat },
+                  point: pointPx,
+                  originalEvent: null
+                });
+              }
+            } else if (type === 'region' &&
+                       typeof entry.map.jumpTo === 'function') {
+              // Zoom native (basis 256px) kembali ke zoom
+              // MapLibre (basis 512px): kurang 1.
+              entry.map.jumpTo({
+                center: [point.lng, point.lat],
+                zoom: isNumber(Number(zoom))
+                  ? Number(zoom) - 1 : entry.map.getZoom()
+              });
+            }
+          } else if (entry.map) {
             var latlng = window.L && typeof window.L.latLng === 'function'
               ? window.L.latLng(point.lat, point.lng) : point;
             if (type === 'tap' && typeof entry.map.fire === 'function') {
@@ -6023,15 +6623,41 @@ struct WebView: UIViewRepresentable {
         var observer = new MutationObserver(function (mutations) {
           // Halaman tanpa peta (POS dsb) tidak dibebani: hanya bereaksi
           // bila peta sudah terdaftar atau node peta baru muncul.
-          if (Object.keys(entries).length) { scheduleSync(); return; }
+          if (Object.keys(entries).length) {
+            // Hanya mutasi di dalam kontainer peta atau node
+            // modal/backdrop (visibilitas) yang relevan; gerak
+            // peta sendiri tertangkap peristiwa Leaflet + scroll.
+            for (var k = 0; k < mutations.length; k++) {
+              var mt = mutations[k].target;
+              if (mt && mt.closest &&
+                  mt.closest('.leaflet-container, .maplibregl-map, #sales-map')) {
+                scheduleSync();
+                return;
+              }
+              var added2 = mutations[k].addedNodes;
+              for (var q = 0; q < added2.length; q++) {
+                var an = added2[q];
+                if (an.nodeType === 1 &&
+                    /modal|backdrop|dialog/i.test(
+                      (an.className &&
+                       an.className.toString()) || '')) {
+                  scheduleSync();
+                  return;
+                }
+              }
+            }
+            return;
+          }
           for (var i = 0; i < mutations.length; i++) {
             var added = mutations[i].addedNodes;
             for (var j = 0; j < added.length; j++) {
               var node = added[j];
               if (node.nodeType === 1 &&
                   (node.classList.contains('leaflet-container') ||
+                   node.classList.contains('maplibregl-map') ||
+                   node.id === 'sales-map' ||
                    (node.querySelector &&
-                    node.querySelector('.leaflet-container, iframe[src*="openstreetmap"]')))) {
+                    node.querySelector('.leaflet-container, .maplibregl-map, #sales-map, #liveMap, #trip-map, iframe[src*="openstreetmap"]')))) {
                 scheduleSync();
                 return;
               }
@@ -6042,7 +6668,19 @@ struct WebView: UIViewRepresentable {
           childList: true, subtree: true
         });
       }
-      setInterval(function () { syncAll(false); }, 700);
+      setInterval(function () {
+        // Optimisasi v1.1.38: halaman tanpa peta tidak
+        // dipindai berkala; mutasi node peta baru tetap
+        // tertangkap observer di atas.
+        if (!Object.keys(entries).length &&
+            !document.querySelector(
+              '.leaflet-container, .maplibregl-map, #sales-map, ' +
+              '#liveMap, #trip-map, ' +
+              'iframe[src*="openstreetmap"]')) {
+          return;
+        }
+        syncAll(false);
+      }, 700);
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', scheduleSync);
       } else {
@@ -6726,8 +7364,6 @@ struct WebView: UIViewRepresentable {
             }
             state.keyboardOpen =
                 (body["keyboardOpen"] as? NSNumber)?.boolValue ?? false
-            state.scrollHidden =
-                (body["scrollHidden"] as? NSNumber)?.boolValue ?? false
             state.scannerOpen =
                 (body["scannerOpen"] as? NSNumber)?.boolValue ?? false
             DispatchQueue.main.async { [weak self] in

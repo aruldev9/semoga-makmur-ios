@@ -3,20 +3,26 @@ import UIKit
 import WebKit
 
 /// Peta native Apple Maps (MapKit) sebagai overlay di atas kontainer
-/// peta Leaflet/OpenStreetMap webapp (v1.1.28).
+/// peta webapp (v1.1.28 Leaflet, v1.1.40 MapLibre Kunjungan).
 ///
 /// Webapp tetap apa adanya: bridge JS (nativeMapBridgeScript di
-/// WebView.swift) mendeteksi kontainer `.leaflet-container` (kunjungan,
-/// trip kurir, dan modul peta lain), menyembunyikan tile OSM-nya, lalu
-/// mengirim posisi/ukuran kontainer, pusat, zoom, marker, dan
-/// polyline/polygon/circle ke sini. MKMapView ditaruh persis di
-/// posisi/ukuran yang sama (dipotong area klip viewport/navigasi
-/// bawah), jadi UI webapp tidak berubah — hanya petanya yang native.
+/// WebView.swift) mendeteksi kontainer `.leaflet-container` (trip
+/// kurir #liveMap/#trip-map dan modul lain) dan MapLibre
+/// `#sales-map`/`.maplibregl-map` (Kunjungan), menyembunyikan
+/// tile/canvas web-nya, lalu mengirim posisi/ukuran kontainer,
+/// pusat, zoom, marker, polyline/polygon/circle, dan lubang
+/// (holes) tombol HTML di atas peta ke sini. MKMapView ditaruh
+/// persis di posisi/ukuran yang sama (dipotong area klip
+/// viewport dan di atas kapsul navbar bawah native), jadi UI
+/// webapp tidak berubah — hanya petanya yang native. Lubang
+/// dilubangi dari mask overlay dan sentuhannya diteruskan ke
+/// webview, jadi tombol HTML (mis. "Rute Kunjungan") tetap
+/// terlihat dan bisa diklik.
 ///
 /// Geser/zoom/ketuk di peta native dikembalikan ke webapp sebagai
-/// peristiwa klik/move Leaflet, jadi handler webapp (pilih lokasi,
-/// isi koordinat, pindah marker) tetap yang bekerja. Tidak ada
-/// koordinat yang disimpan aplikasi.
+/// peristiwa klik/move Leaflet/MapLibre, jadi handler webapp
+/// (pilih lokasi, isi koordinat, klik marker) tetap yang bekerja.
+/// Tidak ada koordinat yang disimpan aplikasi.
 final class NativeMapOverlayManager {
     weak var webView: WKWebView?
     private var overlays: [String: NativeMapOverlay] = [:]
@@ -124,17 +130,38 @@ final class NativeMapOverlayManager {
 private final class NativeMapAnnotation: NSObject, MKAnnotation {
     let coordinate: CLLocationCoordinate2D
     let title: String?
+    /// "customer" (marker pelanggan Kunjungan), "user" (lokasi
+    /// pengguna), atau kosong (marker generik).
+    let kind: String
 
-    init(coordinate: CLLocationCoordinate2D, title: String?) {
+    init(coordinate: CLLocationCoordinate2D, title: String?,
+         kind: String = "") {
         self.coordinate = coordinate
         self.title = title
+        self.kind = kind
+    }
+}
+
+/// Kontainer overlay dengan lubang untuk tombol HTML webapp di
+/// atas peta (v1.1.40): titik di dalam lubang tidak ditangkap
+/// overlay, sentuhannya jatuh ke webview di bawahnya sehingga
+/// tombol (mis. "Rute Kunjungan") tetap bisa diklik.
+private final class NativeMapContainerView: UIView {
+    var holeRects: [CGRect] = []
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?)
+        -> UIView? {
+        for hole in holeRects where hole.contains(point) {
+            return nil
+        }
+        return super.hitTest(point, with: event)
     }
 }
 
 private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
     UIGestureRecognizerDelegate {
     let id: String
-    let container = UIView()
+    let container = NativeMapContainerView()
     private let mapView = MKMapView()
     var onEvent: ((String, CLLocationCoordinate2D, Double) -> Void)?
 
@@ -197,6 +224,15 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
                                width: rect.width, height: rect.height)
         let radius = (body["borderRadius"] as? NSNumber)?.doubleValue ?? 0
         container.layer.cornerRadius = CGFloat(min(max(radius, 0), 24))
+        applyHoles(body["holes"], clipRect: clipRect,
+                   cornerRadius: container.layer.cornerRadius)
+        // Logo/atribusi MapKit digeser masuk area yang terlihat
+        // (di atas kapsul navbar), bukan tertutup klip bawah.
+        mapView.layoutMargins = UIEdgeInsets(
+            top: max(0, clipRect.minY - rect.minY),
+            left: max(0, clipRect.minX - rect.minX),
+            bottom: max(0, rect.maxY - clipRect.maxY),
+            right: max(0, rect.maxX - clipRect.maxX))
         let dark = (body["dark"] as? NSNumber)?.boolValue ?? false
         mapView.overrideUserInterfaceStyle = dark ? .dark : .light
 
@@ -204,6 +240,43 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
         applyRegion(center: center, zoom: zoom, size: rect.size)
         applyMarkers(body["markers"])
         applyPaths(body["paths"])
+    }
+
+    /// Lubang tombol HTML (koordinat viewport dari JS) diubah ke
+    /// koordinat kontainer, lalu mask overlay dilubangi di situ
+    /// (even-odd) dan hitTest melewatkannya ke webview.
+    private func applyHoles(_ value: Any?, clipRect: CGRect,
+                            cornerRadius: CGFloat) {
+        let list = value as? [[String: Any]] ?? []
+        var holes: [(rect: CGRect, radius: CGFloat)] = []
+        for item in list {
+            guard let hole = NativeMapOverlayManager.rect(item) else {
+                continue
+            }
+            let local = hole.offsetBy(dx: -clipRect.origin.x,
+                                      dy: -clipRect.origin.y)
+                .intersection(container.bounds)
+            guard local.width >= 16, local.height >= 12 else { continue }
+            let holeRadius = (item["borderRadius"] as? NSNumber)?
+                .doubleValue ?? 0
+            holes.append((local, CGFloat(min(max(holeRadius, 0), 28))))
+        }
+        container.holeRects = holes.map { $0.rect }
+        guard !holes.isEmpty else {
+            container.layer.mask = nil
+            return
+        }
+        let path = UIBezierPath(
+            roundedRect: container.bounds,
+            cornerRadius: cornerRadius)
+        for hole in holes {
+            path.append(UIBezierPath(
+                roundedRect: hole.rect, cornerRadius: hole.radius))
+        }
+        let mask = CAShapeLayer()
+        mask.path = path.cgPath
+        mask.fillRule = .evenOdd
+        container.layer.mask = mask
     }
 
     private func applyRegion(center: CLLocationCoordinate2D, zoom: Double,
@@ -236,7 +309,7 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
         let signature = list.map { item in
             let lat = (item["lat"] as? NSNumber)?.doubleValue ?? 0
             let lng = (item["lng"] as? NSNumber)?.doubleValue ?? 0
-            return "\(lat),\(lng),\(item["title"] as? String ?? "")"
+            return "\(lat),\(lng),\(item["title"] as? String ?? ""),\(item["kind"] as? String ?? "")"
         }.joined(separator: ";")
         guard signature != markersSignature else { return }
         markersSignature = signature
@@ -248,7 +321,8 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
             let title = (item["title"] as? String) ?? ""
             return NativeMapAnnotation(
                 coordinate: coordinate,
-                title: title.isEmpty ? nil : title)
+                title: title.isEmpty ? nil : title,
+                kind: item["kind"] as? String ?? "")
         }
         mapView.addAnnotations(annotations)
     }
@@ -273,17 +347,49 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
                 let points = (item["points"] as? [[String: Any]] ?? [])
                     .compactMap { NativeMapOverlayManager.coordinate($0) }
                 guard points.count >= 2 else { continue }
+                let color = Self.color(item["color"] as? String)
                 if item["type"] as? String == "polygon" {
-                    mapView.addOverlay(MKPolygon(
-                        coordinates: points, count: points.count))
+                    let polygon = MKPolygon(
+                        coordinates: points, count: points.count)
+                    polygon.title = color
+                    mapView.addOverlay(polygon)
                 } else {
-                    mapView.addOverlay(MKPolyline(
-                        coordinates: points, count: points.count))
+                    let polyline = MKPolyline(
+                        coordinates: points, count: points.count)
+                    polyline.title = color
+                    mapView.addOverlay(polyline)
                 }
             default:
                 break
             }
         }
+    }
+
+    /// Warna garis rute dari webapp (paint line-color layer
+    /// route-line MapLibre) diteruskan apa adanya bila hex valid.
+    private static func color(_ value: String?) -> String? {
+        guard let value = value, value.hasPrefix("#"),
+              value.count == 7 || value.count == 4 else { return nil }
+        return value
+    }
+
+    private static func uiColor(_ hex: String?) -> UIColor {
+        guard let hex = hex, hex.hasPrefix("#") else {
+            return .systemBlue
+        }
+        var digits = String(hex.dropFirst())
+        if digits.count == 3 {
+            digits = digits.map { "\($0)\($0)" }.joined()
+        }
+        guard digits.count == 6,
+              let value = UInt64(digits, radix: 16) else {
+            return .systemBlue
+        }
+        return UIColor(
+            red: CGFloat((value >> 16) & 0xFF) / 255,
+            green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255,
+            alpha: 1)
     }
 
     @objc private func handleUserGesture(_ gesture: UIGestureRecognizer) {
@@ -330,14 +436,33 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation)
         -> MKAnnotationView? {
-        guard annotation is NativeMapAnnotation else { return nil }
-        let identifier = "semoga-native-map-pin"
+        guard let pin = annotation as? NativeMapAnnotation else {
+            return nil
+        }
+        let identifier = "semoga-native-map-pin-\(pin.kind)"
         let view = mapView.dequeueReusableAnnotationView(
             withIdentifier: identifier) as? MKMarkerAnnotationView
             ?? MKMarkerAnnotationView(annotation: annotation,
                                       reuseIdentifier: identifier)
         view.annotation = annotation
         view.canShowCallout = annotation.title != nil
+        switch pin.kind {
+        case "customer":
+            // Marker pelanggan Kunjungan: pin merah toko seperti
+            // marker DOM webapp.
+            view.markerTintColor = .systemRed
+            view.glyphImage = UIImage(systemName: "storefront.fill")
+            view.displayPriority = .required
+        case "user":
+            // Lokasi pengguna: titik biru seperti marker DOM.
+            view.markerTintColor = .systemBlue
+            view.glyphImage = UIImage(systemName: "location.fill")
+            view.displayPriority = .required
+        default:
+            view.markerTintColor = .systemRed
+            view.glyphImage = nil
+            view.displayPriority = .defaultHigh
+        }
         return view
     }
 
@@ -352,15 +477,18 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
         }
         if let polygon = overlay as? MKPolygon {
             let renderer = MKPolygonRenderer(polygon: polygon)
-            renderer.strokeColor = UIColor.systemBlue
-            renderer.fillColor = UIColor.systemBlue.withAlphaComponent(0.15)
+            let color = Self.uiColor(polygon.title)
+            renderer.strokeColor = color
+            renderer.fillColor = color.withAlphaComponent(0.15)
             renderer.lineWidth = 2
             return renderer
         }
         if let polyline = overlay as? MKPolyline {
             let renderer = MKPolylineRenderer(polyline: polyline)
-            renderer.strokeColor = UIColor.systemBlue
-            renderer.lineWidth = 3
+            renderer.strokeColor = Self.uiColor(polyline.title)
+            renderer.lineWidth = 4
+            renderer.lineCap = .round
+            renderer.lineJoin = .round
             return renderer
         }
         return MKOverlayRenderer(overlay: overlay)
