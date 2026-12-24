@@ -8001,6 +8001,7 @@ struct WebView: UIViewRepresentable {
         // MARK: Kamera foto native
         private var photoCameraPresented = false
         private var didWarmCameraDaemon = false
+        private var pendingLoginTransition = false
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
         private var warmedPhotoCamera: NativePhotoCameraViewController?
@@ -8153,15 +8154,17 @@ struct WebView: UIViewRepresentable {
                 // dipertahankan lalu judul/aksi berganti fade ke
                 // header mobile native halaman tujuan, tanpa
                 // kedip hilang-muncul.
-                // Jangan ubah headerState ke .login di decidePolicyFor (v1.1.76):
-                // saat tombol logout ditekan, mengubah layout sebelum halaman login
-                // benar-benar dimuat membuat header dan halaman lama langsung melompat
-                // ke atas menabrak status bar. Biarkan headerBridgeScript pada halaman
-                // login yang melaporkan layout .login saat DOMContentLoaded.
+                // Transisi logout/login mulus (v1.1.78): tahan snapshot,
+                // header, dan navbar sampai halaman login benar-benar siap
+                // (headerBridgeScript melaporkan .login), lalu crossfade
+                // bersamaan — tidak ada lompatan ke atas saat logout ditekan.
                 if path.contains("login") || path.contains("/auth")
+                    || path.contains("logout") || path.contains("signout")
                     || path.contains("/pin") || path.contains("pin_lock")
                     || path.contains("lockscreen") {
-                    onBottomBarState(NativeBottomBarState())
+                    pendingLoginTransition = true
+                    shouldSnapshotNextNavigation = false
+                    showSnapshotOverlay(of: webView, isReload: false)
                 }
             }
 
@@ -8207,7 +8210,7 @@ struct WebView: UIViewRepresentable {
             // masih kosong putih menunggu render/data, persis
             // laporan pengguna. Snapshot reload ditahan sampai
             // didFinish + pemeriksaan kesiapan konten.
-            if snapshotOverlay != nil, !snapshotIsReload {
+            if snapshotOverlay != nil, !snapshotIsReload, !pendingLoginTransition {
                 snapshotTimeout?.cancel()
                 let fade = DispatchWorkItem { [weak self] in
                     self?.fadeOutSnapshotOverlay()
@@ -8233,6 +8236,7 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             hasLoadedPage = true
+            pendingLoginTransition = false
             if snapshotOverlay != nil, snapshotIsReload {
                 // Halaman baru selesai dimuat, tapi belum tentu
                 // sudah ter-render/berisi (data bisa menyusul
@@ -8890,7 +8894,15 @@ struct WebView: UIViewRepresentable {
                 }
             }
             DispatchQueue.main.async { [weak self] in
-                self?.onHeaderState(state)
+                guard let self = self else { return }
+                if state.layout == .login {
+                    self.onBottomBarState(NativeBottomBarState())
+                }
+                self.onHeaderState(state)
+                if state.layout == .login && self.pendingLoginTransition {
+                    self.pendingLoginTransition = false
+                    self.fadeOutSnapshotOverlay()
+                }
             }
         }
 
