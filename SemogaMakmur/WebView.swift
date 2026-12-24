@@ -3141,21 +3141,22 @@ struct WebView: UIViewRepresentable {
       // (sessionActive). Bila native tidak mengakui tampil dalam
       // 2,5 detik, sesi direset dan dibuka ulang sekali.
       // Continuous hanya modul yang memang butuh scan beruntun
-      // (v1.1.89, arahan pengguna): POS tambah barang, Scan Out,
-      // dan Sortir Pengiriman (halaman /scanout yang sama) —
-      // kamera tetap terbuka, keluar hanya lewat X, seperti
+      // (v1.1.89/v1.1.91, arahan pengguna): POS tambah barang,
+      // Penawaran (taking order), Scan Out, dan Sortir Pengiriman
+      // — kamera tetap terbuka, keluar hanya lewat X, seperti
       // scanner pada umumnya. Modul scanner lain sekali scan
       // langsung keluar seperti semula.
       function isContinuousScannerContext() {
         var path = ((window.location && window.location.pathname) || '')
           .toLowerCase();
-        if (/(^|\\/)(scanout|pos)(\\/|$)/.test(path)) { return true; }
+        if (/(^|\\/)(scanout|pos|quotation)(\\/|$)/.test(path)) { return true; }
         var headings = document.querySelectorAll('h1, h2, h3');
         for (var i = 0; i < headings.length; i++) {
           var text = (headings[i].textContent || '').toLowerCase();
           if (text.indexOf('sortir pengiriman') !== -1 ||
               text.indexOf('scanner scan out') !== -1 ||
-              text.indexOf('pusat penjualan') !== -1) {
+              text.indexOf('pusat penjualan') !== -1 ||
+              text.indexOf('penawaran') !== -1) {
             return true;
           }
         }
