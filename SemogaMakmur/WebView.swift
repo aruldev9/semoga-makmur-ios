@@ -220,6 +220,9 @@ struct WebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         // Geser dari tepi kiri untuk kembali, seperti Safari.
         webView.allowsBackForwardNavigationGestures = true
+        // Matikan preview link tekan-lama Safari (v1.1.82) agar menekan lama
+        // ikon atau menu tidak pernah memunculkan URL sumber aplikasi.
+        webView.allowsLinkPreview = false
 
         // Full-screen sungguhan: jangan sesuaikan inset konten/indikator
         // scroll secara otomatis. Webapp yang iOS-aware menangani
@@ -400,7 +403,20 @@ struct WebView: UIViewRepresentable {
     /// yang benar, layout memakai lebar default 980px dan teks kekecilan.
     private static let viewportGuardScript = """
     (function () {
+      function installTouchCalloutLock() {
+        if (document.getElementById('semoga-touch-callout-lock')) { return; }
+        var st = document.createElement('style');
+        st.id = 'semoga-touch-callout-lock';
+        st.textContent = [
+          'html, body { -webkit-touch-callout: none !important; -webkit-tap-highlight-color: transparent !important; }',
+          'a, button, [role="button"], nav, header, img, .btn, .nav-link, .dash-shortcut, .menu-card, .mobile-nav-item { -webkit-touch-callout: none !important; -webkit-user-select: none !important; user-select: none !important; }',
+          'input, textarea, select, [contenteditable="true"] { -webkit-user-select: text !important; user-select: text !important; }'
+        ].join('\\n');
+        (document.head || document.documentElement).appendChild(st);
+      }
+      installTouchCalloutLock();
       function fix() {
+        installTouchCalloutLock();
         var m = document.querySelector('meta[name="viewport"]');
         if (!m) {
           m = document.createElement('meta');
@@ -8501,6 +8517,14 @@ struct WebView: UIViewRepresentable {
 
         // MARK: - Dialog JavaScript (alert/confirm/prompt)
         // Tanpa ini, alert() dan confirm() dari webapp tidak akan muncul sama sekali.
+
+        func webView(_ webView: WKWebView,
+                     contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                     completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+            // Matikan menu konteks tekan-lama pada link/gambar agar
+            // tidak pernah menampilkan preview URL sumber webapp (v1.1.82).
+            completionHandler(nil)
+        }
 
         func webView(_ webView: WKWebView,
                      runJavaScriptAlertPanelWithMessage message: String,
