@@ -79,6 +79,7 @@ SemogaMakmur/
   ContentView.swift             Layar utama, header native, layar error
   WebView.swift                 WKWebView + bridge lokasi/scanner/tema/header/menu bawah, transisi halaman
   NativeHeaderView.swift        Header native (logo, lonceng, avatar)
+  NativeBottomBarView.swift     Navbar bawah native kapsul melayang (Home/Absen/Scan/Dropship/Resi)
   NativeScannerView.swift       Scanner barcode/QR native (AVFoundation)
   NativePhotoCameraView.swift   Kamera foto native (AVCapturePhotoOutput)
   AppSettings.swift             Alamat server (UserDefaults)
@@ -807,3 +808,30 @@ SemogaMakmur/
   semula. Tanpa form yang fokus tidak ada yang diubah. Scanner,
   kamera foto, printer Bluetooth, Face ID, peta, header, dan
   viewport tidak diubah.
+
+## Perbaikan v1.1.30
+
+- **Navbar bawah native**: navbar bawah webapp
+  Home/Absen/Scan/Dropship/Resi sekarang digambar **native**
+  meniru cara Shisen iOS — kapsul melayang membulat dibungkus
+  `VStack { Spacer(); ... }.ignoresSafeArea(edges: .bottom)`,
+  rapat 14pt dari tepi fisik bawah mengikuti lengkungan layar
+  iPhone, auto-hide saat scroll ke bawah dan muncul lagi saat
+  scroll ke atas/berhenti. Desainnya tetap desain web: kapsul
+  putih (navy di mode gelap mengikuti tema halaman), ikon +
+  label abu, menu aktif biru; ikon SF Symbols yang paling mirip
+  ikon web (house, clock, barcode.viewfinder, camera, printer).
+- Navbar native hanya tampil di halaman yang webapp-nya punya
+  navbar bawah (bukan login/PIN/pengaturan server); navbar web
+  disembunyikan dan padding bawah halaman disamakan ke ruang
+  kapsul native supaya konten tidak tertutup dan halaman tidak
+  memanjang. Navbar web yang sedang disembunyikan webapp
+  sendiri (keluhan dashboard: navbar malah hilang) tetap
+  terdeteksi dari strukturnya.
+- Ketuk menu menjalankan navigasi webapp yang sebenarnya (klik
+  tautan navbar web dari DOM, termasuk Scan membuka /scanout);
+  status aktif sinkron dari URL/halaman saat ini.
+- Sembunyi saat keyboard/form terbuka dan muncul lagi
+  sesudahnya, menggantikan perilaku v1.1.29. Scanner, kamera
+  foto, printer Bluetooth, Face ID, peta, header, dan viewport
+  tidak diubah.
