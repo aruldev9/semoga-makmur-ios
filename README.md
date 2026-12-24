@@ -1007,3 +1007,81 @@ SemogaMakmur/
   menggelapkan strip. Header native, navbar bawah, scanner,
   kamera foto, printer Bluetooth, Face ID, peta, dan keyboard
   tidak diubah.
+
+## Perbaikan v1.1.38
+
+- **Pill navbar gaya Shisen**: item aktif navbar bawah native
+  sekarang punya latar pill besar membulat memenuhi tinggi
+  kapsul (oval lebar di belakang ikon+label aktif, seperti
+  navbar Shisen), bukan pill kecil di belakang ikon saja.
+  Desainnya tetap desain web WMS: terang kapsul putih, pill
+  aktif biru muda #E4EFFF, ikon/teks aktif biru #1977F2; gelap
+  kapsul navy #0F1D3A, pill aktif biru lebih terang. Perpindahan
+  pill antar menu beranimasi mulus (matchedGeometryEffect +
+  spring). Menu tetap dinamis per role.
+- **Optimisasi kecepatan** (perilaku tidak berubah): observer
+  tema/modal hanya bereaksi pada mutasi yang menyangkut
+  tema/modal/backdrop (heartbeat stok/harga POS tidak lagi
+  memicu pemindaian modal penuh) dan observasi html/body yang
+  dobel dihapus; deteksi navbar memakai tanda tangan menu —
+  detak berkala tanpa perubahan melewati kerja berat
+  (markSpacers/protectBottomBars/buildItems), pemindaian modal
+  scanner di-cache 400ms, observer navbar hanya mutasi
+  navbar/cart, dan scheduleDetect jadi throttle (mutasi
+  beruntun tidak menunda deteksi tanpa batas); observer header
+  awal digabung per frame; prefetch persis menu navbar role
+  yang login (bukan daftar label tetap); peta tidak dipindai
+  berkala di halaman tanpa peta dan observer peta hanya mutasi
+  kontainer peta/modal; pemindaian popup hasil foto dropship
+  dilewati bila tidak ada modal terbuka. Scanner, kamera foto,
+  printer Bluetooth, Face ID, peta, header, keyboard, dan
+  modal tidak diubah perilakunya.
+
+## Perbaikan v1.1.39
+
+- **Auto-hide navbar saat scroll dimatikan**: kapsul navbar
+  bawah native sekarang tetap tampil saat scroll ke bawah
+  maupun ke atas, atas permintaan pengguna. Seluruh jalur
+  `scrollHidden` dihapus dari bridge JS (variabel, listener
+  scroll dokumen, timer idle, field pesan) dan dari native
+  (state `scrollHidden`, parse handler, syarat tampil).
+  Kapsul hanya sembunyi saat keyboard/form terbuka dan saat
+  scanner benar-benar terbuka, seperti sebelumnya, dan muncul
+  lagi sesudahnya. Scanner, kamera foto, printer Bluetooth,
+  Face ID, peta, header, keyboard, dan modal tidak diubah.
+
+## Perbaikan v1.1.40
+
+- **Peta Kunjungan jadi Apple Maps native**: peta kunjungan
+  mobile webapp ternyata memakai MapLibre GL v4, bukan Leaflet
+  (kontainer `#sales-map` di `#map-view-container`, instance
+  `salesMap = new maplibregl.Map(...)`), jadi bridge peta
+  v1.1.28 yang hanya kenal Leaflet tidak pernah menggantinya.
+  Bridge sekarang mendeteksi MapLibre (`.maplibregl-map` /
+  `#sales-map`, instance ditangkap saat `window.maplibregl`
+  dimuat, cadangan global `salesMap`) selain Leaflet trip
+  kurir (`#liveMap`, `#trip-map`). Pusat/zoom disinkron
+  (zoom MapLibre basis tile 512px dikonversi ke basis 256px
+  native), marker pelanggan `.customer-map-marker` jadi pin
+  merah toko dan lokasi pengguna `.user-location-marker`
+  jadi pin biru (koordinat dari instance
+  `maplibregl.Marker` tertangkap, cadangan proyeksi DOM),
+  garis rute GeoJSON source `route` / layer `route-line`
+  digambar dengan warna garis webapp. Ketuk marker pelanggan
+  mengklik elemen marker aslinya, ketuk peta diteruskan
+  sebagai klik MapLibre (`lngLat`), geser/zoom native
+  kembali lewat `jumpTo`.
+- **Tombol "Rute Kunjungan" tetap bisa diklik**: tombol HTML
+  `#map-route-calc-btn` (dan tombol/popup HTML lain di atas
+  peta) dikirim sebagai lubang (holes) overlay — mask
+  MKMapView dilubangi di rect tombol dan sentuhannya jatuh
+  ke webview. Kontrol zoom/kompas/lokasi/attribution bawaan
+  Leaflet/MapLibre disembunyikan (zoom/geser lewat peta
+  native, attribution dari MapKit).
+- **Peta tidak lagi bertabrakan navbar**: overlay peta
+  dipotong di atas kapsul navbar bawah native (cadangan
+  92px di halaman ber-navbar; halaman tanpa navbar dan
+  keadaan keyboard terbuka tidak dicadangkan), dan
+  logo/atribusi MapKit digeser masuk area yang terlihat.
+  Scanner, kamera foto, printer Bluetooth, Face ID, header,
+  navbar, dan keyboard tidak diubah.
