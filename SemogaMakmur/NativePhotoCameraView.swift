@@ -729,8 +729,8 @@ final class NativePhotoCameraViewController: UIViewController,
                 if device.isFocusModeSupported(.autoFocus) {
                     device.focusMode = .autoFocus
                 }
-                if device.isExposureModeSupported(.autoExposure) {
-                    device.exposureMode = .autoExposure
+                if device.isExposureModeSupported(.autoExpose) {
+                    device.exposureMode = .autoExpose
                 }
                 device.unlockForConfiguration()
             } catch { }
