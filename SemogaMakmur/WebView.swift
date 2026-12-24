@@ -3218,9 +3218,39 @@ struct WebView: UIViewRepresentable {
       var feedbackReported = false;
       var feedbackValue = '';
       var FEEDBACK_PHRASE = /duplikat|sudah (pernah )?(di ?scan|discan|ada|tercatat|tersortir|masuk)|tidak (ditemukan|ada|terdaftar|valid|dikenal)|belum terdaftar|gagal|berhasil|sukses|ditambahkan|tercatat|tersimpan|tersortir/i;
+      // Pesan hasil webapp (terutama respons AJAX) sering
+      // berisi HTML mentah, mis. "⚠️ <b>No. pesanan tidak
+      // ditemukan.</b><br><span style='font-size:0.85rem;'>…"
+      // — overlay native harus menampilkan teks bersihnya
+      // saja, bukan tag-nya (v1.1.90).
+      function cleanFeedbackText(text) {
+        var clean = String(text || '');
+        if (clean.indexOf('<') === -1 &&
+            clean.indexOf('&') === -1) {
+          return clean.replace(/\\s+/g, ' ').trim()
+            .replace(/^[\\u26A0\\uFE0F\\u2714\\u2716\\u274C\\u2705\\s]+/, '')
+            .trim();
+        }
+        // Decode entity dulu (&amp; &lt; &nbsp; dll.) lewat
+        // textarea — isinya tidak diparse sebagai markup —
+        // baru strip tag-nya, supaya HTML ter-encode pun
+        // ikut bersih.
+        try {
+          var decoder = document.createElement('textarea');
+          decoder.innerHTML = clean;
+          clean = decoder.value;
+        } catch (e) {}
+        clean = clean
+          .replace(/<br\\s*\\/?>/gi, ' ')
+          .replace(/<\\/(p|div|li|tr|h[1-6])>/gi, ' ')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/\\s+/g, ' ').trim()
+          .replace(/^[\\u26A0\\uFE0F\\u2714\\u2716\\u274C\\u2705\\s]+/, '')
+          .trim();
+        return clean;
+      }
       function feedbackText(el) {
-        return ((el && el.textContent) || '')
-          .replace(/\\s+/g, ' ').trim();
+        return cleanFeedbackText((el && el.textContent) || '');
       }
       function feedbackStyleFor(text, cls) {
         var hay = (String(cls || '') + ' ' + String(text || ''))
@@ -3287,18 +3317,20 @@ struct WebView: UIViewRepresentable {
         });
       }
       function sendNativeFeedback(style, title, detail) {
+        title = cleanFeedbackText(title);
+        detail = cleanFeedbackText(detail || '');
         if (feedbackReported || !style || !title) { return; }
         feedbackReported = true;
         stopFeedbackWatch();
         try {
           window.webkit.messageHandlers.scanner.postMessage({
             action: 'feedback', style: style,
-            title: title, detail: detail || ''
+            title: title, detail: detail
           });
         } catch (e) {}
       }
       function titleDetailFromText(text) {
-        var clean = String(text || '').replace(/\\s+/g, ' ').trim();
+        var clean = cleanFeedbackText(text);
         if (!clean) { return null; }
         var style = feedbackStyleFor(clean, '');
         var title = style === 'success' ? 'Berhasil'

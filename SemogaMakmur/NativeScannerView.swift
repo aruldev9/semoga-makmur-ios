@@ -672,9 +672,54 @@ final class NativeScannerViewController: UIViewController,
         }
     }
 
+    /// Bersihkan teks feedback dari HTML mentah webapp
+    /// (mis. "⚠️ <b>No. pesanan tidak ditemukan.</b><br>
+    /// <span style='font-size:0.85rem;'>…") jadi teks bersih
+    /// sebelum tampil di overlay (v1.1.90). Bridge JS sudah
+    /// membersihkan lebih dulu; ini penjaga terakhir untuk
+    /// jalur jembatan eksplisit dari kode web.
+    private static func cleanFeedbackText(_ text: String) -> String {
+        var clean = text
+        // Entity umum didecode dulu supaya HTML ter-encode
+        // (&lt;b&gt;) ikut ter-strip di langkah berikutnya.
+        for (entity, replacement) in [
+            ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"),
+            ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"),
+            ("&amp;", "&")
+        ] {
+            clean = clean.replacingOccurrences(
+                of: entity, with: replacement,
+                options: .caseInsensitive)
+        }
+        clean = clean.replacingOccurrences(
+            of: "<br\\s*/?>", with: " ",
+            options: [.regularExpression, .caseInsensitive])
+        clean = clean.replacingOccurrences(
+            of: "</(p|div|li|tr|h[1-6])>", with: " ",
+            options: [.regularExpression, .caseInsensitive])
+        clean = clean.replacingOccurrences(
+            of: "<[^>]*>", with: " ",
+            options: .regularExpression)
+        clean = clean.replacingOccurrences(
+            of: "\\s+", with: " ",
+            options: .regularExpression)
+        clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Simbol peringatan/centang di awal pesan webapp
+        // tidak perlu: ikon overlay sudah menunjukkannya.
+        let leadingSymbols: Set<Character> = [
+            "⚠", "\u{FE0F}", "✔", "✖", "❌", "✅", " "
+        ]
+        while let first = clean.first, leadingSymbols.contains(first) {
+            clean.removeFirst()
+        }
+        return clean.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Tampilkan banner feedback hasil scan (berhasil / tidak ditemukan / duplikat)
     /// langsung di dalam layar kamera native (v1.1.85).
     func showFeedback(style: String, title: String, detail: String, duration: TimeInterval = 2.8) {
+        let title = Self.cleanFeedbackText(title)
+        let detail = Self.cleanFeedbackText(detail)
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.finished else { return }
             self.feedbackHideWork?.cancel()
