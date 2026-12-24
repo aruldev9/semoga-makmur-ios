@@ -84,6 +84,78 @@ final class NativeScannerViewController: UIViewController,
         NotificationCenter.default.removeObserver(self)
         stopSession()
         setTorch(on: false)
+        // Kembalikan perangkat ke keadaan netral: rentang fokus
+        // dekat, zoom cubit, dan kunci fokus scanner tidak boleh
+        // bocor ke kamera foto/kamera web berikutnya.
+        if let device = captureDevice {
+            resetDeviceState(device, forScanner: false)
+        }
+    }
+
+    /// videoZoomFactor setara lensa utama 1x pada kamera virtual
+    /// ber-ultra-wide (zoomFactor 1 = 0,5x; faktor peralihan
+    /// pertama = 1x). Tanpa ultra-wide, 1x = zoomFactor 1.
+    private func wideZoomFactor(for device: AVCaptureDevice) -> CGFloat {
+        let hasUltraWide = device.constituentDevices.contains {
+            $0.deviceType == .builtInUltraWideCamera
+        }
+        guard hasUltraWide,
+              let firstSwitch = device.virtualDeviceSwitchOverVideoZoomFactors.first
+        else { return 1 }
+        return CGFloat(truncating: firstSwitch)
+    }
+
+    /// Reset total keadaan perangkat. AVCaptureDevice adalah
+    /// objek bersama antar sesi: kunci fokus sekali dari ketuk
+    /// fokus kamera foto, titik fokus/exposure, zoom 0,5/2x,
+    /// bias exposure, dan rentang fokus sesi sebelumnya tetap
+    /// menempel — penyebab scanner blur sesudah kamera foto
+    /// bukti dropship dipakai. Setiap scanner dibuka semua
+    /// dikembalikan eksplisit (zoom 1x, continuous di tengah,
+    /// bias 0), dan saat ditutup dikembalikan netral untuk
+    /// kamera berikutnya.
+    private func resetDeviceState(_ device: AVCaptureDevice,
+                                  forScanner: Bool) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let center = CGPoint(x: 0.5, y: 0.5)
+            let wide = wideZoomFactor(for: device)
+            device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                                         min(wide, device.maxAvailableVideoZoomFactor))
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = center
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isAutoFocusRangeRestrictionSupported {
+                device.autoFocusRangeRestriction = forScanner ? .near : .none
+            }
+            if device.isSmoothAutoFocusSupported {
+                device.isSmoothAutoFocusEnabled = !forScanner
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = center
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.setExposureTargetBias(0, completionHandler: nil)
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+            if device.hasTorch, device.torchMode != .off {
+                device.torchMode = .off
+            }
+            if device.isLowLightBoostSupported {
+                device.automaticallyEnablesLowLightBoostWhenAvailable = forScanner
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = true
+        } catch {
+            // Gagal reset bukan alasan menggagalkan scan:
+            // mode bawaan perangkat tetap dipakai.
+        }
     }
 
     // MARK: - Antarmuka
@@ -320,45 +392,11 @@ final class NativeScannerViewController: UIViewController,
     /// mengunci fokus di jarak jauh / berburu pelan (smooth AF),
     /// sehingga barcode dekat tampak blur dan lama terbaca.
     private func configureFocusExposure(_ device: AVCaptureDevice) {
-        do {
-            try device.lockForConfiguration()
-            defer { device.unlockForConfiguration() }
-            let center = CGPoint(x: 0.5, y: 0.5)
-            if device.isFocusPointOfInterestSupported {
-                device.focusPointOfInterest = center
-            }
-            if device.isFocusModeSupported(.continuousAutoFocus) {
-                device.focusMode = .continuousAutoFocus
-            }
-            // Smooth AF membuat fokus bergerak pelan seperti video;
-            // scanner butuh kunci fokus secepatnya.
-            if device.isSmoothAutoFocusSupported {
-                device.isSmoothAutoFocusEnabled = false
-            }
-            // Prioritaskan jarak dekat (barcode/resi di tangan),
-            // tanpa mengunci jarak jauh sepenuhnya.
-            if device.isAutoFocusRangeRestrictionSupported {
-                device.autoFocusRangeRestriction = .near
-            }
-            if device.isExposurePointOfInterestSupported {
-                device.exposurePointOfInterest = center
-            }
-            if device.isExposureModeSupported(.continuousAutoExposure) {
-                device.exposureMode = .continuousAutoExposure
-            }
-            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
-                device.whiteBalanceMode = .continuousAutoWhiteBalance
-            }
-            if device.isLowLightBoostSupported {
-                device.automaticallyEnablesLowLightBoostWhenAvailable = true
-            }
-            // Pantau perubahan area subjek: bila kamera digerakkan
-            // jauh, fokus/exposure di tengah dipicu ulang.
-            device.isSubjectAreaChangeMonitoringEnabled = true
-        } catch {
-            // Gagal menyetel fokus bukan alasan menggagalkan scan:
-            // mode bawaan perangkat tetap dipakai.
-        }
+        // Reset penuh gaya scanner: zoom kembali 1x (bukan 0,5/2x
+        // sisa kamera foto), continuous auto focus + exposure di
+        // tengah, smooth AF mati (kunci fokus cepat), rentang
+        // fokus prioritas jarak dekat, bias exposure 0.
+        resetDeviceState(device, forScanner: true)
         NotificationCenter.default.addObserver(
             self, selector: #selector(subjectAreaChanged),
             name: AVCaptureDevice.subjectAreaDidChangeNotification,
@@ -442,8 +480,10 @@ final class NativeScannerViewController: UIViewController,
         if gesture.state == .began {
             pinchStartZoom = device.videoZoomFactor
         }
-        let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 4)
-        let target = max(1, min(pinchStartZoom * gesture.scale, maxZoom))
+        let maxZoom = min(device.maxAvailableVideoZoomFactor,
+                          wideZoomFactor(for: device) * 4)
+        let target = max(device.minAvailableVideoZoomFactor,
+                         min(pinchStartZoom * gesture.scale, maxZoom))
         do {
             try device.lockForConfiguration()
             device.videoZoomFactor = target

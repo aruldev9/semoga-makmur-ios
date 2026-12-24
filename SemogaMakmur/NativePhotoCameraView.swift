@@ -40,6 +40,12 @@ final class NativePhotoCameraViewController: UIViewController,
     private let torchButton = UIButton(type: .system)
     private let deniedView = UIView()
     private let focusView = UIView()
+    /// Bar tombol zoom lensa 0,5 / 1 / 2 gaya kamera iOS.
+    private let zoomBar = UIView()
+    private var zoomButtons: [UIButton] = []
+    /// Preset zoom perangkat aktif: label tampilan + videoZoomFactor.
+    private var zoomPresets: [(label: String, factor: CGFloat)] = []
+    private var pinchStartZoom: CGFloat = 1
 
     // Layar hasil foto native: foto full-screen + Ambil Ulang/
     // Simpan/close native. TANPA live watermark native (v1.1.11):
@@ -74,6 +80,10 @@ final class NativePhotoCameraViewController: UIViewController,
         view.backgroundColor = .black
         position = initialFacing == "user" ? .front : .back
         buildInterface()
+        // Cubit untuk zoom, selain tombol 0,5 / 1 / 2.
+        let pinch = UIPinchGestureRecognizer(target: self,
+                                             action: #selector(pinchZoom(_:)))
+        view.addGestureRecognizer(pinch)
         checkCameraPermissionAndStart()
     }
 
@@ -84,8 +94,15 @@ final class NativePhotoCameraViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        NotificationCenter.default.removeObserver(self)
         stopSession()
         setTorch(on: false)
+        // Kembalikan perangkat ke keadaan netral: kunci fokus
+        // ketuk, zoom 2x, atau bias exposure kamera foto tidak
+        // boleh bocor ke scanner/kamera web berikutnya.
+        if let device = captureDevice {
+            resetDeviceState(device, forScanner: false)
+        }
     }
 
     // MARK: - Antarmuka
@@ -139,6 +156,14 @@ final class NativePhotoCameraViewController: UIViewController,
         let tap = UITapGestureRecognizer(target: self, action: #selector(focusTapped(_:)))
         view.addGestureRecognizer(tap)
 
+        // Kapsul zoom lensa di atas tombol jepret, gaya kamera iOS:
+        // latar hitam tembus pandang, pilihan aktif lingkaran putih.
+        zoomBar.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        zoomBar.layer.cornerRadius = 22
+        zoomBar.translatesAutoresizingMaskIntoConstraints = false
+        zoomBar.isHidden = true
+        view.addSubview(zoomBar)
+
         NSLayoutConstraint.activate([
             closeButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
             closeButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
@@ -154,6 +179,10 @@ final class NativePhotoCameraViewController: UIViewController,
             shutterButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
             shutterButton.widthAnchor.constraint(equalToConstant: 72),
             shutterButton.heightAnchor.constraint(equalToConstant: 72),
+
+            zoomBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            zoomBar.bottomAnchor.constraint(equalTo: shutterButton.topAnchor, constant: -18),
+            zoomBar.heightAnchor.constraint(equalToConstant: 44),
 
             switchButton.centerYAnchor.constraint(equalTo: shutterButton.centerYAnchor),
             switchButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
@@ -254,6 +283,7 @@ final class NativePhotoCameraViewController: UIViewController,
         shutterButton.isHidden = true
         switchButton.isHidden = true
         torchButton.isHidden = true
+        zoomBar.isHidden = true
         view.bringSubviewToFront(deniedView)
         // Tombol tutup harus tetap bisa ditekan di atas tampilan penolakan.
         for subview in view.subviews where subview is UIButton && subview != torchButton
@@ -263,8 +293,216 @@ final class NativePhotoCameraViewController: UIViewController,
     }
 
     private func cameraDevice(for position: AVCaptureDevice.Position) -> AVCaptureDevice? {
-        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+        if position == .back {
+            // Kamera virtual (triple/dual-wide/dual) supaya lensa
+            // 0,5x ultra-wide dan 2x bisa dipilih lewat
+            // videoZoomFactor, sama seperti kamera bawaan iOS.
+            // Perangkat wide tunggal hanya punya zoom digital >= 1x.
+            return AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
+                ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+                ?? AVCaptureDevice.default(.builtInDualCamera, for: .video, position: .back)
+                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                ?? AVCaptureDevice.default(for: .video)
+        }
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
             ?? AVCaptureDevice.default(for: .video)
+    }
+
+    /// videoZoomFactor yang setara lensa utama 1x. Pada kamera
+    /// virtual ber-ultra-wide, zoomFactor 1 = lensa 0,5x dan
+    /// faktor peralihan pertama (switchOverVideoZoomFactors)
+    /// adalah titik lensa utama 1x (biasanya 2). Tanpa
+    /// ultra-wide, 1x = zoomFactor 1.
+    private func wideZoomFactor(for device: AVCaptureDevice) -> CGFloat {
+        let hasUltraWide = device.constituentDevices.contains {
+            $0.deviceType == .builtInUltraWideCamera
+        }
+        guard hasUltraWide,
+              let firstSwitch = device.virtualDeviceSwitchOverVideoZoomFactors.first
+        else { return 1 }
+        return CGFloat(truncating: firstSwitch)
+    }
+
+    /// Reset total keadaan perangkat tiap sesi dibuka/diganti/
+    /// diulang, dan saat layar ditutup. AVCaptureDevice adalah
+    /// objek bersama: kunci fokus sekali (.autoFocus dari ketuk
+    /// fokus), titik fokus/exposure, zoom, bias exposure, dan
+    /// rentang fokus dari sesi sebelumnya (kamera foto maupun
+    /// scanner) tetap menempel pada perangkat yang sama —
+    /// inilah penyebab scanner blur sesudah kamera foto dipakai.
+    /// Di sini semuanya dikembalikan eksplisit: zoom ke 1x,
+    /// fokus/exposure/white-balance continuous di tengah, bias
+    /// 0, rentang fokus normal, smooth AF menyala (foto natural).
+    private func resetDeviceState(_ device: AVCaptureDevice,
+                                  forScanner: Bool) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let center = CGPoint(x: 0.5, y: 0.5)
+            let wide = wideZoomFactor(for: device)
+            device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                                         min(wide, device.maxAvailableVideoZoomFactor))
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = center
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isAutoFocusRangeRestrictionSupported {
+                device.autoFocusRangeRestriction = forScanner ? .near : .none
+            }
+            if device.isSmoothAutoFocusSupported {
+                device.isSmoothAutoFocusEnabled = !forScanner
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = center
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.setExposureTargetBias(0, completionHandler: nil)
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+            if device.hasTorch, device.torchMode != .off {
+                device.torchMode = .off
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = true
+        } catch {
+            // Gagal reset bukan alasan menggagalkan kamera:
+            // mode bawaan perangkat tetap dipakai.
+        }
+    }
+
+    /// Bangun ulang tombol 0,5 / 1 / 2 sesuai lensa perangkat
+    /// aktif: 0,5 hanya bila ada ultra-wide, 2 hanya bila zoom
+    /// maksimum mencapai 2x lensa utama. Kamera depan tanpa
+    /// pilihan (satu lensa) menyembunyikan bar.
+    private func rebuildZoomButtons(for device: AVCaptureDevice) {
+        zoomButtons.forEach { $0.removeFromSuperview() }
+        zoomButtons.removeAll()
+        zoomPresets.removeAll()
+        let wide = wideZoomFactor(for: device)
+        let hasUltraWide = device.constituentDevices.contains {
+            $0.deviceType == .builtInUltraWideCamera
+        }
+        if hasUltraWide {
+            zoomPresets.append((label: "0,5",
+                                factor: device.minAvailableVideoZoomFactor))
+        }
+        zoomPresets.append((label: "1", factor: wide))
+        if position == .back, device.maxAvailableVideoZoomFactor >= wide * 2 {
+            zoomPresets.append((label: "2", factor: wide * 2))
+        }
+        zoomBar.isHidden = zoomPresets.count < 2
+        var previous: UIButton?
+        for (index, preset) in zoomPresets.enumerated() {
+            let button = UIButton(type: .custom)
+            button.setTitle(preset.label, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+            button.layer.cornerRadius = 18
+            button.tag = index
+            button.accessibilityLabel = "Zoom \(preset.label) kali"
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.addTarget(self, action: #selector(zoomPresetTapped(_:)),
+                             for: .touchUpInside)
+            zoomBar.addSubview(button)
+            zoomButtons.append(button)
+            NSLayoutConstraint.activate([
+                button.centerYAnchor.constraint(equalTo: zoomBar.centerYAnchor),
+                button.widthAnchor.constraint(equalToConstant: 40),
+                button.heightAnchor.constraint(equalToConstant: 36),
+                button.leadingAnchor.constraint(
+                    equalTo: previous?.trailingAnchor ?? zoomBar.leadingAnchor,
+                    constant: 4)
+            ])
+            previous = button
+        }
+        if let previous = previous {
+            previous.trailingAnchor.constraint(
+                equalTo: zoomBar.trailingAnchor, constant: -4).isActive = true
+        }
+        updateZoomButtonSelection()
+    }
+
+    /// Tandai preset terdekat dengan zoom saat ini (juga sesudah
+    /// cubit zoom): lingkaran putih teks hitam, sisanya putih.
+    private func updateZoomButtonSelection() {
+        guard let device = captureDevice else { return }
+        let current = device.videoZoomFactor
+        var bestIndex = 0
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, preset) in zoomPresets.enumerated() {
+            let distance = abs(log(max(current, 0.01) / preset.factor))
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
+            }
+        }
+        for (index, button) in zoomButtons.enumerated() {
+            let selected = index == bestIndex
+            button.backgroundColor = selected ? .white : .clear
+            button.setTitleColor(selected ? .black : .white, for: .normal)
+        }
+    }
+
+    @objc private func zoomPresetTapped(_ sender: UIButton) {
+        guard zoomPresets.indices.contains(sender.tag),
+              let device = captureDevice else { return }
+        setZoom(zoomPresets[sender.tag].factor, on: device, animated: true)
+    }
+
+    /// Pasang zoom dengan ramp halus gaya kamera iOS.
+    private func setZoom(_ factor: CGFloat, on device: AVCaptureDevice,
+                         animated: Bool) {
+        let clamped = max(device.minAvailableVideoZoomFactor,
+                          min(factor, device.maxAvailableVideoZoomFactor))
+        do {
+            try device.lockForConfiguration()
+            if animated {
+                device.ramp(toVideoZoomFactor: clamped, withRate: 4)
+            } else {
+                device.videoZoomFactor = clamped
+            }
+            device.unlockForConfiguration()
+        } catch { }
+        updateZoomButtonSelection()
+    }
+
+    @objc private func pinchZoom(_ gesture: UIPinchGestureRecognizer) {
+        guard let device = captureDevice, !finished,
+              previewContainer.isHidden else { return }
+        if gesture.state == .began {
+            pinchStartZoom = device.videoZoomFactor
+        }
+        let maxZoom = min(device.maxAvailableVideoZoomFactor,
+                          wideZoomFactor(for: device) * 10)
+        let target = max(device.minAvailableVideoZoomFactor,
+                         min(pinchStartZoom * gesture.scale, maxZoom))
+        setZoom(target, on: device, animated: false)
+    }
+
+    /// Area subjek berubah jauh: lepas kunci fokus ketuk,
+    /// kembali continuous di tengah.
+    @objc private func subjectAreaChanged() {
+        guard let device = captureDevice, !finished else { return }
+        do {
+            try device.lockForConfiguration()
+            let center = CGPoint(x: 0.5, y: 0.5)
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = center
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = center
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+        } catch { }
     }
 
     private func configureAndStartSession() {
@@ -283,6 +521,13 @@ final class NativePhotoCameraViewController: UIViewController,
             self.captureDevice = device
             self.currentInput = input
             self.session.addInput(input)
+            // Sesi baru = keadaan bersih, apa pun sesi sebelumnya
+            // (scanner/kamera foto) tinggalkan di perangkat.
+            self.resetDeviceState(device, forScanner: false)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(self.subjectAreaChanged),
+                name: AVCaptureDevice.subjectAreaDidChangeNotification,
+                object: device)
 
             guard self.session.canAddOutput(self.photoOutput) else {
                 self.session.commitConfiguration()
@@ -305,6 +550,9 @@ final class NativePhotoCameraViewController: UIViewController,
                 }
                 self.view.layer.insertSublayer(preview, at: 0)
                 self.previewLayer = preview
+                if let device = self.captureDevice {
+                    self.rebuildZoomButtons(for: device)
+                }
                 self.view.setNeedsLayout()
             }
             self.session.startRunning()
@@ -506,6 +754,18 @@ final class NativePhotoCameraViewController: UIViewController,
                 self.session.addInput(input)
                 self.currentInput = input
                 self.captureDevice = device
+                self.resetDeviceState(device, forScanner: false)
+                NotificationCenter.default.removeObserver(
+                    self,
+                    name: AVCaptureDevice.subjectAreaDidChangeNotification,
+                    object: nil)
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(self.subjectAreaChanged),
+                    name: AVCaptureDevice.subjectAreaDidChangeNotification,
+                    object: device)
+                DispatchQueue.main.async { [weak self] in
+                    self?.rebuildZoomButtons(for: device)
+                }
                 // Kamera baru = daftar dimensi resmi baru: pasang
                 // ulang supaya jepret berikutnya tidak memakai
                 // dimensi kamera sebelumnya.
@@ -548,7 +808,8 @@ final class NativePhotoCameraViewController: UIViewController,
         // Ketukan pada tombol bukan ketukan fokus.
         if shutterButton.frame.contains(point) ||
            switchButton.frame.contains(point) ||
-           torchButton.frame.contains(point) {
+           torchButton.frame.contains(point) ||
+           (!zoomBar.isHidden && zoomBar.frame.contains(point)) {
             return
         }
         let devicePoint = preview.captureDevicePointConverted(fromLayerPoint: point)
@@ -569,6 +830,23 @@ final class NativePhotoCameraViewController: UIViewController,
                     // Fokus manual gagal: fokus otomatis tetap jalan.
                 }
             }
+        }
+        // Kunci fokus ketuk hanya sesaat: sesudah 1,2 detik
+        // kembali continuous, supaya kunci .autoFocus tidak
+        // menempel dan membocorkan blur ke sesi berikutnya.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, !self.finished,
+                  let device = self.captureDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+            } catch { }
         }
         focusView.frame = CGRect(x: point.x - 40, y: point.y - 40, width: 80, height: 80)
         focusView.isHidden = false
@@ -676,6 +954,12 @@ final class NativePhotoCameraViewController: UIViewController,
             self.previewContainer.alpha = 1
         })
         // Kembali ke kamera native langsung, tanpa lewat webapp.
+        // Keadaan perangkat direset dulu (zoom/fokus sesi jepret
+        // sebelumnya tidak ikut), tombol zoom ditandai ulang.
+        if let device = captureDevice {
+            resetDeviceState(device, forScanner: false)
+            updateZoomButtonSelection()
+        }
         sessionQueue.async { [weak self] in
             guard let self = self, !self.session.isRunning else { return }
             self.session.startRunning()
