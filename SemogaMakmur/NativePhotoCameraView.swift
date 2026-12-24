@@ -714,13 +714,13 @@ final class NativePhotoCameraViewController: UIViewController,
                 return
             }
             self.session.beginConfiguration()
-            // Preset .high (1080p, sama seperti scanner), BUKAN
-            // .photo (v1.1.55): .photo menjalankan preview
-            // resolusi sensor penuh sehingga buka kamera dan
-            // zoom terasa berat. Hasil jepret tetap diatur
-            // maxPhotoDimensions resmi perangkat di bawah
-            // (maks 2560px, hasil akhir maks 1920px).
-            self.session.sessionPreset = .high
+            // Preset .photo (v1.1.60): preset .high (v1.1.55)
+            // membatasi supportedMaxPhotoDimensions format
+            // aktif ke resolusi video, hasil dropship buram
+            // dibanding PWA. Preview tetap ringan lewat cap
+            // 30fps + sesi pakai ulang + tanpa KVO zoom;
+            // jepret memakai dimensi foto penuh perangkat.
+            self.session.sessionPreset = .photo
 
             guard let device = self.cameraDevice(for: self.position),
                   let input = try? AVCaptureDeviceInput(device: device),
@@ -784,8 +784,9 @@ final class NativePhotoCameraViewController: UIViewController,
 
     /// Pilihan dimensi tangkapan dari daftar resmi perangkat:
     /// `activeFormat.supportedMaxPhotoDimensions`. Ambil yang
-    /// terbesar dengan sisi terpanjang <= 2560 px (hasil akhir
-    /// tetap maks 1920 px; sensor penuh 48 MP berat di memori);
+    /// terbesar dengan sisi terpanjang <= 4032 px (12 MP;
+    /// sensor 48 MP penuh berat di memori tanpa manfaat
+    /// untuk foto bukti);
     /// bila semua pilihan lebih besar, ambil yang terkecil; bila
     /// daftar kosong, nil = jangan set apa pun (default iOS).
     /// Nilai di luar daftar ini melempar exception
@@ -800,7 +801,7 @@ final class NativePhotoCameraViewController: UIViewController,
         func longest(_ dimensions: CMVideoDimensions) -> Int32 {
             max(dimensions.width, dimensions.height)
         }
-        let withinLimit = supported.filter { longest($0) <= 2560 }
+        let withinLimit = supported.filter { longest($0) <= 4032 }
         if let best = withinLimit.max(by: { longest($0) < longest($1) }) {
             return best
         }
@@ -815,6 +816,7 @@ final class NativePhotoCameraViewController: UIViewController,
         guard let dimensions = chosenMaxPhotoDimensions(for: device)
         else { return }
         photoOutput.maxPhotoDimensions = dimensions
+        photoOutput.maxPhotoQualityPrioritization = .quality
     }
 
     private func stopSession() {
@@ -833,6 +835,50 @@ final class NativePhotoCameraViewController: UIViewController,
         }
         capturing = true
         shutterButton.isEnabled = false
+        // Fokus terkunci dulu sebelum jepret (v1.1.60):
+        // continuous AF yang masih berburu membuat hasil
+        // buram. Kunci .autoFocus di titik fokus saat ini,
+        // tunggu isAdjustingFocus/exposure selesai (maks
+        // 0,7 detik), baru jepret. Sesudah jepret reset
+        // perangkat mengembalikan continuous untuk sesi
+        // berikutnya, jadi tidak bocor blur ke scanner.
+        if let device = captureDevice,
+           device.isFocusModeSupported(.autoFocus) {
+            sessionQueue.async { [weak self] in
+                do {
+                    try device.lockForConfiguration()
+                    device.focusMode = .autoFocus
+                    if device.isExposureModeSupported(.autoExpose) {
+                        device.exposureMode = .autoExpose
+                    }
+                    device.unlockForConfiguration()
+                } catch { }
+                DispatchQueue.main.async {
+                    self?.waitForFocusThenCapture(
+                        device: device, attempts: 0)
+                }
+            }
+            return
+        }
+        performCapture()
+    }
+
+    private func waitForFocusThenCapture(
+        device: AVCaptureDevice, attempts: Int) {
+        guard !finished, capturing else { return }
+        if (!device.isAdjustingFocus &&
+            !device.isAdjustingExposure) || attempts >= 14 {
+            performCapture()
+            return
+        }
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 0.05) { [weak self] in
+            self?.waitForFocusThenCapture(
+                device: device, attempts: attempts + 1)
+        }
+    }
+
+    private func performCapture() {
         // Kedip singkat seperti kamera iOS.
         let flash = UIView(frame: view.bounds)
         flash.backgroundColor = .black
@@ -844,6 +890,7 @@ final class NativePhotoCameraViewController: UIViewController,
             }
         }
         let settings = AVCapturePhotoSettings()
+        settings.photoQualityPrioritization = .quality
         // Flash hanya bila mode yang diminta benar-benar didukung
         // perangkat aktif; mode tak didukung melempar exception.
         let desiredFlash: AVCaptureDevice.FlashMode = torchOn ? .on : .auto
@@ -910,8 +957,9 @@ final class NativePhotoCameraViewController: UIViewController,
     }
 
     /// Proses foto tanpa mendekode resolusi sensor utuh: thumbnail
-    /// ImageIO (orientasi dibenarkan transform) maks 1920 px untuk
-    /// data URL yang diserahkan ke webapp (JPEG 0,85, sama seperti
+    /// ImageIO (orientasi dibenarkan transform) maks 2560 px untuk
+    /// data URL yang diserahkan ke webapp (JPEG 0,92 supaya
+    /// sejernih PWA sesudah watermark webapp, bukan 0,85
     /// sebelumnya) dan maks 1080 px untuk preview native supaya
     /// memori aman. Kegagalan apa pun = nil, bukan crash.
     private static func processPhoto(data: Data)
@@ -932,9 +980,9 @@ final class NativePhotoCameraViewController: UIViewController,
             }
             return UIImage(cgImage: cgImage)
         }
-        guard let fullImage = thumbnail(maxPixel: 1920),
+        guard let fullImage = thumbnail(maxPixel: 2560),
               fullImage.size.width > 0, fullImage.size.height > 0,
-              let jpeg = fullImage.jpegData(compressionQuality: 0.85) else {
+              let jpeg = fullImage.jpegData(compressionQuality: 0.92) else {
             return nil
         }
         let previewImage = thumbnail(maxPixel: 1080) ?? fullImage

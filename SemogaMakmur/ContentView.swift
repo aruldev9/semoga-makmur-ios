@@ -209,7 +209,8 @@ struct ContentView: View {
                             PooledWebPageView(
                                 page: page,
                                 themeColor: stripColor,
-                                interfaceIsDark: webInterfaceIsDark)
+                                interfaceIsDark: webInterfaceIsDark,
+                                isActive: page.id == pagePool.activeID)
                                 .opacity(page.id == pagePool.activeID
                                          ? 1 : 0)
                                 .allowsHitTesting(

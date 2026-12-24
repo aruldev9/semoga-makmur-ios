@@ -109,10 +109,10 @@ struct WebView: UIViewRepresentable {
         // native; cache halaman/aset WKWebView sendiri hidup
         // di WKWebsiteDataStore.default() di bawah dan
         // mengikuti header server, jadi HTML/data tidak basi.
-        if URLCache.shared.diskCapacity < 256 * 1024 * 1024 {
+        if URLCache.shared.diskCapacity < 128 * 1024 * 1024 {
             URLCache.shared = URLCache(
-                memoryCapacity: 64 * 1024 * 1024,
-                diskCapacity: 256 * 1024 * 1024,
+                memoryCapacity: 16 * 1024 * 1024,
+                diskCapacity: 128 * 1024 * 1024,
                 diskPath: "wms-web-cache")
         }
         let config = WKWebViewConfiguration()
@@ -777,6 +777,7 @@ struct WebView: UIViewRepresentable {
         });
       } catch (e) { /* interval di bawah tetap menjaga */ }
       setInterval(function () {
+        if (document.hidden) { return; }
         var fn = window.gdRetakePhoto;
         if (typeof fn === 'function' && !fn.__semogaWrapped) {
           window.gdRetakePhoto = wrapRetake(fn);
@@ -1069,7 +1070,9 @@ struct WebView: UIViewRepresentable {
       // foto selalu muncul lewat mutasi DOM, jadi observer
       // di bawah jalur utamanya; interval 5 detik hanya
       // jaring pengaman terakhir.
-      setInterval(scheduleInject, 5000);
+      setInterval(function () {
+        if (!document.hidden) { scheduleInject(); }
+      }, 5000);
       try {
         new MutationObserver(function (mutations) {
           // Hanya mutasi yang membawa teks pratinjau foto
@@ -8632,6 +8635,16 @@ struct WebView: UIViewRepresentable {
         func suspendBackgroundWork() {
             nativeMapManager.clearAll()
             resetGeolocationState()
+            // Ringan (v1.1.60): kamera hangat halaman yang
+            // disembunyikan dibuang (sesi AVCapture tidak
+            // boleh hidup di latar) dan overlay snapshot
+            // dibersihkan, supaya RAM/CPU halaman latar
+            // benar-benar lepas.
+            if let warmed = warmedPhotoCamera {
+                warmedPhotoCamera = nil
+                warmed.discardPrewarm()
+            }
+            removeSnapshotOverlay(animated: false)
         }
 
         /// Tandai halaman basi (login/logout di halaman
@@ -10227,7 +10240,7 @@ final class WebPagePool: ObservableObject {
     private var prewarmWork: DispatchWorkItem?
     private var prewarmingID: UUID?
     private var pendingTimeout: DispatchWorkItem?
-    private let maxPages = 6
+    private let maxPages = 3
     private let staleAfter: TimeInterval = 15
 
     init() {
@@ -10401,6 +10414,16 @@ final class WebPagePool: ObservableObject {
     }
 
     private func schedulePrewarm() {
+        // Ringan (v1.1.60): prewarm semua menu dimatikan.
+        // Memuat 4 halaman webapp berat di latar belakang
+        // sesudah login membuat aplikasi terasa makan RAM
+        // besar dan transisi lemot (laporan pengguna).
+        // Menu yang belum pernah dibuka memakai jalur
+        // pending (halaman lama tetap tampil sampai tujuan
+        // selesai), sesudah itu dipertahankan di pool
+        // kecil (maks 3) jadi bolak-balik menu terakhir
+        // tetap seketika seperti Shisen.
+        return
         guard prewarmWork == nil, prewarmingID == nil,
               !pages.contains(where: { $0.pendingShow }),
               let active = activePage,
@@ -10643,6 +10666,7 @@ final class WebPagePool: ObservableObject {
                 keyboardOpen: false, scannerOpen: false))
         }
         onLoadSuccess()
+        evictStaleHiddenPages()
         evictIfNeeded()
         if refreshIfStale {
             scheduleBackgroundRefresh(page)
@@ -10723,6 +10747,18 @@ final class WebPagePool: ObservableObject {
         }
     }
 
+    /// Buang agresif (v1.1.60): halaman latar yang tidak
+    /// dipakai >90 detik dibuang, RAM-nya lepas; ketukan
+    /// menu itu lagi memakai jalur pending.
+    private func evictStaleHiddenPages() {
+        let cutoff = Date().addingTimeInterval(-90)
+        for page in pages where page.id != activeID
+            && !page.pendingShow
+            && page.lastActivatedAt < cutoff {
+            remove(page)
+        }
+    }
+
     private func evictHiddenPages(keepMostRecent: Bool) {
         let hidden = pages.filter { $0.id != activeID }
             .sorted { $0.lastActivatedAt > $1.lastActivatedAt }
@@ -10745,12 +10781,28 @@ struct PooledWebPageView: UIViewRepresentable {
     let page: PooledWebPage
     var themeColor: UIColor
     var interfaceIsDark: Bool
+    var isActive: Bool
 
     func makeUIView(context: Context) -> WKWebView {
-        page.webView
+        page.webView.isHidden = !isActive
+        return page.webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        // Ringan (v1.1.60): halaman latar disembunyikan
+        // sungguhan (isHidden), bukan opacity 0. Opacity 0
+        // tetap di-composite GPU dan document.hidden tetap
+        // false, jadi heartbeat/observer/interval semua
+        // halaman latar terus jalan — itu yang membuat
+        // aplikasi terasa berat/makan RAM. isHidden membuat
+        // WebKit menandai halaman hidden: render berhenti,
+        // rAF berhenti, timer di-throttle, guard
+        // document.hidden di bridge bekerja. Menukar menu
+        // tinggal unhide halaman yang sudah jadi: seketika,
+        // tanpa muat ulang.
+        if uiView.isHidden == isActive {
+            uiView.isHidden = !isActive
+        }
         WebView.applyThemeColor(themeColor, to: uiView)
         WebView.applyInterfaceStyle(interfaceIsDark, to: uiView)
     }
