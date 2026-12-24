@@ -3140,6 +3140,27 @@ struct WebView: UIViewRepresentable {
       // getUserMedia webapp yang menyusul bergabung ke sesi ini
       // (sessionActive). Bila native tidak mengakui tampil dalam
       // 2,5 detik, sesi direset dan dibuka ulang sekali.
+      // Continuous hanya modul yang memang butuh scan beruntun
+      // (v1.1.89, arahan pengguna): POS tambah barang, Scan Out,
+      // dan Sortir Pengiriman (halaman /scanout yang sama) —
+      // kamera tetap terbuka, keluar hanya lewat X, seperti
+      // scanner pada umumnya. Modul scanner lain sekali scan
+      // langsung keluar seperti semula.
+      function isContinuousScannerContext() {
+        var path = ((window.location && window.location.pathname) || '')
+          .toLowerCase();
+        if (/(^|\\/)(scanout|pos)(\\/|$)/.test(path)) { return true; }
+        var headings = document.querySelectorAll('h1, h2, h3');
+        for (var i = 0; i < headings.length; i++) {
+          var text = (headings[i].textContent || '').toLowerCase();
+          if (text.indexOf('sortir pengiriman') !== -1 ||
+              text.indexOf('scanner scan out') !== -1 ||
+              text.indexOf('pusat penjualan') !== -1) {
+            return true;
+          }
+        }
+        return false;
+      }
       function openNativeScannerNow(isRetry) {
         sessionActive = true;
         sessionOpenedAt = Date.now();
@@ -3147,7 +3168,8 @@ struct WebView: UIViewRepresentable {
         suppressUntil = 0;
         try {
           window.webkit.messageHandlers.scanner.postMessage(
-            { action: 'open' });
+            { action: 'open',
+              continuous: isContinuousScannerContext() });
         } catch (e) {
           sessionActive = false;
           sessionOpenedAt = 0;
@@ -3171,63 +3193,300 @@ struct WebView: UIViewRepresentable {
       window.__semogaScannerPresented = function () {
         sessionAcked = true;
       };
+      // --- Overlay feedback hasil scan continuous (v1.1.89) ---
+      // Cara lama (v1.1.85-88) hanya membaca dua ID tebakan
+      // (#scannerFeedback.visible dan #statusToast) sehingga
+      // feedback duplikat/tidak ditemukan webapp tidak pernah
+      // sampai ke kamera native. Sekarang hasil dibaca dari
+      // tiga jalur sekaligus, mana yang duluan:
+      // 1. Respons AJAX webapp (fetch/XHR) selama jendela
+      //    pantau sesudah injeksi: JSON status/message dibaca
+      //    apa adanya, tidak bergantung markup feedback.
+      // 2. Elemen feedback/toast/alert apa pun di DOM yang
+      //    BARU muncul/berubah dibanding baseline sebelum
+      //    injeksi (termasuk di dalam modal scanner yang
+      //    disembunyikan blanket — teks/class-nya tetap
+      //    terbaca walau visibility-nya hidden).
+      // 3. Elemen berteks frasa hasil (duplikat, tidak
+      //    ditemukan, berhasil, dll.) yang baru/berubah.
+      // Hasilnya dikirim ke native untuk ditampilkan sebagai
+      // overlay di atas kamera, seperti modul webapp-nya.
       var feedbackTimer = null;
-      var lastFeedbackKey = '';
-      function pollNativeFeedback() {
+      var feedbackObserver = null;
+      var feedbackWatchUntil = 0;
+      var feedbackBaseline = [];
+      var feedbackReported = false;
+      var feedbackValue = '';
+      var FEEDBACK_PHRASE = /duplikat|sudah (pernah )?(di ?scan|discan|ada|tercatat|tersortir|masuk)|tidak (ditemukan|ada|terdaftar|valid|dikenal)|belum terdaftar|gagal|berhasil|sukses|ditambahkan|tercatat|tersimpan|tersortir/i;
+      function feedbackText(el) {
+        return ((el && el.textContent) || '')
+          .replace(/\\s+/g, ' ').trim();
+      }
+      function feedbackStyleFor(text, cls) {
+        var hay = (String(cls || '') + ' ' + String(text || ''))
+          .toLowerCase();
+        if (/duplikat|sudah (pernah )?(di ?scan|discan|ada|tercatat|tersortir|masuk)|warning|peringatan/.test(hay)) {
+          return 'warning';
+        }
+        if (/tidak (ditemukan|ada|terdaftar|valid|dikenal)|belum terdaftar|gagal|error|danger|invalid/.test(hay)) {
+          return 'error';
+        }
+        if (/berhasil|sukses|success|ditambahkan|tercatat|tersimpan|tersortir|valid/.test(hay)) {
+          return 'success';
+        }
+        return '';
+      }
+      function feedbackCandidates() {
+        var list = [];
+        function add(el) {
+          if (el && list.indexOf(el) === -1) { list.push(el); }
+        }
         try {
-          var fb = document.getElementById('scannerFeedback');
-          if (fb && fb.classList && fb.classList.contains('visible')) {
-            var cls = fb.className || '';
-            var st = cls.indexOf('is-success') !== -1 ? 'success'
-                   : cls.indexOf('is-error') !== -1 ? 'error'
-                   : cls.indexOf('is-warning') !== -1 ? 'warning' : 'loading';
-            if (st !== 'loading') {
-              var tEl = document.getElementById('scannerFeedbackTitle');
-              var dEl = document.getElementById('scannerFeedbackDetail');
-              var title = ((tEl && tEl.textContent) || '').trim();
-              var detail = ((dEl && dEl.textContent) || '').trim();
-              var key = st + '|' + title + '|' + detail;
-              if (title && key !== lastFeedbackKey) {
-                lastFeedbackKey = key;
-                window.webkit.messageHandlers.scanner.postMessage({
-                  action: 'feedback', style: st, title: title, detail: detail
-                });
-              }
-              return;
-            }
-          }
-          var toast = document.getElementById('statusToast');
-          if (toast && window.getComputedStyle && getComputedStyle(toast).display !== 'none') {
-            var tCls = toast.className || '';
-            var tSt = tCls.indexOf('success') !== -1 ? 'success' : 'error';
-            var txtEl = document.getElementById('toastText') || toast;
-            var msg = (txtEl.textContent || '').replace(/\\s+/g, ' ').trim();
-            var tKey = tSt + '|' + msg;
-            if (msg && tKey !== lastFeedbackKey) {
-              lastFeedbackKey = tKey;
-              window.webkit.messageHandlers.scanner.postMessage({
-                action: 'feedback',
-                style: tSt,
-                title: tSt === 'success' ? 'Berhasil' : 'Perhatian',
-                detail: msg
-              });
+          var found = document.querySelectorAll(
+            '#scannerFeedback, #statusToast, .toast, .alert, ' +
+            '[role="alert"], [role="status"], .swal2-popup, ' +
+            '.swal2-container, [class*="toast" i], [id*="toast" i], ' +
+            '[class*="snackbar" i], [class*="feedback" i], ' +
+            '[id*="feedback" i], [class*="iziToast" i], ' +
+            '[class*="notyf" i]');
+          for (var i = 0; i < found.length; i++) { add(found[i]); }
+        } catch (e) {}
+        try {
+          var nodes = document.querySelectorAll(
+            'div, section, span, p, li');
+          for (var j = 0; j < nodes.length; j++) {
+            var node = nodes[j];
+            if (node.children && node.children.length > 4) { continue; }
+            var text = feedbackText(node);
+            if (text.length >= 3 && text.length <= 220 &&
+                FEEDBACK_PHRASE.test(text)) {
+              add(node);
             }
           }
         } catch (e) {}
+        // Elemen paling spesifik (teks terpendek) dulu, supaya
+        // wadah besar yang memuat seluruh halaman tidak menang.
+        list.sort(function (a, b) {
+          return feedbackText(a).length - feedbackText(b).length;
+        });
+        return list;
       }
-      window.__semogaScanContinuousResult = function (value) {
-        lastFeedbackKey = '';
-        injectResult(value);
-        if (feedbackTimer) { clearInterval(feedbackTimer); }
+      function feedbackSignature(el) {
+        var style = null;
+        try {
+          style = window.getComputedStyle ? getComputedStyle(el) : null;
+        } catch (e) {}
+        var cls = (el.className && String(el.className)) || '';
+        return feedbackText(el) + '|' + cls + '|' +
+          (style ? style.display + '|' + style.visibility + '|' +
+                   style.opacity : '');
+      }
+      function snapshotFeedbackBaseline() {
+        feedbackBaseline = feedbackCandidates().map(function (el) {
+          return { el: el, sig: feedbackSignature(el) };
+        });
+      }
+      function sendNativeFeedback(style, title, detail) {
+        if (feedbackReported || !style || !title) { return; }
+        feedbackReported = true;
+        stopFeedbackWatch();
+        try {
+          window.webkit.messageHandlers.scanner.postMessage({
+            action: 'feedback', style: style,
+            title: title, detail: detail || ''
+          });
+        } catch (e) {}
+      }
+      function titleDetailFromText(text) {
+        var clean = String(text || '').replace(/\\s+/g, ' ').trim();
+        if (!clean) { return null; }
+        var style = feedbackStyleFor(clean, '');
+        var title = style === 'success' ? 'Berhasil'
+          : style === 'warning' ? 'Duplikat'
+          : style === 'error' ? 'Tidak Ditemukan' : 'Hasil Scan';
+        return { style: style || 'success', title: title,
+                 detail: clean };
+      }
+      var lastFeedbackPollAt = 0;
+      function pollNativeFeedback() {
+        if (feedbackReported || Date.now() > feedbackWatchUntil) {
+          return;
+        }
+        // Throttle: MutationObserver bisa terpanggil sangat
+        // sering (heartbeat POS); pindai DOM maksimal tiap
+        // 60 ms, poll berkala 100 ms tetap jalan.
+        var now = Date.now();
+        if (now - lastFeedbackPollAt < 60) { return; }
+        lastFeedbackPollAt = now;
+        var candidates = feedbackCandidates();
+        for (var i = 0; i < candidates.length; i++) {
+          var el = candidates[i];
+          var text = feedbackText(el);
+          if (!text || text.length > 220) { continue; }
+          var cls = (el.className && String(el.className)) || '';
+          var style = feedbackStyleFor(text, cls);
+          if (!style) { continue; }
+          // Abaikan elemen yang persis sama seperti sebelum
+          // injeksi (teks lama/static halaman); yang dilaporkan
+          // hanya yang baru muncul atau berubah sesudah scan.
+          var sig = feedbackSignature(el);
+          var unchanged = false;
+          for (var b = 0; b < feedbackBaseline.length; b++) {
+            if (feedbackBaseline[b].el === el &&
+                feedbackBaseline[b].sig === sig) {
+              unchanged = true;
+              break;
+            }
+          }
+          if (unchanged) { continue; }
+          var parsed = titleDetailFromText(text);
+          if (parsed) {
+            sendNativeFeedback(style, parsed.title, parsed.detail);
+            return;
+          }
+        }
+      }
+      function stopFeedbackWatch() {
+        if (feedbackTimer) {
+          clearInterval(feedbackTimer);
+          feedbackTimer = null;
+        }
+        if (feedbackObserver) {
+          try { feedbackObserver.disconnect(); } catch (e) {}
+          feedbackObserver = null;
+        }
+      }
+      function startFeedbackWatch(value) {
+        stopFeedbackWatch();
+        lastFeedbackPollAt = 0;
+        feedbackReported = false;
+        feedbackValue = value || '';
+        feedbackWatchUntil = Date.now() + 8000;
         var ticks = 0;
         feedbackTimer = setInterval(function () {
           ticks++;
           pollNativeFeedback();
-          if (ticks >= 40) {
-            clearInterval(feedbackTimer);
-            feedbackTimer = null;
+          if (feedbackReported || ticks >= 80) {
+            stopFeedbackWatch();
           }
-        }, 120);
+        }, 100);
+        // MutationObserver: feedback yang muncul sesaat lalu
+        // hilang di antara dua poll tetap tertangkap.
+        try {
+          feedbackObserver = new MutationObserver(function () {
+            pollNativeFeedback();
+          });
+          feedbackObserver.observe(document.documentElement, {
+            childList: true, subtree: true, characterData: true,
+            attributes: true,
+            attributeFilter: ['class', 'style']
+          });
+        } catch (e) { feedbackObserver = null; }
+      }
+      // Baca hasil dari respons AJAX webapp selama jendela
+      // pantau: jalur paling pasti, tidak bergantung markup
+      // feedback/toast yang bisa berubah-ubah antar modul.
+      function feedbackFromResponse(url, bodyText) {
+        if (feedbackReported || Date.now() > feedbackWatchUntil) {
+          return;
+        }
+        if (!bodyText || bodyText.length > 200000) { return; }
+        var data = null;
+        try { data = JSON.parse(bodyText); } catch (e) { return; }
+        if (!data || typeof data !== 'object') { return; }
+        var message = data.message || data.msg || data.pesan ||
+          data.detail || data.info || '';
+        if (typeof message !== 'string' || !message.trim()) { return; }
+        var status = String(
+          data.status || data.state || data.result || '').toLowerCase();
+        var style = feedbackStyleFor(message, status);
+        if (!style) {
+          if (data.success === true || status === 'success' ||
+              status === 'ok' || status === 'berhasil') {
+            style = 'success';
+          } else if (data.success === false || status === 'error' ||
+                     status === 'gagal' || status === 'failed') {
+            style = 'error';
+          } else if (status === 'warning' || status === 'duplicate' ||
+                     status === 'duplikat') {
+            style = 'warning';
+          }
+        }
+        if (!style) { return; }
+        var parsed = titleDetailFromText(message);
+        sendNativeFeedback(style, parsed.title, parsed.detail);
+      }
+      if (!window.__semogaFeedbackNetInstalled) {
+        window.__semogaFeedbackNetInstalled = true;
+        try {
+          var originalFetch = window.fetch;
+          if (originalFetch) {
+            window.fetch = function () {
+              var args = arguments;
+              var url = '';
+              try {
+                url = String((args[0] && args[0].url) || args[0] || '');
+              } catch (e) {}
+              var promise = originalFetch.apply(this, args);
+              try {
+                promise.then(function (response) {
+                  try {
+                    response.clone().text().then(function (text) {
+                      feedbackFromResponse(url, text);
+                    }).catch(function () {});
+                  } catch (e) {}
+                }).catch(function () {});
+              } catch (e) {}
+              return promise;
+            };
+          }
+        } catch (e) {}
+        try {
+          var xhrOpen = XMLHttpRequest.prototype.open;
+          var xhrSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.open = function (method, url) {
+            this.__semogaFeedbackUrl = String(url || '');
+            return xhrOpen.apply(this, arguments);
+          };
+          XMLHttpRequest.prototype.send = function () {
+            var xhr = this;
+            try {
+              xhr.addEventListener('load', function () {
+                try {
+                  if (!xhr.responseType ||
+                      xhr.responseType === 'text') {
+                    feedbackFromResponse(
+                      xhr.__semogaFeedbackUrl || '',
+                      xhr.responseText || '');
+                  } else if (xhr.responseType === 'json' &&
+                             xhr.response) {
+                    feedbackFromResponse(
+                      xhr.__semogaFeedbackUrl || '',
+                      JSON.stringify(xhr.response));
+                  }
+                } catch (e) {}
+              });
+            } catch (e) {}
+            return xhrSend.apply(this, arguments);
+          };
+        } catch (e) {}
+      }
+      window.__semogaScanContinuousResult = function (value) {
+        // Baseline SEBELUM injeksi: feedback lama di halaman
+        // tidak boleh terbaca sebagai hasil scan ini.
+        snapshotFeedbackBaseline();
+        var done = injectResult(value);
+        if (!done) {
+          feedbackReported = false;
+          feedbackWatchUntil = Date.now() + 1000;
+          sendNativeFeedback('error', 'Tidak Dapat Diproses',
+            'Textbox scan tidak ditemukan untuk ' + value);
+          return;
+        }
+        startFeedbackWatch(value);
+        // Poll pertama seketika: feedback sinkron webapp
+        // (duplikat dicek lokal) langsung tampil.
+        pollNativeFeedback();
       };
       window.__semogaScanResult = function (value) {
         // Tutup sesi + mulai jendela abaikan SEBELUM injeksi: handler OK
@@ -8684,7 +8943,7 @@ struct WebView: UIViewRepresentable {
             }
         }
 
-        private func handleScannerMessage() {
+        private func handleScannerMessage(_ body: [String: Any] = [:]) {
             // Scanner sudah tampil: panggilan berikutnya bergabung ke
             // sesi yang sama di bridge JS, jadi di sini cukup abaikan.
             // Dulu keadaan ini memanggil __semogaScanCancel yang
@@ -8710,9 +8969,13 @@ struct WebView: UIViewRepresentable {
             // Pakai scanner hangat bila ada (v1.1.71).
             let scanner = warmedScanner ?? NativeScannerViewController()
             warmedScanner = nil
-            // Semua sesi scanner native default kontinu (manual close X),
-            // standar operasional gudang (v1.1.85).
-            scanner.continuousMode = true
+            // Continuous hanya modul yang butuh scan beruntun
+            // (v1.1.89): POS tambah barang, Scan Out, Sortir
+            // Pengiriman — ditentukan bridge JS dari konteks
+            // halaman, kamera tetap terbuka dan keluar hanya
+            // lewat X. Modul lain sekali scan langsung keluar.
+            scanner.continuousMode =
+                (body["continuous"] as? NSNumber)?.boolValue ?? false
             scanner.modalPresentationStyle = .fullScreen
             scanner.onContinuousResult = { [weak self] value in
                 guard let self = self else { return }
@@ -9175,7 +9438,7 @@ struct WebView: UIViewRepresentable {
                     let detail = (body["detail"] as? String) ?? ""
                     presentedScanner?.showFeedback(style: style, title: title, detail: detail)
                 } else {
-                    handleScannerMessage()
+                    handleScannerMessage(body)
                 }
                 return
             }

@@ -17,8 +17,10 @@ final class NativeScannerViewController: UIViewController,
     var onResult: ((String) -> Void)?
     /// Dipanggil berulang tanpa menutup kamera (selalu kontinu).
     var onContinuousResult: ((String) -> Void)?
-    /// Mode kontinu selalu aktif secara default (manual close dengan tombol X).
-    var continuousMode: Bool = true
+    /// Mode kontinu hanya modul yang butuh scan beruntun
+    /// (POS tambah barang, Scan Out, Sortir Pengiriman);
+    /// ditentukan bridge JS, keluar hanya lewat X (v1.1.89).
+    var continuousMode: Bool = false
     /// Dipanggil saat pengguna menutup scanner tanpa hasil.
     var onCancel: (() -> Void)?
 
@@ -259,9 +261,16 @@ final class NativeScannerViewController: UIViewController,
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchDown)
         view.addSubview(closeButton)
 
-        // Banner feedback hasil scan di dalam kamera (v1.1.85).
-        feedbackBanner.layer.cornerRadius = 14
-        feedbackBanner.layer.borderWidth = 1
+        // Overlay feedback hasil scan di tengah kamera
+        // (v1.1.85, diperbesar v1.1.89): bentuknya seperti
+        // overlay modul webapp — kartu besar di tengah layar
+        // kamera, bukan banner kecil di atas.
+        feedbackBanner.layer.cornerRadius = 20
+        feedbackBanner.layer.borderWidth = 1.5
+        feedbackBanner.layer.shadowColor = UIColor.black.cgColor
+        feedbackBanner.layer.shadowOpacity = 0.35
+        feedbackBanner.layer.shadowRadius = 18
+        feedbackBanner.layer.shadowOffset = CGSize(width: 0, height: 6)
         feedbackBanner.alpha = 0
         feedbackBanner.isUserInteractionEnabled = false
         feedbackBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -270,13 +279,15 @@ final class NativeScannerViewController: UIViewController,
         feedbackIconView.tintColor = .white
         feedbackIconView.translatesAutoresizingMaskIntoConstraints = false
 
-        feedbackTitleLabel.font = .systemFont(ofSize: 15, weight: .bold)
+        feedbackTitleLabel.font = .systemFont(ofSize: 20, weight: .bold)
         feedbackTitleLabel.textColor = .white
-        feedbackTitleLabel.numberOfLines = 1
+        feedbackTitleLabel.numberOfLines = 2
+        feedbackTitleLabel.textAlignment = .center
 
-        feedbackDetailLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        feedbackDetailLabel.textColor = UIColor.white.withAlphaComponent(0.92)
-        feedbackDetailLabel.numberOfLines = 2
+        feedbackDetailLabel.font = .systemFont(ofSize: 15, weight: .medium)
+        feedbackDetailLabel.textColor = UIColor.white.withAlphaComponent(0.94)
+        feedbackDetailLabel.numberOfLines = 3
+        feedbackDetailLabel.textAlignment = .center
 
         let textStack = UIStackView(arrangedSubviews: [feedbackTitleLabel, feedbackDetailLabel])
         textStack.axis = .vertical
@@ -288,15 +299,15 @@ final class NativeScannerViewController: UIViewController,
         view.addSubview(feedbackBanner)
 
         NSLayoutConstraint.activate([
-            feedbackIconView.leadingAnchor.constraint(equalTo: feedbackBanner.leadingAnchor, constant: 14),
-            feedbackIconView.centerYAnchor.constraint(equalTo: feedbackBanner.centerYAnchor),
-            feedbackIconView.widthAnchor.constraint(equalToConstant: 26),
-            feedbackIconView.heightAnchor.constraint(equalToConstant: 26),
+            feedbackIconView.centerXAnchor.constraint(equalTo: feedbackBanner.centerXAnchor),
+            feedbackIconView.topAnchor.constraint(equalTo: feedbackBanner.topAnchor, constant: 18),
+            feedbackIconView.widthAnchor.constraint(equalToConstant: 48),
+            feedbackIconView.heightAnchor.constraint(equalToConstant: 48),
 
-            textStack.leadingAnchor.constraint(equalTo: feedbackIconView.trailingAnchor, constant: 12),
-            textStack.trailingAnchor.constraint(equalTo: feedbackBanner.trailingAnchor, constant: -14),
-            textStack.topAnchor.constraint(equalTo: feedbackBanner.topAnchor, constant: 11),
-            textStack.bottomAnchor.constraint(equalTo: feedbackBanner.bottomAnchor, constant: -11)
+            textStack.leadingAnchor.constraint(equalTo: feedbackBanner.leadingAnchor, constant: 18),
+            textStack.trailingAnchor.constraint(equalTo: feedbackBanner.trailingAnchor, constant: -18),
+            textStack.topAnchor.constraint(equalTo: feedbackIconView.bottomAnchor, constant: 10),
+            textStack.bottomAnchor.constraint(equalTo: feedbackBanner.bottomAnchor, constant: -18)
         ])
 
         // Tombol senter (kanan atas).
@@ -320,9 +331,11 @@ final class NativeScannerViewController: UIViewController,
             torchButton.widthAnchor.constraint(equalToConstant: 48),
             torchButton.heightAnchor.constraint(equalToConstant: 48),
 
-            feedbackBanner.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: 14),
-            feedbackBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            feedbackBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            feedbackBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            feedbackBanner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -30),
+            feedbackBanner.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 28),
+            feedbackBanner.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -28),
+            feedbackBanner.widthAnchor.constraint(lessThanOrEqualToConstant: 340),
 
             hintLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             hintLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -48),
@@ -635,7 +648,10 @@ final class NativeScannerViewController: UIViewController,
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, !self.finished else { return }
                 self.onContinuousResult?(value)
-                self.showFeedback(style: "loading", title: "Memproses...", detail: value, duration: 2.0)
+                // Overlay hanya untuk hasil akhir webapp
+                // (berhasil/duplikat/tidak ditemukan) seperti
+                // modul webapp-nya; "Memproses" tidak menutupi
+                // bidikan saat scan beruntun (v1.1.89).
                 self.successHaptic.notificationOccurred(.success)
                 AudioServicesPlaySystemSound(1057)
             }
@@ -690,8 +706,31 @@ final class NativeScannerViewController: UIViewController,
             self.feedbackDetailLabel.text = detail
             self.feedbackDetailLabel.isHidden = detail.isEmpty
             self.view.bringSubviewToFront(self.feedbackBanner)
-            UIView.animate(withDuration: 0.16) {
+            // Overlay muncul langsung di tengah kamera dengan
+            // pop halus seperti overlay modul webapp (v1.1.89).
+            if self.feedbackBanner.alpha < 0.05 {
+                self.feedbackBanner.transform =
+                    CGAffineTransform(scaleX: 0.92, y: 0.92)
+            }
+            UIView.animate(withDuration: 0.18,
+                           delay: 0,
+                           usingSpringWithDamping: 0.82,
+                           initialSpringVelocity: 0.4,
+                           options: [.allowUserInteraction]) {
                 self.feedbackBanner.alpha = 1
+                self.feedbackBanner.transform = .identity
+            }
+            // Denyutan mengikuti hasil: sukses/warning/error
+            // terasa beda tanpa melihat layar.
+            switch style.lowercased() {
+            case "success":
+                self.successHaptic.notificationOccurred(.success)
+            case "warning":
+                self.successHaptic.notificationOccurred(.warning)
+            case "error":
+                self.successHaptic.notificationOccurred(.error)
+            default:
+                break
             }
             let work = DispatchWorkItem { [weak self] in
                 UIView.animate(withDuration: 0.22) {
