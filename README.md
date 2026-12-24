@@ -1085,3 +1085,31 @@ SemogaMakmur/
   logo/atribusi MapKit digeser masuk area yang terlihat.
   Scanner, kamera foto, printer Bluetooth, Face ID, header,
   navbar, dan keyboard tidak diubah.
+
+## Perbaikan v1.1.41
+
+- **Halaman terang tidak lagi jadi dark sendiri** (laporan Daftar
+  Jual/Detail Penjualan tampil mode dark padahal tema terang):
+  webview dipatok ke skema sistem iPhone
+  (`overrideUserInterfaceStyle`), jadi `prefers-color-scheme`
+  webapp tidak lagi digerakkan deteksi tema native — sebelumnya
+  environment colorScheme root (untuk ikon status bar) diwarisi
+  webview dan mode otomatis webapp bisa berbalik gelap lalu
+  mengunci dirinya. Deteksi gelap/terang bridge tema juga
+  sekarang mendahulukan latar halaman terukur; class
+  dark/auto-dark yang tertinggal dari halaman/modal sebelumnya
+  tidak lagi mengalahkan halaman yang benar-benar terang.
+- **Strip atas sama persis warna header halaman** (laporan
+  Riwayat Dropship strip abu gelap tidak pas, POS sudah pas):
+  bridge tema melaporkan warna header teratas terukur dan strip
+  status bar/header native memakainya apa adanya; palette tetap
+  hanya cadangan sebelum deteksi pertama.
+- **Backdrop hanya modal sungguhan**: deteksi modal diperketat
+  ke `.modal.show`/`.modal.in`/`dialog[open]`/
+  `[aria-modal="true"]` dan backdrop yang menutupi hampir
+  seluruh layar; elemen generik berclass overlay/modal di
+  halaman biasa tidak lagi menggelapkan strip. Backdrop halaman
+  lama juga dibersihkan saat navigasi commit. Popup POS
+  (backdrop sungguhan) tetap menggelapkan strip seperti
+  v1.1.37. Scanner, kamera foto, printer Bluetooth, Face ID,
+  peta, navbar, dan keyboard tidak diubah.
