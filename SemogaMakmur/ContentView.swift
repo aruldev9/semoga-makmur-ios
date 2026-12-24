@@ -20,6 +20,10 @@ struct ContentView: View {
     /// di belakang modal; nil saat tidak ada modal, strip kembali
     /// ke warna header/tema halaman.
     @State private var modalBackdrop: UIColor?
+    /// Warna header halaman terukur dari bridge tema (v1.1.41).
+    /// Strip atas memakai warna persis ini; palette tetap hanya
+    /// cadangan sebelum halaman pertama terdeteksi.
+    @State private var pageHeaderColor: UIColor?
     /// Keadaan header halaman saat ini (layout utama/mobile/login),
     /// dilaporkan bridge header. Dipertahankan selama navigasi sampai
     /// halaman baru terdeteksi, supaya header native tidak berkedip
@@ -50,7 +54,9 @@ struct ContentView: View {
     /// #0F1D3A (header halaman mobile webapp).
     private var stripColor: UIColor {
         let base: UIColor
-        if !isDark {
+        if let pageHeaderColor = pageHeaderColor {
+            base = pageHeaderColor
+        } else if !isDark {
             base = .white
         } else {
             base = headerState.showsNativeHeader
@@ -115,10 +121,15 @@ struct ContentView: View {
                                 loadError = nil
                             },
                             themeColor: stripColor,
-                            onThemeColor: { dark, backdrop in
+                            systemIsDark: systemColorScheme == .dark,
+                            onThemeColor: { dark, backdrop, header in
                                 if pageIsDark != dark { pageIsDark = dark }
                                 if modalBackdrop != backdrop {
                                     modalBackdrop = backdrop
+                                }
+                                if let header = header,
+                                   pageHeaderColor != header {
+                                    pageHeaderColor = header
                                 }
                             },
                             onHeaderState: { state in

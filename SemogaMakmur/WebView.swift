@@ -59,9 +59,17 @@ struct WebView: UIViewRepresentable {
     /// dengan strip status bar/header native supaya tidak ada kedip
     /// warna lain saat pindah halaman.
     var themeColor: UIColor
+    /// Skema sistem iPhone (v1.1.41): webview dipatok ke skema
+    /// ini, BUKAN skema hasil deteksi halaman. Environment
+    /// colorScheme root dipakai native untuk ikon status bar;
+    /// bila webview ikut mewarisinya, prefers-color-scheme di
+    /// webapp berubah mengikuti deteksi native dan mode
+    /// otomatis webapp bisa berbalik gelap sendiri (halaman
+    /// Detail Penjualan jadi dark padahal tema terang).
+    var systemIsDark: Bool = false
     /// Dipanggil saat mode terang/gelap halaman berubah.
     /// (mode gelap, warna backdrop modal terbuka atau nil).
-    var onThemeColor: (Bool, UIColor?) -> Void
+    var onThemeColor: (Bool, UIColor?, UIColor?) -> Void
     /// Dipanggil saat keadaan header halaman terdeteksi/berubah
     /// (layout utama vs mobile khusus vs login, avatar, titik lonceng).
     var onHeaderState: (NativeHeaderState) -> Void
@@ -189,6 +197,9 @@ struct WebView: UIViewRepresentable {
         config.userContentController = userContentController
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        // prefers-color-scheme webapp = skema sistem iPhone saja
+        // (v1.1.41), tidak digerakkan deteksi tema halaman.
+        webView.overrideUserInterfaceStyle = systemIsDark ? .dark : .light
         // Skala halaman persis 1 seperti PWA (v1.1.26), tidak ada
         // zoom bawaan yang membuat login/PIN terasa lebih luas.
         webView.pageZoom = 1.0
@@ -219,6 +230,10 @@ struct WebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
         applyThemeColor(themeColor, to: uiView)
+        let style: UIUserInterfaceStyle = systemIsDark ? .dark : .light
+        if uiView.overrideUserInterfaceStyle != style {
+            uiView.overrideUserInterfaceStyle = style
+        }
         // Muat ulang hanya bila alamat server berubah (dari layar pengaturan).
         if context.coordinator.loadedURL != url {
             context.coordinator.loadedURL = url
@@ -3576,16 +3591,51 @@ struct WebView: UIViewRepresentable {
         return null;
       }
       function detectDark() {
-        var mode = explicitMode();
-        if (mode !== null) { return mode; }
+        // v1.1.41: latar halaman TERUKUR didahulukan. Class
+        // dark/auto-dark bisa tertinggal dari halaman/modal
+        // sebelumnya (PJAX) dan membuat halaman terang
+        // terdeteksi gelap; sebaliknya halaman yang benar-benar
+        // gelap latarnya memang gelap. Penanda eksplisit hanya
+        // dipakai bila latar tidak terbaca (transparan).
         var body = backgroundOf(document.body) ||
           backgroundOf(document.documentElement);
         if (body) { return isDarkColor(body); }
+        var mode = explicitMode();
+        if (mode !== null) { return mode; }
         var meta = metaIsDark();
         if (meta !== null) { return meta; }
         try {
           return window.matchMedia('(prefers-color-scheme: dark)').matches;
         } catch (e) { return false; }
+      }
+      // Warna header halaman terukur (v1.1.41): elemen header
+      // teratas yang terlihat dan berlatar opak; cadangan latar
+      // body. Strip status bar native memakai warna persis ini,
+      // bukan palette tebakan layout (strip Dropship sempat abu
+      // gelap padahal header halamannya putih).
+      function headerColor() {
+        var els = document.querySelectorAll(
+          'header, .main-header, .mobile-header, .app-header, ' +
+          '.topbar, .top-bar, [class*="header" i]');
+        var best = null;
+        var bestTop = 1e9;
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          var rect = el.getBoundingClientRect
+            ? el.getBoundingClientRect() : null;
+          if (!rect || rect.width < (window.innerWidth || 0) * 0.5 ||
+              rect.height <= 0 || rect.height > 220) { continue; }
+          if (rect.top < -4 || rect.top > 160) { continue; }
+          var style = window.getComputedStyle
+            ? getComputedStyle(el) : null;
+          if (style && (style.display === 'none' ||
+              style.visibility === 'hidden')) { continue; }
+          var color = backgroundOf(el);
+          if (!color) { continue; }
+          if (rect.top < bestTop) { bestTop = rect.top; best = color; }
+        }
+        return best || backgroundOf(document.body) ||
+          backgroundOf(document.documentElement);
       }
       // --- Modal/popup terbuka + warna backdrop (v1.1.37) ---
       // Warna backdrop dibaca apa adanya (rgba + opacity elemen),
@@ -3633,8 +3683,19 @@ struct WebView: UIViewRepresentable {
         var els = document.querySelectorAll(
           '.modal-backdrop, .backdrop, .overlay-backdrop, ' +
           '[class*="backdrop" i]');
+        var vw = window.innerWidth || 0;
+        var vh = window.innerHeight || 0;
         for (var i = 0; i < els.length; i++) {
           if (!isVisible(els[i])) { continue; }
+          // Backdrop sungguhan menutupi hampir seluruh layar;
+          // elemen berclass backdrop kecil/parsial di halaman
+          // biasa bukan modal (v1.1.41).
+          var rect = els[i].getBoundingClientRect
+            ? els[i].getBoundingClientRect() : null;
+          if (rect && vw > 0 && vh > 0 &&
+              (rect.width < vw * 0.8 || rect.height < vh * 0.5)) {
+            continue;
+          }
           var color = backdropColorOf(els[i]);
           if (color) { return color; }
         }
@@ -3645,10 +3706,15 @@ struct WebView: UIViewRepresentable {
       // yang disembunyikan bridge native display:none, jadi tidak
       // terhitung; sesi native-nya sendiri full-screen.
       function openModal() {
+        // v1.1.41: hanya modal yang BENAR-BENAR terbuka.
+        // Selector generik [class*=overlay]/[class*=modal] lama
+        // menangkap elemen biasa di halaman terang (Dropship)
+        // dan menggelapkan strip tanpa modal apa pun.
         var els = document.querySelectorAll(
-          '.modal, [role="dialog"], dialog[open], .popup, .sheet, ' +
-          '[class*="modal" i], [class*="overlay" i]');
+          '.modal.show, .modal.in, dialog[open], ' +
+          '[aria-modal="true"], .popup.show, .sheet.show');
         var vw = window.innerWidth || 0;
+        var vh = window.innerHeight || 0;
         // Lintasan pertama: wadah modal custom yang sekaligus
         // backdrop-nya (latar rgba tembus pandang menutupi hampir
         // seluruh layar) — warnanya yang dipakai, bukan default.
@@ -3659,8 +3725,8 @@ struct WebView: UIViewRepresentable {
           var rect = el.getBoundingClientRect
             ? el.getBoundingClientRect() : null;
           var color = backdropColorOf(el);
-          if (color && color.a < 0.95 && rect && vw > 0 &&
-              rect.width >= vw * 0.8) {
+          if (color && color.a < 0.95 && rect && vw > 0 && vh > 0 &&
+              rect.width >= vw * 0.8 && rect.height >= vh * 0.6) {
             return color;
           }
         }
@@ -3693,17 +3759,20 @@ struct WebView: UIViewRepresentable {
           sendTimer = null;
           var dark = detectDark();
           var backdrop = modalBackdrop();
+          var header = headerColor();
           var key = dark + '|' + (backdrop
             ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
               backdrop.a.toFixed(3)
-            : 'none');
+            : 'none') + '|' + (header
+            ? header.r + ',' + header.g + ',' + header.b : 'none');
           if (key === lastSent) { return; }
           lastSent = key;
           try {
             window.webkit.messageHandlers.theme.postMessage({
               dark: dark,
               modalOpen: !!backdrop,
-              backdrop: backdrop
+              backdrop: backdrop,
+              header: header
             });
           } catch (e) {}
         }, 120);
@@ -6696,9 +6765,14 @@ struct WebView: UIViewRepresentable {
         var loadedURL: URL?
         private let onLoadFailure: (Error) -> Void
         private let onLoadSuccess: () -> Void
-        private let onThemeColor: (Bool, UIColor?) -> Void
+        private let onThemeColor: (Bool, UIColor?, UIColor?) -> Void
         private let onHeaderState: (NativeHeaderState) -> Void
         private let onBottomBarState: (NativeBottomBarState) -> Void
+        /// Tema terakhir yang dilaporkan bridge (v1.1.41), untuk
+        /// membersihkan backdrop modal halaman lama saat navigasi
+        /// tanpa mengubah mode terang/gelap yang sedang tampil.
+        private var lastThemeDark = false
+        private var lastHeaderColor: UIColor?
 
         // MARK: Transisi halaman (snapshot crossfade)
         /// Overlay snapshot halaman sebelumnya selama halaman baru dimuat,
@@ -6778,7 +6852,7 @@ struct WebView: UIViewRepresentable {
 
         init(onLoadFailure: @escaping (Error) -> Void,
              onLoadSuccess: @escaping () -> Void,
-             onThemeColor: @escaping (Bool, UIColor?) -> Void,
+             onThemeColor: @escaping (Bool, UIColor?, UIColor?) -> Void,
              onHeaderState: @escaping (NativeHeaderState) -> Void,
              onBottomBarState: @escaping (NativeBottomBarState) -> Void) {
             self.onLoadFailure = onLoadFailure
@@ -6879,6 +6953,15 @@ struct WebView: UIViewRepresentable {
             // sudah tidak ada dan id-nya mulai lagi dari 1 di halaman baru,
             // jadi keadaan bridge lama dibersihkan supaya tidak bentrok.
             resetGeolocationState()
+            // Backdrop modal halaman lama tidak boleh tertinggal
+            // menggelapkan strip halaman baru (v1.1.41, laporan
+            // strip Dropship abu gelap): halaman baru melaporkan
+            // backdrop-nya sendiri bila modal memang terbuka.
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.onThemeColor(self.lastThemeDark, nil,
+                                  self.lastHeaderColor)
+            }
             // Peta halaman lama tidak boleh tertinggal di halaman baru.
             nativeMapManager.clearAll()
             // Lepas overlay snapshot secepat mungkin (v1.1.5): crossfade
@@ -7390,8 +7473,24 @@ struct WebView: UIViewRepresentable {
                     blue: CGFloat(min(max(b, 0), 255)) / 255,
                     alpha: CGFloat(min(max(a, 0), 1)))
             }
+            // Warna header halaman terukur (v1.1.41): strip atas
+            // sama persis warna header halaman, bukan palette
+            // tebakan layout.
+            var header: UIColor?
+            if let raw = body["header"] as? [String: Any],
+               let r = (raw["r"] as? NSNumber)?.doubleValue,
+               let g = (raw["g"] as? NSNumber)?.doubleValue,
+               let b = (raw["b"] as? NSNumber)?.doubleValue {
+                header = UIColor(
+                    red: CGFloat(min(max(r, 0), 255)) / 255,
+                    green: CGFloat(min(max(g, 0), 255)) / 255,
+                    blue: CGFloat(min(max(b, 0), 255)) / 255,
+                    alpha: 1)
+            }
+            lastThemeDark = dark
+            if let header = header { lastHeaderColor = header }
             DispatchQueue.main.async { [weak self] in
-                self?.onThemeColor(dark, backdrop)
+                self?.onThemeColor(dark, backdrop, header)
             }
         }
 
