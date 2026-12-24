@@ -262,6 +262,14 @@ struct WebView: UIViewRepresentable {
     }
 
     private func applyThemeColor(_ color: UIColor, to webView: WKWebView) {
+        // updateUIView terpanggil tiap alpha backdrop berubah
+        // selama fade sheet; jangan sentuh layer webview bila
+        // warnanya sama (v1.1.53).
+        if webView.backgroundColor == color &&
+            webView.underPageBackgroundColor == color &&
+            webView.scrollView.backgroundColor == color {
+            return
+        }
         webView.isOpaque = true
         webView.backgroundColor = color
         webView.underPageBackgroundColor = color
@@ -627,7 +635,7 @@ struct WebView: UIViewRepresentable {
         prewarmTimer = setTimeout(function () {
           prewarmTimer = null;
           maybePrewarmCamera();
-        }, 60);
+        }, 350);
       }
       try {
         new MutationObserver(schedulePrewarm)
@@ -980,9 +988,9 @@ struct WebView: UIViewRepresentable {
         injectTimer = setTimeout(function () {
           injectTimer = null;
           injectPreviewClose();
-        }, 200);
+        }, 350);
       }
-      setInterval(scheduleInject, 400);
+      setInterval(scheduleInject, 1000);
       try {
         new MutationObserver(scheduleInject)
           .observe(document.documentElement,
@@ -4014,6 +4022,40 @@ struct WebView: UIViewRepresentable {
         color.a = color.a * effectiveOpacity(el);
         return color.a >= 0.01 ? color : null;
       }
+      // Elemen backdrop terakhir yang terbukti menggelapkan
+      // strip (v1.1.53): selama transisi sheet/popup, alpha-nya
+      // disampel langsung dari elemen ini saja per frame,
+      // tanpa pemindaian penuh (probe elementsFromPoint +
+      // getComputedStyle/getBoundingClientRect banyak elemen)
+      // yang dulu berjalan tiap 16ms dan membuat animasi
+      // transform/opacity sheet web patah-patah.
+      var cachedBackdropEl = null;
+      var promotedSheetEls = [];
+      function promoteSheet(el) {
+        // Naikkan backdrop + kartu sheet ke layer kompositor
+        // selama transisi supaya geser/fade tidak melukis ulang
+        // halaman di belakangnya tiap frame; dilepas sesudahnya.
+        try {
+          if (!el || promotedSheetEls.indexOf(el) !== -1) { return; }
+          el.style.willChange = 'opacity';
+          promotedSheetEls.push(el);
+          var kids = el.children || [];
+          for (var i = 0; i < kids.length; i++) {
+            var r = kids[i].getBoundingClientRect
+              ? kids[i].getBoundingClientRect() : null;
+            if (r && r.height > 150 && r.width > 200) {
+              kids[i].style.willChange = 'transform, opacity';
+              promotedSheetEls.push(kids[i]);
+            }
+          }
+        } catch (e) {}
+      }
+      function demoteSheet() {
+        promotedSheetEls.forEach(function (el) {
+          try { el.style.willChange = ''; } catch (e) {}
+        });
+        promotedSheetEls = [];
+      }
       // Backdrop terlihat: elemen backdrop Bootstrap/custom.
       function visibleBackdrop() {
         var els = document.querySelectorAll(
@@ -4034,7 +4076,7 @@ struct WebView: UIViewRepresentable {
           }
           if (!reachesTop(els[i])) { continue; }
           var color = backdropColorOf(els[i]);
-          if (color) { return color; }
+          if (color) { cachedBackdropEl = els[i]; return color; }
         }
         return null;
       }
@@ -4065,6 +4107,7 @@ struct WebView: UIViewRepresentable {
           if (color && color.a < 0.95 && rect && vw > 0 && vh > 0 &&
               rect.width >= vw * 0.8 && rect.height >= vh * 0.6 &&
               reachesTop(el)) {
+            cachedBackdropEl = el;
             return color;
           }
         }
@@ -4119,6 +4162,7 @@ struct WebView: UIViewRepresentable {
           var card = el.querySelector(
             'button, input, select, textarea, a[href]');
           if (!card) { continue; }
+          cachedBackdropEl = el;
           return color;
         }
         return null;
@@ -4164,6 +4208,7 @@ struct WebView: UIViewRepresentable {
             if (rect && rect.width >= vw * 0.8 &&
                 rect.height >= vh * 0.5 && rect.top <= 4 &&
                 style.pointerEvents !== 'none') {
+              cachedBackdropEl = el;
               return {
                 backdrop: { r: color.r, g: color.g, b: color.b,
                             a: alpha },
@@ -4273,41 +4318,78 @@ struct WebView: UIViewRepresentable {
         return y < -2;
       }
       function send() {
-        // Tepi depan seketika + ekor maks 16ms (v1.1.51): dulu
-        // setiap laporan menunggu timer 30ms, jadi strip selalu
-        // tertinggal dari fade backdrop dan transisi putih ke
-        // pudar terlihat terpisah. Sekarang sampel pertama
-        // terkirim pada frame yang sama dengan ketukan/mutasi.
+        // Selama transisi sheet/popup, sampler rAF ringan di
+        // bawah yang melaporkan alpha backdrop; pemindaian
+        // penuh dari mutasi/timer ditahan sampai transisi
+        // selesai supaya tidak merebut main thread dari
+        // animasi transform/opacity sheet (v1.1.53).
+        if (Date.now() < transitionUntil) { return; }
         var now = Date.now();
         if (sendTimer) { return; }
         if (now - lastSendAt >= 16) {
           lastSendAt = now;
-          sendNow();
+          sendNow(false);
           return;
         }
         sendTimer = setTimeout(function () {
           sendTimer = null;
           lastSendAt = Date.now();
-          sendNow();
+          sendNow(false);
         }, 16 - (now - lastSendAt));
       }
-      function sendNow() {
-        {
-          if (pullIsFrozen()) { return; }
-          var preference = themePreference();
-          var dark = detectDark();
-          var backdrop = modalBackdrop();
-          var header = headerColor();
+      var cachedTheme = null;
+      var lastFullScanAt = 0;
+      var prevBackdropAlpha = 0;
+      function quantizeBackdrop(backdrop) {
+        if (!backdrop) { return null; }
+        var a = Math.round(backdrop.a * 100) / 100;
+        if (a < 0.01) { return null; }
+        return { r: backdrop.r, g: backdrop.g, b: backdrop.b, a: a };
+      }
+      function sendNow(fast) {
+        if (pullIsFrozen()) { return; }
+        var preference, dark, header, backdrop;
+        if (fast && cachedTheme && cachedBackdropEl &&
+            cachedBackdropEl.isConnected) {
+          // Jalur cepat transisi: hanya baca warna/opacity
+          // elemen backdrop ter-cache (tanpa layout/rect,
+          // tanpa probe, tanpa pindai header/tema). Alpha
+          // dikuantisasi 0,01 supaya laporan ke native dan
+          // render ulang SwiftUI tidak berjalan 60x/detik.
+          preference = cachedTheme.preference;
+          dark = cachedTheme.dark;
+          header = cachedTheme.header;
+          backdrop = quantizeBackdrop(
+            backdropColorOf(cachedBackdropEl));
+        } else {
+          if (fast && Date.now() - lastFullScanAt < 100) {
+            return;
+          }
+          lastFullScanAt = Date.now();
+          preference = themePreference();
+          dark = detectDark();
+          backdrop = quantizeBackdrop(modalBackdrop());
+          header = headerColor();
           if (!headerFound) {
             var probe = topStack();
             if (probe && probe.opaque) { header = probe.opaque; }
           }
-          var key = (preference || 'unknown') + '|' + dark + '|' + (backdrop
-            ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
-              backdrop.a.toFixed(3)
-            : 'none') + '|' + (header
-            ? header.r + ',' + header.g + ',' + header.b : 'none');
-          if (key === lastSent) { return; }
+          cachedTheme = { preference: preference, dark: dark,
+                          header: header };
+          if (backdrop && cachedBackdropEl &&
+              Date.now() < transitionUntil) {
+            promoteSheet(cachedBackdropEl);
+          }
+        }
+        var alpha = backdrop ? backdrop.a : 0;
+        var alphaChanged = Math.abs(alpha - prevBackdropAlpha) > 0.01;
+        prevBackdropAlpha = alpha;
+        var key = (preference || 'unknown') + '|' + dark + '|' + (backdrop
+          ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
+            backdrop.a.toFixed(2)
+          : 'none') + '|' + (header
+          ? header.r + ',' + header.g + ',' + header.b : 'none');
+        if (key !== lastSent) {
           lastSent = key;
           try {
             window.webkit.messageHandlers.theme.postMessage({
@@ -4319,6 +4401,43 @@ struct WebView: UIViewRepresentable {
             });
           } catch (e) {}
         }
+        // Backdrop yang alpha-nya sedang bergerak (sheet
+        // dibuka programatik tanpa ketukan) mulai dilacak
+        // per frame sampai fade selesai.
+        if (alphaChanged && !endingTransition &&
+            Date.now() >= transitionUntil) {
+          trackTransition();
+        }
+      }
+      // Pelacak transisi sheet/popup (v1.1.53): dulu alpha
+      // backdrop disampel timer 0/16/32/...ms dan tiap sampel
+      // menjalankan pemindaian penuh (probe tiga titik,
+      // effectiveOpacity banyak elemen, headerColor) di main
+      // thread yang sama dengan animasi sheet, sehingga
+      // geser/fade sheet patah. Sekarang satu rAF membaca
+      // elemen backdrop ter-cache saja; strip tetap memudar
+      // barengan backdrop, sheet tetap mulus. Sesudah
+      // transisi, satu pemindaian penuh merekonsiliasi.
+      var transitionUntil = 0;
+      var transitionRaf = null;
+      var endingTransition = false;
+      function trackTransition() {
+        transitionUntil = Date.now() + 650;
+        if (cachedBackdropEl) { promoteSheet(cachedBackdropEl); }
+        if (transitionRaf) { return; }
+        var step = function () {
+          transitionRaf = null;
+          sendNow(true);
+          if (Date.now() < transitionUntil) {
+            transitionRaf = window.requestAnimationFrame(step);
+          } else {
+            demoteSheet();
+            endingTransition = true;
+            sendNow(false);
+            endingTransition = false;
+          }
+        };
+        transitionRaf = window.requestAnimationFrame(step);
       }
       // Optimisasi v1.1.38: mutasi DOM yang tidak menyangkut
       // tema/modal/backdrop (heartbeat stok/harga POS, timer,
@@ -4333,7 +4452,22 @@ struct WebView: UIViewRepresentable {
           // berclass apa pun (translate/opacity sheet custom):
           // semua mutasi atribut relevan, send() ter-throttle
           // 60ms dan dedupe (v1.1.45).
-          if (m.type === 'attributes') { return true; }
+          if (m.type === 'attributes') {
+            // Mutasi style transform sheet yang dianimasikan
+            // JS webapp tiap frame bukan perubahan backdrop;
+            // hanya style wadah modal/backdrop dan class/
+            // data-theme yang relevan (v1.1.53).
+            if (m.attributeName === 'style') {
+              var st = m.target;
+              if (st === document.documentElement ||
+                  st === document.body) { return true; }
+              var scls = (st && st.className &&
+                          st.className.toString()) || '';
+              return /modal|backdrop|dialog|popup|overlay|fixed|inset-0/i
+                .test(scls);
+            }
+            return true;
+          }
           var t = m.target;
           if (t === document.documentElement || t === document.body) {
             return true;
@@ -4395,12 +4529,7 @@ struct WebView: UIViewRepresentable {
         // (v1.1.50). send() dedupe, jadi sampel yang tidak
         // berubah tidak terkirim.
         function sendDuringTransition() {
-          // Sampel rapat sejak frame pertama supaya alpha strip
-          // mengikuti fade backdrop barengan, bukan menyusul.
-          [0, 16, 32, 48, 64, 96, 128, 160, 200, 260, 340, 500]
-            .forEach(function (ms) {
-              setTimeout(send, ms);
-            });
+          trackTransition();
         }
         document.addEventListener('click', function (e) {
           // Ketukan Kamera/Ambil Ulang membuka kamera native
