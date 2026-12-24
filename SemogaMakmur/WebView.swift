@@ -592,6 +592,48 @@ struct WebView: UIViewRepresentable {
         var p = pending; pending = null;
         p.reject(new Error('User cancelled'));
       };
+      // Panaskan kamera native lebih awal (v1.1.51): begitu form
+      // Data Dropship tampil (tombol Kamera terlihat), sesi
+      // AVCapture dikonfigurasi + dijalankan di latar belakang,
+      // jadi ketukan Kamera tinggal menampilkan layar yang
+      // sudah hidup — tanpa jeda konfigurasi sesi. Sekali per
+      // kemunculan form; native mengabaikan prewarm dobel dan
+      // membuangnya bila tidak dipakai.
+      var prewarmSentFor = null;
+      function maybePrewarmCamera() {
+        var buttons = document.querySelectorAll('button, a');
+        for (var i = 0; i < buttons.length; i++) {
+          var b = buttons[i];
+          if ((b.textContent || '').trim() !== 'Kamera') { continue; }
+          var rect = b.getBoundingClientRect
+            ? b.getBoundingClientRect() : null;
+          if (!rect || rect.width <= 0 || rect.height <= 0 ||
+              rect.bottom <= 0 || rect.top >= window.innerHeight) {
+            continue;
+          }
+          if (prewarmSentFor === b) { return; }
+          prewarmSentFor = b;
+          try {
+            window.webkit.messageHandlers.photoCamera.postMessage(
+              { action: 'prewarm', facing: 'environment' });
+          } catch (e) {}
+          return;
+        }
+        prewarmSentFor = null;
+      }
+      var prewarmTimer = null;
+      function schedulePrewarm() {
+        if (prewarmTimer) { return; }
+        prewarmTimer = setTimeout(function () {
+          prewarmTimer = null;
+          maybePrewarmCamera();
+        }, 60);
+      }
+      try {
+        new MutationObserver(schedulePrewarm)
+          .observe(document.documentElement,
+            { childList: true, subtree: true });
+      } catch (e) {}
       window.InfiNativeDropshipCamera = Object.freeze({
         isAvailable: function () { return true; },
         takePhoto: function () {
@@ -3970,7 +4012,7 @@ struct WebView: UIViewRepresentable {
         var color = parseColorAlpha(style.backgroundColor);
         if (!color) { return null; }
         color.a = color.a * effectiveOpacity(el);
-        return color.a >= 0.05 ? color : null;
+        return color.a >= 0.01 ? color : null;
       }
       // Backdrop terlihat: elemen backdrop Bootstrap/custom.
       function visibleBackdrop() {
@@ -4069,7 +4111,7 @@ struct WebView: UIViewRepresentable {
             continue;
           }
           var color = backdropColorOf(el);
-          if (!color || color.a < 0.1 || color.a > 0.92) {
+          if (!color || color.a < 0.01 || color.a > 0.92) {
             continue;
           }
           // Harus memuat kartu/dialog yang terlihat, bukan
@@ -4115,7 +4157,7 @@ struct WebView: UIViewRepresentable {
               }
               break;
             }
-            if (alpha < 0.08) { continue; }
+            if (alpha < 0.01) { continue; }
             var rect = el.getBoundingClientRect
               ? el.getBoundingClientRect() : null;
             var vh = window.innerHeight || 0;
@@ -4215,6 +4257,7 @@ struct WebView: UIViewRepresentable {
         hiddenRefreshIndicators = [];
       }
       var sendTimer = null;
+      var lastSendAt = 0;
       // Tarik refresh (v1.1.46): saat halaman ditarik ke bawah
       // dari posisi atas, header web bergeser turun dan probe
       // tepi atas membaca latar body/indikator refresh, bukan
@@ -4230,9 +4273,26 @@ struct WebView: UIViewRepresentable {
         return y < -2;
       }
       function send() {
+        // Tepi depan seketika + ekor maks 16ms (v1.1.51): dulu
+        // setiap laporan menunggu timer 30ms, jadi strip selalu
+        // tertinggal dari fade backdrop dan transisi putih ke
+        // pudar terlihat terpisah. Sekarang sampel pertama
+        // terkirim pada frame yang sama dengan ketukan/mutasi.
+        var now = Date.now();
         if (sendTimer) { return; }
+        if (now - lastSendAt >= 16) {
+          lastSendAt = now;
+          sendNow();
+          return;
+        }
         sendTimer = setTimeout(function () {
           sendTimer = null;
+          lastSendAt = Date.now();
+          sendNow();
+        }, 16 - (now - lastSendAt));
+      }
+      function sendNow() {
+        {
           if (pullIsFrozen()) { return; }
           var preference = themePreference();
           var dark = detectDark();
@@ -4258,7 +4318,7 @@ struct WebView: UIViewRepresentable {
               header: header
             });
           } catch (e) {}
-        }, 30);
+        }
       }
       // Optimisasi v1.1.38: mutasi DOM yang tidak menyangkut
       // tema/modal/backdrop (heartbeat stok/harga POS, timer,
@@ -4335,11 +4395,28 @@ struct WebView: UIViewRepresentable {
         // (v1.1.50). send() dedupe, jadi sampel yang tidak
         // berubah tidak terkirim.
         function sendDuringTransition() {
-          [0, 50, 100, 160, 240, 340, 500].forEach(function (ms) {
-            setTimeout(send, ms);
-          });
+          // Sampel rapat sejak frame pertama supaya alpha strip
+          // mengikuti fade backdrop barengan, bukan menyusul.
+          [0, 16, 32, 48, 64, 96, 128, 160, 200, 260, 340, 500]
+            .forEach(function (ms) {
+              setTimeout(send, ms);
+            });
         }
-        document.addEventListener('click', sendDuringTransition, true);
+        document.addEventListener('click', function (e) {
+          // Ketukan Kamera/Ambil Ulang membuka kamera native
+          // full-screen: sampel fade tidak relevan dan pemindaian
+          // backdrop beruntun hanya menambah jeda transisi
+          // kamera (v1.1.51).
+          var t = e && e.target;
+          var btn = t && t.closest ? t.closest('button, a') : null;
+          var label = btn
+            ? (btn.textContent || '').replace(/\\s+/g, ' ').trim()
+            : '';
+          if (label === 'Kamera' || label === 'Ambil Ulang') {
+            return;
+          }
+          sendDuringTransition();
+        }, true);
         document.addEventListener('keydown', function (e) {
           if (e && e.key === 'Escape') { sendDuringTransition(); }
         }, true);
@@ -5290,13 +5367,26 @@ struct WebView: UIViewRepresentable {
             }
           }
         }
+        // Ukur keadaan navbar menurut WEBAPP, bukan menurut CSS
+        // penyembunyi kita sendiri (v1.1.51): class probe
+        // mematikan aturan menyeluruh sesaat, pengukuran sinkron
+        // lalu class dicabut sebelum frame berikutnya digambar,
+        // jadi navbar web tidak pernah sempat terlihat.
+        var root = document.documentElement;
         var style = null;
-        try { style = window.getComputedStyle(navEl); } catch (e) {}
-        if (!style) { return false; }
-        return style.display === 'none' ||
-          style.visibility === 'hidden' ||
-          style.visibility === 'collapse' ||
-          parseFloat(style.opacity) === 0;
+        try {
+          root.classList.add('semoga-nav-probe');
+          style = window.getComputedStyle(navEl);
+          var hidden = style.display === 'none' ||
+            style.visibility === 'hidden' ||
+            style.visibility === 'collapse' ||
+            parseFloat(style.opacity) === 0;
+          root.classList.remove('semoga-nav-probe');
+          return hidden;
+        } catch (e) {
+          root.classList.remove('semoga-nav-probe');
+          return false;
+        }
       }
       // Halaman auth sungguhan (login/PIN): URL auth atau field
       // password yang BENAR-BENAR terlihat. Modal password
@@ -5586,6 +5676,18 @@ struct WebView: UIViewRepresentable {
         var style = document.createElement('style');
         style.id = 'semoga-bottom-bar-style';
         style.textContent =
+          // Navbar web SELALU tersembunyi (v1.1.51): kapsul
+          // native menggantikannya di halaman ber-navbar, dan di
+          // halaman yang sengaja tanpa navbar webapp sendiri
+          // menyembunyikannya. Aturan menyeluruh ini menutup
+          // semua celah dobel: nav kedua/duplikat hasil render
+          // ulang, nav yang muncul lagi saat popup/modal dibuka
+          // (Data Dropship), dan nav yang belum sempat ditandai
+          // detect(). Satu-satunya pengecualian class probe
+          // sinkron untuk mengukur keadaan menurut webapp.
+          'html:not(.semoga-nav-probe) nav.mobile-bottom-nav {' +
+          'display:none !important;visibility:hidden !important;' +
+          'pointer-events:none !important;}' +
           'html.semoga-native-bottom-bar [data-semoga-native-nav] {' +
           'display:none !important;visibility:hidden !important;' +
           'pointer-events:none !important;}' +
@@ -5741,6 +5843,11 @@ struct WebView: UIViewRepresentable {
         }
         return parts.join(';;');
       }
+      // Pasang CSS penyembunyi navbar SEGERA (skrip ini jalan di
+      // documentStart): navbar web tidak pernah sempat terlukis
+      // sekali pun, termasuk sebelum detect() pertama dan saat
+      // popup dibuka sebelum detak berikutnya.
+      installStyle();
       function detect(force) {
         installStyle();
         observeScannerShellClasses();
@@ -5791,6 +5898,14 @@ struct WebView: UIViewRepresentable {
         html.classList.add('semoga-native-bottom-bar');
         if (!unchanged) {
           clearMarks();
+          // Tandai SEMUA nav.mobile-bottom-nav, bukan hanya yang
+          // dipilih: duplikat hasil render ulang/popup tidak
+          // boleh tampil berdampingan dengan kapsul native.
+          var allNavs = document.querySelectorAll(
+            'nav.mobile-bottom-nav');
+          for (var ni = 0; ni < allNavs.length; ni++) {
+            allNavs[ni].setAttribute('data-semoga-native-nav', '1');
+          }
           nav.container.setAttribute('data-semoga-native-nav', '1');
           markSpacers();
           protectBottomBars();
@@ -7667,6 +7782,9 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
+        /// Kamera foto yang dipanaskan saat form Data Dropship
+        /// tampil (v1.1.51), siap ditampilkan seketika.
+        private var warmedPhotoCamera: NativePhotoCameraViewController?
 
         // MARK: Passkey/WebAuthn native Face ID (v1.1.27)
         private let passkeyAuthenticator = NativePasskeyAuthenticator()
@@ -8326,6 +8444,32 @@ struct WebView: UIViewRepresentable {
             // promise-nya dijawab batal supaya webapp tidak menunggu
             // selamanya (bridge JS-nya sendiri sudah mendedupe
             // panggilan selama satu promise berjalan).
+            // Prewarm (v1.1.51): form Data Dropship tampil, sesi
+            // kamera dikonfigurasi + dijalankan lebih dulu di
+            // latar belakang supaya ketukan Kamera menampilkan
+            // layar seketika. Tidak ada promise yang dijawab di
+            // jalur ini; kamera hangat dibuang bila tidak dipakai
+            // dalam 60 detik atau sesi lain mengambil alih.
+            if (body["action"] as? String) == "prewarm" {
+                guard !photoCameraPresented, !scannerPresented,
+                      warmedPhotoCamera == nil else { return }
+                let warmed = NativePhotoCameraViewController()
+                warmed.initialFacing =
+                    body["facing"] as? String ?? "environment"
+                warmed.modalPresentationStyle = .fullScreen
+                warmedPhotoCamera = warmed
+                warmed.prewarmSession()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+                    [weak self, weak warmed] in
+                    guard let self = self, let warmed = warmed,
+                          self.warmedPhotoCamera === warmed else {
+                        return
+                    }
+                    self.warmedPhotoCamera = nil
+                    warmed.discardPrewarm()
+                }
+                return
+            }
             guard !photoCameraPresented, !scannerPresented else {
                 if isDropship { evaluateScannerJS(cancelJS) }
                 return
@@ -8335,7 +8479,18 @@ struct WebView: UIViewRepresentable {
                 return
             }
             photoCameraPresented = true
-            let camera = NativePhotoCameraViewController()
+            // Pakai kamera yang sudah dipanaskan bila ada: sesi
+            // sudah berjalan, presentasi tanpa jeda konfigurasi.
+            let requestedFacing =
+                body["facing"] as? String ?? "environment"
+            if let warmed = warmedPhotoCamera,
+               warmed.initialFacing != requestedFacing {
+                warmed.discardPrewarm()
+                warmedPhotoCamera = nil
+            }
+            let camera = warmedPhotoCamera
+                ?? NativePhotoCameraViewController()
+            warmedPhotoCamera = nil
             camera.initialFacing = body["facing"] as? String ?? "environment"
             // Full-screen sungguhan, diset sebelum present (v1.1.2).
             camera.modalPresentationStyle = .fullScreen

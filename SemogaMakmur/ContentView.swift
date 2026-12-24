@@ -182,11 +182,16 @@ struct ContentView: View {
                             interfaceIsDark: webInterfaceIsDark,
                             onThemeColor: { dark, backdrop, header,
                                             preference in
-                                // Fade strip/header mengikuti backdrop
-                                // popup (v1.1.50): perubahan warna
-                                // dianimasikan, tidak melompat patah
-                                // saat popup dibuka/ditutup.
-                                withAnimation(.easeInOut(duration: 0.28)) {
+                                // Strip mengikuti backdrop popup
+                                // BARENGAN (v1.1.51): alpha backdrop
+                                // sudah disampel rapat dari fade web
+                                // itu sendiri, jadi diterapkan
+                                // seketika tanpa animasi SwiftUI.
+                                // Animasi 0,28 detik v1.1.50 justru
+                                // membuat strip selalu tertinggal
+                                // dan transisi putih ke pudar
+                                // terlihat terpisah dari backdrop.
+                                withAnimation(nil) {
                                     if pageThemePreference != preference {
                                         pageThemePreference = preference
                                     }

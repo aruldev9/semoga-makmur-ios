@@ -98,6 +98,35 @@ final class NativePhotoCameraViewController: UIViewController,
         previewLayer?.frame = view.bounds
     }
 
+    /// Panaskan sesi kamera sebelum ditampilkan (v1.1.51):
+    /// memuat view memicu viewDidLoad -> konfigurasi sesi +
+    /// startRunning di sessionQueue, jadi saat tombol Kamera
+    /// diketuk presentasi tinggal menampilkan preview yang
+    /// sudah hidup, tanpa jeda. Hanya bila izin sudah diberikan
+    /// — prompt izin tidak boleh muncul hanya karena form
+    /// dropship dibuka; tanpa izin, jalur buka biasa yang
+    /// meminta izin seperti sebelumnya.
+    func prewarmSession() {
+        guard AVCaptureDevice.authorizationStatus(for: .video)
+                == .authorized else { return }
+        _ = view
+    }
+
+    /// Buang kamera hangat yang tidak jadi dipakai: hentikan
+    /// sesi dan kembalikan perangkat ke keadaan netral supaya
+    /// tidak bocor ke scanner/kamera berikutnya.
+    func discardPrewarm() {
+        zoomObservation?.invalidate()
+        zoomObservation = nil
+        captureDevice?.cancelVideoZoomRamp()
+        NotificationCenter.default.removeObserver(self)
+        stopSession()
+        setTorch(on: false)
+        if let device = captureDevice {
+            resetDeviceState(device, forScanner: false)
+        }
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         zoomObservation?.invalidate()
