@@ -3720,7 +3720,9 @@ struct WebView: UIViewRepresentable {
       // body. Strip status bar native memakai warna persis ini,
       // bukan palette tebakan layout (strip Dropship sempat abu
       // gelap padahal header halamannya putih).
+      var headerFound = false;
       function headerColor() {
+        headerFound = false;
         var els = document.querySelectorAll(
           'header, .main-header, .mobile-header, .app-header, ' +
           '.topbar, .top-bar, [class*="header" i]');
@@ -3750,6 +3752,7 @@ struct WebView: UIViewRepresentable {
           if (!color) { continue; }
           if (rect.top < bestTop) { bestTop = rect.top; best = color; }
         }
+        headerFound = !!best;
         return best || backgroundOf(document.body) ||
           backgroundOf(document.documentElement);
       }
@@ -3770,18 +3773,51 @@ struct WebView: UIViewRepresentable {
         if (hex) { hex.a = 1; return hex; }
         return null;
       }
+      // Opacity efektif termasuk leluhur: sheet tertutup sering
+      // hanya opacity-0 di wadahnya, elemen di dalamnya tetap
+      // "terlihat" menurut style-nya sendiri (v1.1.45, strip
+      // Detail Penjualan abu gelap padahal popup sudah tutup).
+      function effectiveOpacity(el) {
+        var opacity = 1;
+        var node = el;
+        while (node && node.nodeType === 1) {
+          if (node.getAttribute &&
+              node.getAttribute('aria-hidden') === 'true') {
+            return 0;
+          }
+          var style = window.getComputedStyle
+            ? getComputedStyle(node) : null;
+          if (style) {
+            if (style.display === 'none' ||
+                style.visibility === 'hidden' ||
+                style.visibility === 'collapse') {
+              return 0;
+            }
+            var value = parseFloat(style.opacity || '1');
+            if (!isNaN(value)) { opacity = opacity * value; }
+            if (opacity <= 0.01) { return 0; }
+          }
+          node = node.parentElement;
+        }
+        return opacity;
+      }
       function isVisible(el) {
         if (!el || !el.isConnected) { return false; }
-        var style = window.getComputedStyle ? getComputedStyle(el) : null;
-        if (style) {
-          if (style.display === 'none' || style.visibility === 'hidden') {
-            return false;
-          }
-          if (parseFloat(style.opacity || '1') <= 0.01) { return false; }
-        }
+        if (effectiveOpacity(el) <= 0.01) { return false; }
         var rect = el.getBoundingClientRect
           ? el.getBoundingClientRect() : null;
         if (rect && (rect.width <= 0 || rect.height <= 0)) { return false; }
+        return true;
+      }
+      // Backdrop yang benar-benar menggelapkan strip harus
+      // mencapai tepi atas viewport dan menerima sentuhan;
+      // lapisan tertutup (pointer-events:none) bukan backdrop.
+      function reachesTop(el) {
+        var rect = el.getBoundingClientRect
+          ? el.getBoundingClientRect() : null;
+        if (!rect || rect.top > 4) { return false; }
+        var style = window.getComputedStyle ? getComputedStyle(el) : null;
+        if (style && style.pointerEvents === 'none') { return false; }
         return true;
       }
       function backdropColorOf(el) {
@@ -3789,9 +3825,7 @@ struct WebView: UIViewRepresentable {
         if (!style) { return null; }
         var color = parseColorAlpha(style.backgroundColor);
         if (!color) { return null; }
-        var opacity = parseFloat(style.opacity || '1');
-        if (isNaN(opacity)) { opacity = 1; }
-        color.a = color.a * opacity;
+        color.a = color.a * effectiveOpacity(el);
         return color.a >= 0.05 ? color : null;
       }
       // Backdrop terlihat: elemen backdrop Bootstrap/custom.
@@ -3812,6 +3846,7 @@ struct WebView: UIViewRepresentable {
               (rect.width < vw * 0.8 || rect.height < vh * 0.5)) {
             continue;
           }
+          if (!reachesTop(els[i])) { continue; }
           var color = backdropColorOf(els[i]);
           if (color) { return color; }
         }
@@ -3842,7 +3877,8 @@ struct WebView: UIViewRepresentable {
             ? el.getBoundingClientRect() : null;
           var color = backdropColorOf(el);
           if (color && color.a < 0.95 && rect && vw > 0 && vh > 0 &&
-              rect.width >= vw * 0.8 && rect.height >= vh * 0.6) {
+              rect.width >= vw * 0.8 && rect.height >= vh * 0.6 &&
+              reachesTop(el)) {
             return color;
           }
         }
@@ -3852,6 +3888,13 @@ struct WebView: UIViewRepresentable {
           var mrect = modal.getBoundingClientRect
             ? modal.getBoundingClientRect() : null;
           if (mrect && vw > 0 && mrect.width < vw * 0.4) { continue; }
+          // Default gelap hanya bila wadah modalnya sendiri
+          // menutupi tepi atas; sheet bawah tanpa backdrop di
+          // atas tidak menggelapkan strip.
+          if (!mrect || vh <= 0 || mrect.top > 4 ||
+              mrect.height < vh * 0.6 || !reachesTop(modal)) {
+            continue;
+          }
           return { r: 0, g: 0, b: 0, a: 0.5 };
         }
         return null;
@@ -3878,7 +3921,9 @@ struct WebView: UIViewRepresentable {
           var rect = el.getBoundingClientRect
             ? el.getBoundingClientRect() : null;
           if (!rect || rect.width < vw * 0.9 ||
-              rect.height < vh * 0.85) { continue; }
+              rect.height < vh * 0.85 || !reachesTop(el)) {
+            continue;
+          }
           var color = backdropColorOf(el);
           if (!color || color.a < 0.1 || color.a > 0.92) {
             continue;
@@ -3892,6 +3937,57 @@ struct WebView: UIViewRepresentable {
         }
         return null;
       }
+      // Probe tumpukan elemen di tepi atas viewport (v1.1.45):
+      // inilah yang benar-benar menyatu dengan strip status
+      // bar. Lapisan tembus pandang gelap yang menutupi titik
+      // atas (backdrop popup printer/sheet Bagikan Faktur)
+      // adalah backdrop-nya, apa pun class-nya; lapisan opak
+      // pertama (header putih) berarti tidak ada popup.
+      // Sheet tertutup opacity-0/pointer-events:none tidak
+      // muncul di tumpukan ini, jadi strip kembali normal.
+      function topStack() {
+        var vw = window.innerWidth || 0;
+        if (!vw || !document.elementsFromPoint) { return null; }
+        var fractions = [0.5, 0.25, 0.75];
+        var opaque = null;
+        for (var f = 0; f < fractions.length; f++) {
+          var stack = document.elementsFromPoint(
+            Math.round(vw * fractions[f]), 2) || [];
+          for (var i = 0; i < stack.length; i++) {
+            var el = stack[i];
+            if (!el || el === document.documentElement ||
+                el === document.body) { continue; }
+            var opacity = effectiveOpacity(el);
+            if (opacity <= 0.01) { continue; }
+            var style = window.getComputedStyle
+              ? getComputedStyle(el) : null;
+            if (!style) { continue; }
+            var color = parseColorAlpha(style.backgroundColor);
+            if (!color) { continue; }
+            var alpha = color.a * opacity;
+            if (alpha >= 0.95) {
+              if (!opaque) {
+                opaque = { r: color.r, g: color.g, b: color.b };
+              }
+              break;
+            }
+            if (alpha < 0.08) { continue; }
+            var rect = el.getBoundingClientRect
+              ? el.getBoundingClientRect() : null;
+            var vh = window.innerHeight || 0;
+            if (rect && rect.width >= vw * 0.8 &&
+                rect.height >= vh * 0.5 && rect.top <= 4 &&
+                style.pointerEvents !== 'none') {
+              return {
+                backdrop: { r: color.r, g: color.g, b: color.b,
+                            a: alpha },
+                opaque: opaque
+              };
+            }
+          }
+        }
+        return { backdrop: null, opaque: opaque };
+      }
       function modalBackdrop() {
         var rootCls = ' ' + ((document.documentElement &&
           document.documentElement.className) || '') + ' ' +
@@ -3902,6 +3998,12 @@ struct WebView: UIViewRepresentable {
             rootCls.indexOf(' semoga-native-photo ') !== -1) {
           return null;
         }
+        var probe = topStack();
+        if (probe && probe.backdrop) { return probe.backdrop; }
+        // Probe melihat header opak di tepi atas tanpa lapisan
+        // gelap di atasnya: tidak ada popup yang menggelapkan
+        // strip, jangan percaya deteksi class yang tertinggal.
+        if (probe && probe.opaque) { return null; }
         return visibleBackdrop() || customOverlayBackdrop() ||
           openModal();
       }
@@ -3914,6 +4016,10 @@ struct WebView: UIViewRepresentable {
           var dark = detectDark();
           var backdrop = modalBackdrop();
           var header = headerColor();
+          if (!headerFound) {
+            var probe = topStack();
+            if (probe && probe.opaque) { header = probe.opaque; }
+          }
           var key = (preference || 'unknown') + '|' + dark + '|' + (backdrop
             ? backdrop.r + ',' + backdrop.g + ',' + backdrop.b + ',' +
               backdrop.a.toFixed(3)
@@ -3930,7 +4036,7 @@ struct WebView: UIViewRepresentable {
               header: header
             });
           } catch (e) {}
-        }, 120);
+        }, 60);
       }
       // Optimisasi v1.1.38: mutasi DOM yang tidak menyangkut
       // tema/modal/backdrop (heartbeat stok/harga POS, timer,
@@ -3941,6 +4047,11 @@ struct WebView: UIViewRepresentable {
       function themeMutationRelevant(mutations) {
         for (var i = 0; i < mutations.length; i++) {
           var m = mutations[i];
+          // Popup dibuka/ditutup lewat class/style pada elemen
+          // berclass apa pun (translate/opacity sheet custom):
+          // semua mutasi atribut relevan, send() ter-throttle
+          // 60ms dan dedupe (v1.1.45).
+          if (m.type === 'attributes') { return true; }
           var t = m.target;
           if (t === document.documentElement || t === document.body) {
             return true;
@@ -3993,6 +4104,16 @@ struct WebView: UIViewRepresentable {
               e.key === 'theme_mode') { send(); }
         });
         window.addEventListener('themeChanged', send);
+        // Ketukan yang membuka/menutup popup: periksa ulang
+        // sesudah transisi singkat supaya strip berubah
+        // seketika, tidak menunggu mutasi berikutnya.
+        document.addEventListener('click', function () {
+          setTimeout(send, 50);
+          setTimeout(send, 320);
+        }, true);
+        document.addEventListener('keydown', function (e) {
+          if (e && e.key === 'Escape') { setTimeout(send, 50); }
+        }, true);
       }
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', start);
@@ -5836,9 +5957,9 @@ struct WebView: UIViewRepresentable {
       // posisi DOM).
       var capturedMarkers = [];
       // Ruang kapsul navbar bawah native: tinggi kapsul 64pt +
-      // 14pt dari tepi bawah + napas; sama dengan padding bawah
-      // halaman 92px di bridge navbar.
-      var BOTTOM_NAV_RESERVE = 92;
+      // 14pt dari tepi bawah + celah 8pt, jadi tepi bawah peta
+      // berhenti rapi 8pt di atas kapsul (v1.1.45).
+      var BOTTOM_NAV_RESERVE = 86;
 
       function post(message) {
         try {
@@ -6050,6 +6171,16 @@ struct WebView: UIViewRepresentable {
       function markerKindOf(el) {
         var cls = (el && el.className &&
           el.className.toString()) || '';
+        // Class penanda bisa di elemen dalam marker, bukan di
+        // pembungkus .maplibregl-marker-nya (v1.1.45).
+        if (el && el.querySelector) {
+          if (el.querySelector('.user-location-marker')) {
+            return 'user';
+          }
+          if (el.querySelector('.customer-map-marker')) {
+            return 'customer';
+          }
+        }
         if (cls.indexOf('user-location') >= 0) { return 'user'; }
         if (cls.indexOf('customer') >= 0) { return 'customer'; }
         return '';
@@ -6088,7 +6219,7 @@ struct WebView: UIViewRepresentable {
           for (var i = 0; i < markers.length; i++) {
             if (Math.abs(markers[i].lat - point.lat) < 0.000001 &&
                 Math.abs(markers[i].lng - point.lng) < 0.000001 &&
-                markers[i].title === title) {
+                markers[i].kind === (kind || '')) {
               return;
             }
           }
@@ -6097,9 +6228,48 @@ struct WebView: UIViewRepresentable {
             title: title || '', kind: kind || ''
           });
         }
+        // Instance marker dari global webapp (salesMarkers per
+        // id pelanggan, userLocationMarker) sebagai jaring
+        // pengaman bila tangkapan konstruktor terlewat karena
+        // MapLibre dimuat sebelum bridge (v1.1.45).
+        var globalMarkers = [];
+        try {
+          var stores = [window.salesMarkers, window.customerMarkers,
+                        window.mapMarkers];
+          stores.forEach(function (store) {
+            if (!store) { return; }
+            var values = Array.isArray(store) ? store
+              : Object.keys(store).map(function (key) {
+                  return store[key];
+                });
+            values.forEach(function (value) {
+              if (value && typeof value.getLngLat === 'function') {
+                globalMarkers.push(value);
+              }
+            });
+          });
+          if (window.userLocationMarker &&
+              typeof window.userLocationMarker.getLngLat ===
+                'function') {
+            globalMarkers.push(window.userLocationMarker);
+          }
+        } catch (e) {}
+        globalMarkers.forEach(function (marker) {
+          var known = capturedMarkers.some(function (captured) {
+            return captured.marker === marker;
+          });
+          if (!known) {
+            capturedMarkers.push({ marker: marker, element: null });
+          }
+        });
         for (var i = 0; i < capturedMarkers.length; i++) {
           var captured = capturedMarkers[i];
           var markerEl = captured.element;
+          if (!markerEl && captured.marker &&
+              typeof captured.marker.getElement === 'function') {
+            try { markerEl = captured.marker.getElement(); } catch (e) {}
+            captured.element = markerEl;
+          }
           if (!markerEl || !el.contains(markerEl)) { continue; }
           seenEls.push(markerEl);
           var lngLat = null;
@@ -6115,7 +6285,14 @@ struct WebView: UIViewRepresentable {
           '.maplibregl-marker');
         for (var j = 0; j < domMarkers.length; j++) {
           var domEl = domMarkers[j];
-          if (seenEls.indexOf(domEl) >= 0) { continue; }
+          var wrapper = domEl.closest
+            ? domEl.closest('.maplibregl-marker') : null;
+          if (seenEls.indexOf(domEl) >= 0 ||
+              (wrapper && seenEls.indexOf(wrapper) >= 0)) {
+            continue;
+          }
+          if (wrapper) { seenEls.push(wrapper); }
+          seenEls.push(domEl);
           var markerRect = domEl.getBoundingClientRect();
           if (!markerRect.width && !markerRect.height) { continue; }
           // Jangkar marker MapLibre bawaan di tengah elemen;
@@ -6448,7 +6625,16 @@ struct WebView: UIViewRepresentable {
             width: clip.right - clip.x,
             height: clip.bottom - clip.y
           },
-          borderRadius: parseFloat(style.borderTopLeftRadius) || 0
+          borderRadius: parseFloat(style.borderTopLeftRadius) || 0,
+          // Sudut hanya membulat bila tepi klip berimpit tepi
+          // peta asli; tepi bawah yang dipotong di atas navbar
+          // lurus rapi, bukan membulat melayang (v1.1.45).
+          corners: {
+            top: clip.y <= rect.top + 1,
+            bottom: clip.bottom >= rect.bottom - 1,
+            left: clip.x <= rect.left + 1,
+            right: clip.right >= rect.right - 1
+          }
         };
       }
 
@@ -6551,6 +6737,7 @@ struct WebView: UIViewRepresentable {
           },
           clipRect: visible.clipRect,
           borderRadius: visible.borderRadius,
+          corners: visible.corners,
           center: state.center,
           zoom: state.zoom,
           markers: state.markers,

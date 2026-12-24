@@ -222,10 +222,37 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
         mapView.frame = CGRect(x: rect.origin.x - clipRect.origin.x,
                                y: rect.origin.y - clipRect.origin.y,
                                width: rect.width, height: rect.height)
-        let radius = (body["borderRadius"] as? NSNumber)?.doubleValue ?? 0
-        container.layer.cornerRadius = CGFloat(min(max(radius, 0), 24))
+        let radius = CGFloat(min(max(
+            (body["borderRadius"] as? NSNumber)?.doubleValue ?? 0,
+            0), 24))
+        // Sudut membulat hanya di tepi yang berimpit tepi peta
+        // asli (v1.1.45): tepi bawah yang dipotong di atas
+        // kapsul navbar lurus rapi dengan garis tepi, bukan
+        // sudut membulat melayang di atas halaman.
+        let corners = body["corners"] as? [String: Any] ?? [:]
+        func rounded(_ key: String) -> Bool {
+            (corners[key] as? NSNumber)?.boolValue ?? true
+        }
+        var masked: CACornerMask = []
+        if rounded("top") && rounded("left") {
+            masked.insert(.layerMinXMinYCorner)
+        }
+        if rounded("top") && rounded("right") {
+            masked.insert(.layerMaxXMinYCorner)
+        }
+        if rounded("bottom") && rounded("left") {
+            masked.insert(.layerMinXMaxYCorner)
+        }
+        if rounded("bottom") && rounded("right") {
+            masked.insert(.layerMaxXMaxYCorner)
+        }
+        container.layer.cornerRadius = radius
+        container.layer.maskedCorners = masked
+        container.layer.borderWidth = 1
+        container.layer.borderColor = UIColor.separator
+            .withAlphaComponent(0.55).cgColor
         applyHoles(body["holes"], clipRect: clipRect,
-                   cornerRadius: container.layer.cornerRadius)
+                   cornerRadius: radius, maskedCorners: masked)
         // Logo/atribusi MapKit digeser masuk area yang terlihat
         // (di atas kapsul navbar), bukan tertutup klip bawah.
         mapView.layoutMargins = UIEdgeInsets(
@@ -246,7 +273,8 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
     /// koordinat kontainer, lalu mask overlay dilubangi di situ
     /// (even-odd) dan hitTest melewatkannya ke webview.
     private func applyHoles(_ value: Any?, clipRect: CGRect,
-                            cornerRadius: CGFloat) {
+                            cornerRadius: CGFloat,
+                            maskedCorners: CACornerMask) {
         let list = value as? [[String: Any]] ?? []
         var holes: [(rect: CGRect, radius: CGFloat)] = []
         for item in list {
@@ -266,9 +294,24 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
             container.layer.mask = nil
             return
         }
+        var rectCorners: UIRectCorner = []
+        if maskedCorners.contains(.layerMinXMinYCorner) {
+            rectCorners.insert(.topLeft)
+        }
+        if maskedCorners.contains(.layerMaxXMinYCorner) {
+            rectCorners.insert(.topRight)
+        }
+        if maskedCorners.contains(.layerMinXMaxYCorner) {
+            rectCorners.insert(.bottomLeft)
+        }
+        if maskedCorners.contains(.layerMaxXMaxYCorner) {
+            rectCorners.insert(.bottomRight)
+        }
         let path = UIBezierPath(
             roundedRect: container.bounds,
-            cornerRadius: cornerRadius)
+            byRoundingCorners: rectCorners,
+            cornerRadii: CGSize(width: cornerRadius,
+                                height: cornerRadius))
         for hole in holes {
             path.append(UIBezierPath(
                 roundedRect: hole.rect, cornerRadius: hole.radius))
@@ -445,6 +488,8 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
             ?? MKMarkerAnnotationView(annotation: annotation,
                                       reuseIdentifier: identifier)
         view.annotation = annotation
+        view.isHidden = false
+        view.alpha = 1
         view.canShowCallout = annotation.title != nil
         switch pin.kind {
         case "customer":
@@ -453,11 +498,13 @@ private final class NativeMapOverlay: NSObject, MKMapViewDelegate,
             view.markerTintColor = .systemRed
             view.glyphImage = UIImage(systemName: "storefront.fill")
             view.displayPriority = .required
+            view.zPriority = .max
         case "user":
             // Lokasi pengguna: titik biru seperti marker DOM.
             view.markerTintColor = .systemBlue
             view.glyphImage = UIImage(systemName: "location.fill")
             view.displayPriority = .required
+            view.zPriority = .max
         default:
             view.markerTintColor = .systemRed
             view.glyphImage = nil
