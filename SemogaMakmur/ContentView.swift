@@ -166,9 +166,7 @@ struct ContentView: View {
                             onTapAction: { id in
                                 webController.headerTap("action:" + id)
                             })
-                        .transition(.opacity)
-                        .animation(.easeInOut(duration: 0.25),
-                                   value: headerState.showsNativeHeader)
+                        .transition(.identity)
                     }
 
                     WebView(url: url,

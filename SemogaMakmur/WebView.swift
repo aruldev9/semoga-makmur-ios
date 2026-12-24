@@ -8153,15 +8153,14 @@ struct WebView: UIViewRepresentable {
                 // dipertahankan lalu judul/aksi berganti fade ke
                 // header mobile native halaman tujuan, tanpa
                 // kedip hilang-muncul.
+                // Jangan ubah headerState ke .login di decidePolicyFor (v1.1.76):
+                // saat tombol logout ditekan, mengubah layout sebelum halaman login
+                // benar-benar dimuat membuat header dan halaman lama langsung melompat
+                // ke atas menabrak status bar. Biarkan headerBridgeScript pada halaman
+                // login yang melaporkan layout .login saat DOMContentLoaded.
                 if path.contains("login") || path.contains("/auth")
                     || path.contains("/pin") || path.contains("pin_lock")
                     || path.contains("lockscreen") {
-                    var state = NativeHeaderState()
-                    state.layout = .login
-                    onHeaderState(state)
-                    // Login/PIN tidak punya navbar bawah: sembunyikan
-                    // kapsul native lebih awal, jangan menunggu
-                    // deteksi DOM halaman tujuan (v1.1.30).
                     onBottomBarState(NativeBottomBarState())
                 }
             }
