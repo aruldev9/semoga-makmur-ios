@@ -1173,3 +1173,23 @@ SemogaMakmur/
 - **Strip atas persis header di mode gelap**: card/modal-header
   biru terang tidak lagi terbaca sebagai header halaman;
   strip memakai warna header navy/slate yang sebenarnya.
+
+## Perbaikan v1.1.45
+
+- **Blend strip atas konsisten di semua keadaan**: strip
+  status bar mengikuti tumpukan elemen yang benar-benar
+  menutupi tepi atas viewport. Tanpa popup strip persis
+  warna header (Detail Penjualan tidak lagi abu gelap);
+  popup apa pun terbuka (Pengaturan Printer Kasir, sheet
+  Bagikan Faktur) strip persis warna backdrop-nya; popup
+  tutup strip kembali normal seketika. Sheet tertutup
+  opacity-0/pointer-events:none tidak lagi terbaca backdrop.
+- **Tepi bawah peta rapi di atas navbar**: sudut peta hanya
+  membulat di tepi aslinya; tepi bawah yang dipotong di
+  atas kapsul navbar lurus dengan garis tepi dan celah 8pt.
+- **Marker toko + lokasi pengguna tampil di Apple Maps**:
+  koordinat marker MapLibre diaudit — instance dari global
+  `salesMarkers`/`userLocationMarker` ikut dibaca, elemen
+  marker diperbarui dari `getElement()`, class penanda di
+  elemen dalam dikenali, dan pin native diprioritaskan
+  tampil.
