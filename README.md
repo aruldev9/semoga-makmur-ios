@@ -1253,3 +1253,38 @@ SemogaMakmur/
   tidak lagi memakai snapshot crossfade di bawah header
   native. Strip/header stabil selama tarikan, refresh tetap
   jalan, laporan tema dilanjutkan sesudah jari lepas.
+
+## Perbaikan v1.1.50
+
+- **Zoom kamera foto 0,5 / 1 / 2 mulus seperti kamera native**:
+  rate ramp lama 4 octave/detik membuat perpindahan lensa
+  terasa melompat. Sekarang rate dihitung dari jarak zoom
+  supaya perpindahan selalu sekitar 0,55 detik, ramp lama
+  dibatalkan sebelum ramp/cubit baru, tanda pilihan mengikuti
+  target sejak ketukan dan diperbarui selama ramp berjalan
+  (KVO videoZoomFactor) dengan fade singkat.
+- **Loading refresh tidak dobel**: indikator loading bawaan
+  web saat tarik refresh disembunyikan (selector class yang
+  lazim + pengenalan elemen indikator custom di tengah atas
+  saat tarikan), jadi yang tampil hanya spinner native di
+  atas snapshot reload.
+- **Fade popup mulus**: alpha backdrop popup disampel selama
+  transisi fade web (0–500ms sesudah ketukan/Escape) dan
+  perubahan warna strip/header native dianimasikan 0,28
+  detik, jadi strip mengikuti pudar backdrop bertahap, tidak
+  melompat patah saat popup dibuka/ditutup.
+- **Header native konsisten**: header mobile sederhana
+  (judul + tombol kembali/menu + aksi ikon yang dikenali
+  seperti bell/avatar/plus/cari/scan) sekarang diganti header
+  native dengan desain sama persis web, ketukan diteruskan ke
+  elemen web aslinya; header kompleks (POS, input cari, pill
+  teks, ikon tak dikenal) tetap header web. Transisi judul/
+  aksi antar halaman fade 0,25 detik dan warna header/strip
+  beranimasi, tidak kedip atau ganti warna patah.
+- **Layout Ganti Printer rapi**: kartu perangkat sekarang
+  subview dengan constraint (margin 16pt dari tepi layar,
+  jarak antar kartu konsisten 10pt), pill Pilih di dalam
+  kartu kanan dengan margin 16pt, dan label nama/sinyal
+  tidak pernah menabrak pill. Dulu kartu dibuat menggeser
+  frame contentView sehingga melebar keluar layar dan pill
+  accessory berada di luar kartu.
