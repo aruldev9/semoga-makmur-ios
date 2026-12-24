@@ -1501,3 +1501,48 @@ SemogaMakmur/
   dan detak berkala tema/navbar diperjarang (2→5 detik,
   1→2,5 detik; peristiwa popup/keyboard/scanner tetap
   seketika lewat observer/ketukan).
+
+## Perbaikan v1.1.59
+
+- **Kecepatan cara Shisen (keep-alive tab)**: Shisen ngebut
+  karena tab SwiftUI-nya dipertahankan hidup — pindah tab
+  menukar view yang sudah jadi, data menyusul async. Cara
+  yang sama sekarang dipakai wrapper ini atas permintaan
+  pengguna (arah keep-alive pernah ditolak 2026-12-22
+  karena kedip; kali ini dibuat tanpa kedip/putih). Satu
+  WKWebView per menu navbar role yang sedang login
+  dipertahankan hidup di tumpukan dengan frame yang sama
+  persis (yang aktif opacity 1, sisanya opacity 0 tanpa
+  sentuhan), jadi pindah menu menukar halaman yang sudah
+  jadi seketika tanpa muat ulang, layout, atau repaint —
+  scroll, form, popup, dan riwayat back tiap menu utuh
+  seperti tab Shisen. Menu lain di-prewarm satu per satu
+  saat idle sesudah halaman pertama selesai, jadi ketukan
+  pertama pun seketika; menu scanner tidak di-prewarm
+  (halamannya auto-start kamera, ketukan pertamanya
+  memakai jalur pending: halaman lama tetap tampil sampai
+  halaman tujuan selesai, lalu tukar), dan menu popup
+  ber-`data-nav` (Dropship) tetap memakai klik web
+  aslinya. Header/navbar/tema tiap halaman di-cache dan
+  dipulihkan seketika saat menu ditukar, jadi chrome
+  native diam dan tidak berkedip menunggu deteksi DOM.
+- **Data tetap fresh**: halaman yang ditampilkan lagi
+  sesudah basi (>15 detik) di-refresh di latar belakang
+  sesudah tampil — reload ditutupi snapshot halaman yang
+  sama, jadi yang terlihat konten lama lalu berganti
+  fresh tanpa putih. Refresh dilewati bila ada modal,
+  form terisi, atau keyboard, dan di halaman POS/scan
+  yang datanya sudah live (heartbeat/scanner). Menu yang
+  halamannya sudah bergeser ke detail kembali ke akar
+  menu saat diketuk, login/logout membuat halaman latar
+  basi, ganti server/Coba Lagi mereset pool, batas
+  6 halaman (LRU dibuang), dan peringatan memori
+  membuang semua halaman latar.
+- **Halaman latar tidak boleh mengganggu**: hanya halaman
+  aktif yang boleh memunculkan scanner, kamera foto,
+  pemilih printer, Face ID, dialog JS, overlay Apple
+  Maps, dan membuka aplikasi luar; halaman latar yang
+  auto-start kamera dijawab batal, izin media ditolak,
+  dan watch GPS-nya dihentikan saat disembunyikan.
+  Scanner/kamera/printer/peta/popup halaman aktif tidak
+  berubah perilakunya.
