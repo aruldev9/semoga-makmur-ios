@@ -1442,3 +1442,33 @@ SemogaMakmur/
   di sisi bridge, callback hanya diterima dari kamera yang
   sedang tampil dan flag presentasi basi direset supaya
   buka-ulang tidak terkunci.
+
+## Perbaikan v1.1.57
+
+- **Pindah menu lebih ngebut, mengejar rasa PWA**: audit jalur
+  pindah halaman menemukan tiga beban yang tidak perlu.
+  (1) Prefetch lama justru memperlambat: tiap halaman selesai
+  dimuat ia me-fetch ulang sampai 60 aset statis untuk Cache
+  Storage yang tidak dipakai WKWebView menyajikan halaman,
+  plus fetch HTML penuh sampai 8 halaman menu — semua berebut
+  koneksi/CPU/server dengan ketukan menu berikutnya. Sekarang
+  tidak ada fetch latar belakang; hanya `rel=prefetch`
+  prioritas terendah untuk menu navbar saat idle/tautan yang
+  disentuh dan `preconnect` ke origin lintas-domain yang
+  sudah dipakai halaman. Navigasi sungguhan tetap dari server,
+  data tetap fresh. (2) Bridge Bluetooth, passkey, dan peta
+  native (±71 KB JS) dulu di-parse di setiap halaman pada
+  documentStart; sekarang hanya stub kecil yang menjaga
+  permukaan API-nya, skrip penuh disuntik sekali saat
+  benar-benar dibutuhkan (printer POS, toggle biometrik,
+  halaman berpeta — instance peta yang terlanjur dibuat
+  dicatat stub dan didaftarkan skrip penuh). (3) Kerja
+  berkala diringankan: pemindaian tombol hasil foto dropship
+  tidak lagi menyapu semua tombol tiap detik, interval
+  tema/navbar/peta berhenti saat halaman tersembunyi, dan
+  halaman tanpa peta tidak dipindai kontainernya berkala.
+- **Rasa instan**: pill navbar berpindah segera saat menu
+  diketuk (optimistis, keadaan webapp tetap memutuskan akhir
+  dan pill kembali sendiri bila ketukan ternyata membuka
+  popup), dan snapshot halaman lama mulai memudar tepat saat
+  halaman baru commit, tanpa jeda tahan 0,08 detik.
