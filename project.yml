@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.25"
+    MARKETING_VERSION: "1.1.26"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -25,7 +25,7 @@ targets:
     info:
       path: SemogaMakmur/Info.plist
       properties:
-        CFBundleDisplayName: Semoga Makmur
+        CFBundleDisplayName: WMS
         # Nama ikon eksplisit; tanpa ini ikon bisa tidak tampil di home screen
         # walau asset catalog sudah benar.
         CFBundleIconName: AppIcon
@@ -41,26 +41,26 @@ targets:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
         # Izin jaringan lokal untuk mengakses XAMPP di WiFi toko.
-        NSLocalNetworkUsageDescription: "Semoga Makmur perlu mengakses server toko di jaringan WiFi lokal."
+        NSLocalNetworkUsageDescription: "WMS perlu mengakses server toko di jaringan WiFi lokal."
         # Izin kamera untuk scanner barcode + kamera foto native dari webapp.
-        NSCameraUsageDescription: "Semoga Makmur memakai kamera untuk memindai barcode dan mengambil foto kunjungan/bukti dropship."
+        NSCameraUsageDescription: "WMS memakai kamera untuk memindai barcode dan mengambil foto kunjungan/bukti dropship."
         # getUserMedia sering meminta audio+video sekaligus; tanpa kunci ini
         # permintaan mikrofon gagal/prompt berulang.
-        NSMicrophoneUsageDescription: "Semoga Makmur memakai mikrofon untuk fitur kamera dan suara di webapp."
+        NSMicrophoneUsageDescription: "WMS memakai mikrofon untuk fitur kamera dan suara di webapp."
         # Izin lokasi untuk fitur webapp yang membutuhkan posisi (mis. absensi).
         # Tanpa kunci ini prompt lokasi gagal/berulang terus.
-        NSLocationWhenInUseUsageDescription: "Semoga Makmur memakai lokasi untuk fitur webapp yang membutuhkan posisi Anda."
+        NSLocationWhenInUseUsageDescription: "WMS memakai lokasi untuk fitur webapp yang membutuhkan posisi Anda."
         # Purpose key presisi penuh sementara: dipakai bridge
         # geolocation saat Precise Location aplikasi dimatikan,
         # supaya watermark dropship/kunjungan tetap akurat.
         # Kuncinya harus sama persis dengan kode Swift.
         NSLocationTemporaryUsageDescriptionDictionary:
-          WatermarkLokasiPresisi: "Semoga Makmur membutuhkan lokasi presisi untuk watermark foto dropship dan kunjungan."
-        NSPhotoLibraryUsageDescription: "Semoga Makmur perlu memilih foto dari galeri untuk diunggah."
+          WatermarkLokasiPresisi: "WMS membutuhkan lokasi presisi untuk watermark foto dropship dan kunjungan."
+        NSPhotoLibraryUsageDescription: "WMS perlu memilih foto dari galeri untuk diunggah."
         # Izin Bluetooth untuk printer thermal kasir (POS) lewat
         # bridge CoreBluetooth native (v1.1.23).
-        NSBluetoothAlwaysUsageDescription: "Semoga Makmur memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
-        NSBluetoothPeripheralUsageDescription: "Semoga Makmur memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
+        NSBluetoothAlwaysUsageDescription: "WMS memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
+        NSBluetoothPeripheralUsageDescription: "WMS memakai Bluetooth untuk menyambung printer thermal kasir dan mencetak struk."
         # File unduhan terlihat di aplikasi Files.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

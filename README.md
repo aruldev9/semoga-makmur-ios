@@ -1,4 +1,4 @@
-# Semoga Makmur iOS
+# WMS iOS
 
 Aplikasi iOS cangkang (wrapper) untuk webapp CodeIgniter Semoga Makmur.
 Isinya hanya WKWebView full-screen yang membuka webapp yang sudah ada
@@ -7,13 +7,13 @@ disentuh. Semua modul (POS, penjualan, pembelian, laporan, pajak, dsb)
 tampil persis seperti di browser.
 
 - Swift + SwiftUI, iOS 17+, tanpa dependensi eksternal.
-- Bundle ID: `id.semogamakmur.app`, nama aplikasi: **Semoga Makmur**.
+- Bundle ID: `id.semogamakmur.app`, nama aplikasi: **WMS** (sebelumnya Semoga Makmur; bundle ID tetap `id.semogamakmur.app` supaya sesi login tidak hilang).
 - Cookie/sesi login tersimpan persisten, jadi tidak login ulang tiap buka.
 - Link WhatsApp (`wa.me`), `tel:`, dan `mailto:` dibuka di aplikasi luar.
 - Geser dari tepi kiri untuk kembali (seperti Safari).
 - Pull-to-refresh sengaja tidak ada, supaya tidak mengganggu POS.
 - File unduhan (laporan dsb) tersimpan dan terlihat di aplikasi Files,
-  folder "Semoga Makmur".
+  folder "WMS".
 - Izin kamera dan jaringan lokal sudah disiapkan (scan barcode dari
   webapp dan akses server XAMPP di WiFi toko).
 
@@ -63,7 +63,7 @@ sama seperti Shisen.
    klik **Start**, masukkan kata sandi/2FA bila diminta.
 3. Di iPhone: **Pengaturan > Umum > VPN & Manajemen Perangkat**,
    percayai profil pengembang Apple ID tersebut.
-4. Buka aplikasi **Semoga Makmur**, login seperti biasa.
+4. Buka aplikasi **WMS**, login seperti biasa.
 
 Catatan Apple ID gratis: aplikasi hasil sideload hanya berlaku
 **7 hari**, setelah itu harus di-refresh dengan memasang ulang lewat
@@ -385,7 +385,7 @@ SemogaMakmur/
   terbaik yang ada.
 - **Catatan jujur:** di dalam ruangan sinyal GPS bisa tetap
   kasar walau semua ini menyala, dan Precise Location harus
-  menyala di Pengaturan iPhone > Semoga Makmur > Lokasi supaya
+  menyala di Pengaturan iPhone > WMS > Lokasi supaya
   koordinat watermark benar-benar rapat. Perilaku lain (kamera,
   scanner, CCTV, preview polos, auto-close popup) tidak berubah.
 - **Selfie absensi memakai kamera foto native.** Modul "Selfie
@@ -707,3 +707,22 @@ SemogaMakmur/
 - **Konsekuensi ambient**: beep tunduk saklar senyap
   iPhone, sama seperti bunyi efek aplikasi lain; dengan
   saklar senyap aktif beep tidak terdengar.
+
+## Perbaikan v1.1.26
+
+- **Nama aplikasi jadi WMS**: `CFBundleDisplayName` diganti
+  "WMS" (nama di home screen & Pengaturan iPhone). Bundle ID
+  tetap `id.semogamakmur.app` dan ikon tetap, jadi sesi login
+  dan izin yang sudah diberikan tidak hilang; ini pembaruan
+  aplikasi yang sama, bukan aplikasi baru.
+- **Skala login/PIN sama seperti PWA**: di wrapper, webview
+  menghormati safe area atas sehingga tinggi viewport login/PIN
+  terpotong ~59pt di iPhone 15 dibanding PWA full-screen;
+  kartu login/PIN yang dirancang 100vh jadi terasa lebih
+  lebar/zoom dan rasio layarnya mengecil. Sekarang layout
+  login/PIN mandiri full-screen (mengabaikan safe area atas
+  juga), meta viewport dinormalisasi ke
+  `width=device-width, initial-scale=1, viewport-fit=cover`
+  (direktif lain webapp dipertahankan), `pageZoom` dipasang
+  persis 1, dan mode konten selalu mobile. Halaman lain
+  (header native, scanner, printer) tidak berubah.
