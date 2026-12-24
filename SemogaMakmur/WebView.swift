@@ -3141,22 +3141,21 @@ struct WebView: UIViewRepresentable {
       // (sessionActive). Bila native tidak mengakui tampil dalam
       // 2,5 detik, sesi direset dan dibuka ulang sekali.
       // Continuous hanya modul yang memang butuh scan beruntun
-      // (v1.1.89/v1.1.91, arahan pengguna): POS tambah barang,
-      // Penawaran (taking order), Scan Out, dan Sortir Pengiriman
-      // — kamera tetap terbuka, keluar hanya lewat X, seperti
+      // (v1.1.89, arahan pengguna): POS tambah barang, Scan Out,
+      // dan Sortir Pengiriman (halaman /scanout yang sama) —
+      // kamera tetap terbuka, keluar hanya lewat X, seperti
       // scanner pada umumnya. Modul scanner lain sekali scan
       // langsung keluar seperti semula.
       function isContinuousScannerContext() {
         var path = ((window.location && window.location.pathname) || '')
           .toLowerCase();
-        if (/(^|\\/)(scanout|pos|quotation)(\\/|$)/.test(path)) { return true; }
+        if (/(^|\\/)(scanout|pos)(\\/|$)/.test(path)) { return true; }
         var headings = document.querySelectorAll('h1, h2, h3');
         for (var i = 0; i < headings.length; i++) {
           var text = (headings[i].textContent || '').toLowerCase();
           if (text.indexOf('sortir pengiriman') !== -1 ||
               text.indexOf('scanner scan out') !== -1 ||
-              text.indexOf('pusat penjualan') !== -1 ||
-              text.indexOf('penawaran') !== -1) {
+              text.indexOf('pusat penjualan') !== -1) {
             return true;
           }
         }
@@ -3218,6 +3217,7 @@ struct WebView: UIViewRepresentable {
       var feedbackBaseline = [];
       var feedbackReported = false;
       var feedbackValue = '';
+      var feedbackWatchStartedAt = 0;
       var FEEDBACK_PHRASE = /duplikat|sudah (pernah )?(di ?scan|discan|ada|tercatat|tersortir|masuk)|tidak (ditemukan|ada|terdaftar|valid|dikenal)|belum terdaftar|gagal|berhasil|sukses|ditambahkan|tercatat|tersimpan|tersortir/i;
       // Pesan hasil webapp (terutama respons AJAX) sering
       // berisi HTML mentah, mis. "⚠️ <b>No. pesanan tidak
@@ -3249,6 +3249,32 @@ struct WebView: UIViewRepresentable {
           .replace(/^[\\u26A0\\uFE0F\\u2714\\u2716\\u274C\\u2705\\s]+/, '')
           .trim();
         return clean;
+      }
+      // Judul dan detail yang sama persis (mis. jembatan web
+      // mengirim title "Tidak Ditemukan" dan detail
+      // "Tidak Ditemukan") cukup tampil sekali sebagai judul;
+      // detail yang lebih informatif tetap ditampilkan, dan
+      // pengulangan judul di awal detail dibuang (v1.1.91).
+      function feedbackKey(text) {
+        return cleanFeedbackText(text).toLowerCase()
+          .replace(/[.!?:;]+$/, '').trim();
+      }
+      function dedupeFeedbackDetail(title, detail) {
+        title = cleanFeedbackText(title);
+        detail = cleanFeedbackText(detail || '');
+        if (!title) { return { title: detail, detail: '' }; }
+        if (!detail || feedbackKey(detail) === feedbackKey(title)) {
+          return { title: title, detail: '' };
+        }
+        if (detail.toLowerCase().indexOf(title.toLowerCase()) === 0) {
+          var rest = detail.slice(title.length)
+            .replace(/^[\\s.!?:;\\-]+/, '').trim();
+          if (!rest) { return { title: title, detail: '' }; }
+          return { title: title,
+                   detail: rest.charAt(0).toUpperCase() +
+                     rest.slice(1) };
+        }
+        return { title: title, detail: detail };
       }
       function feedbackText(el) {
         return cleanFeedbackText((el && el.textContent) || '');
@@ -3317,10 +3343,17 @@ struct WebView: UIViewRepresentable {
           return { el: el, sig: feedbackSignature(el) };
         });
       }
-      function sendNativeFeedback(style, title, detail) {
-        title = cleanFeedbackText(title);
-        detail = cleanFeedbackText(detail || '');
-        if (feedbackReported || !style || !title) { return; }
+      function sendNativeFeedback(style, title, detail, force) {
+        var pair = dedupeFeedbackDetail(title, detail);
+        title = pair.title;
+        detail = pair.detail;
+        // force = jembatan eksplisit dari kode web: setiap
+        // panggilan adalah hasil scan yang harus tampil saat
+        // itu juga, tidak boleh ditelan anti-dobel/deteksi
+        // otomatis scan yang sama (v1.1.91).
+        if ((!force && feedbackReported) || !style || !title) {
+          return;
+        }
         feedbackReported = true;
         stopFeedbackWatch();
         try {
@@ -3337,11 +3370,52 @@ struct WebView: UIViewRepresentable {
         var title = style === 'success' ? 'Berhasil'
           : style === 'warning' ? 'Duplikat'
           : style === 'error' ? 'Tidak Ditemukan' : 'Hasil Scan';
-        return { style: style || 'success', title: title,
-                 detail: clean };
+        var pair = dedupeFeedbackDetail(title, clean);
+        return { style: style || 'success', title: pair.title,
+                 detail: pair.detail };
       }
+      // Jembatan eksplisit untuk kode web, didefinisikan native
+      // di documentStart (sebelum helper web dimuat, jadi versi
+      // ini yang dipakai): TANPA anti-dobel berbasis waktu,
+      // setiap hasil scan yang dikirim web langsung tampil di
+      // overlay saat itu juga, termasuk hasil sama beruntun.
+      // Sekalian menandai feedbackReported supaya deteksi
+      // otomatis tidak mengirim overlay kedua untuk scan ini.
+      function explicitNativeFeedback(type, message, detail) {
+        var t = String(type || '').toLowerCase();
+        var style = '';
+        if (['success', 'berhasil', 'ok', 'sukses']
+            .indexOf(t) >= 0) {
+          style = 'success';
+        } else if (['duplicate', 'duplikat', 'warning',
+                    'peringatan'].indexOf(t) >= 0) {
+          style = 'warning';
+        } else if (['not_found', 'notfound', 'tidak_ditemukan',
+                    'error', 'gagal', 'invalid'].indexOf(t) >= 0) {
+          style = 'error';
+        } else {
+          style = feedbackStyleFor(message, '') || 'info';
+        }
+        var title = style === 'success' ? 'Berhasil'
+          : style === 'warning' ? 'Duplikat'
+          : style === 'error' ? 'Tidak Ditemukan' : 'Hasil Scan';
+        var text = cleanFeedbackText(message || '');
+        var extra = cleanFeedbackText(detail || '');
+        sendNativeFeedback(style, title, extra || text, true);
+        return true;
+      }
+      window.InfiNativeScannerFeedback = explicitNativeFeedback;
+      window.InfiNativeScannerFeedback.success = function (m, d) {
+        return explicitNativeFeedback('success', m, d);
+      };
+      window.InfiNativeScannerFeedback.duplicate = function (m, d) {
+        return explicitNativeFeedback('duplicate', m, d);
+      };
+      window.InfiNativeScannerFeedback.notFound = function (m, d) {
+        return explicitNativeFeedback('not_found', m, d);
+      };
       var lastFeedbackPollAt = 0;
-      function pollNativeFeedback() {
+      function pollNativeFeedback(allowUnchangedSpecific) {
         if (feedbackReported || Date.now() > feedbackWatchUntil) {
           return;
         }
@@ -3371,7 +3445,34 @@ struct WebView: UIViewRepresentable {
               break;
             }
           }
-          if (unchanged) { continue; }
+          if (unchanged) {
+            // Hasil sama beruntun: toast/feedback webapp bisa
+            // tampil lagi dengan teks/class persis sama seperti
+            // baseline, sehingga terlihat "tidak berubah" dan
+            // overlay tertelan (hanya suara yang terdengar).
+            // Sesudah jeda singkat tanpa hasil AJAX/jembatan,
+            // elemen feedback SPESIFIK yang tak berubah itu
+            // diperlakukan sebagai hasil scan ini dan overlay
+            // ditampilkan lagi (v1.1.91). Elemen generik
+            // berfrasa hasil tidak ikut fallback ini supaya
+            // teks statis halaman tidak jadi overlay palsu.
+            if (!allowUnchangedSpecific) { continue; }
+            var specific = false;
+            try {
+              specific = !!(el.matches && el.matches(
+                '#scannerFeedback, #statusToast, .toast, .alert, ' +
+                '[role="alert"], [role="status"], .swal2-popup, ' +
+                '[class*="toast" i], [id*="toast" i], ' +
+                '[class*="snackbar" i], [class*="feedback" i], ' +
+                '[id*="feedback" i]'));
+            } catch (e) {}
+            if (!specific) { continue; }
+            try {
+              var cs = window.getComputedStyle ?
+                getComputedStyle(el) : null;
+              if (cs && cs.display === 'none') { continue; }
+            } catch (e) {}
+          }
           var parsed = titleDetailFromText(text);
           if (parsed) {
             sendNativeFeedback(style, parsed.title, parsed.detail);
@@ -3394,11 +3495,13 @@ struct WebView: UIViewRepresentable {
         lastFeedbackPollAt = 0;
         feedbackReported = false;
         feedbackValue = value || '';
+        feedbackWatchStartedAt = Date.now();
         feedbackWatchUntil = Date.now() + 8000;
         var ticks = 0;
         feedbackTimer = setInterval(function () {
           ticks++;
-          pollNativeFeedback();
+          pollNativeFeedback(
+            Date.now() - feedbackWatchStartedAt >= 900);
           if (feedbackReported || ticks >= 80) {
             stopFeedbackWatch();
           }

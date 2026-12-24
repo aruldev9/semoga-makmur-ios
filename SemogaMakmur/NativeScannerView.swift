@@ -54,7 +54,11 @@ final class NativeScannerViewController: UIViewController,
     private let deniedView = UIView()
     private var lastContinuousValue: String = ""
     private var lastContinuousAt: Date = .distantPast
+    private var lastContinuousSeenAt: Date = .distantPast
     private var lastAnyScanAt: Date = .distantPast
+    private var feedbackGeneration = 0
+    private var lastFeedbackKey = ""
+    private var lastFeedbackAt: Date = .distantPast
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -640,8 +644,17 @@ final class NativeScannerViewController: UIViewController,
         }
         if continuousMode {
             let now = Date()
-            if now.timeIntervalSince(lastAnyScanAt) < 0.45 { return }
-            if value == lastContinuousValue && now.timeIntervalSince(lastContinuousAt) < 2.0 { return }
+            // Setiap barcode yang dibaca langsung dicek: kode
+            // yang sama hanya ditahan selama masih terus berada
+            // di depan kamera (gap antar-frame kecil). Begitu
+            // sempat hilang >0,6 detik lalu dibaca lagi, itu
+            // scan baru dan langsung dicek + feedback tampil
+            // saat itu juga — tidak ditelan jeda 2 detik lama
+            // (v1.1.91).
+            let seenGap = now.timeIntervalSince(lastContinuousSeenAt)
+            lastContinuousSeenAt = now
+            if now.timeIntervalSince(lastAnyScanAt) < 0.35 { return }
+            if value == lastContinuousValue && seenGap < 0.6 { return }
             lastAnyScanAt = now
             lastContinuousValue = value
             lastContinuousAt = now
@@ -715,13 +728,68 @@ final class NativeScannerViewController: UIViewController,
         return clean.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Judul/detail sama persis cukup tampil sekali sebagai
+    /// judul; detail lebih informatif tetap tampil, pengulangan
+    /// judul di awal detail dibuang (v1.1.91). Penjaga terakhir
+    /// untuk jembatan eksplisit kode web yang mengirim judul
+    /// dan detail sama, mis. "Tidak Ditemukan" dua kali.
+    private static func dedupeFeedbackDetail(
+        title: String, detail: String
+    ) -> (title: String, detail: String) {
+        func key(_ text: String) -> String {
+            var value = text.lowercased()
+            while let last = value.last,
+                  ".!?:;".contains(last) {
+                value.removeLast()
+            }
+            return value.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+        }
+        if title.isEmpty { return (detail, "") }
+        if detail.isEmpty || key(detail) == key(title) {
+            return (title, "")
+        }
+        if detail.lowercased().hasPrefix(title.lowercased()) {
+            var rest = String(detail.dropFirst(title.count))
+            while let first = rest.first,
+                  " .!?:;-".contains(first) {
+                rest.removeFirst()
+            }
+            rest = rest.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if rest.isEmpty { return (title, "") }
+            return (title, rest.prefix(1).uppercased() +
+                String(rest.dropFirst()))
+        }
+        return (title, detail)
+    }
+
     /// Tampilkan banner feedback hasil scan (berhasil / tidak ditemukan / duplikat)
     /// langsung di dalam layar kamera native (v1.1.85).
     func showFeedback(style: String, title: String, detail: String, duration: TimeInterval = 2.8) {
-        let title = Self.cleanFeedbackText(title)
-        let detail = Self.cleanFeedbackText(detail)
+        let pair = Self.dedupeFeedbackDetail(
+            title: Self.cleanFeedbackText(title),
+            detail: Self.cleanFeedbackText(detail))
+        let title = pair.title
+        let detail = pair.detail
+        guard !title.isEmpty else { return }
+        // Anti-dobel HANYA untuk kejadian yang sama terkirim dua
+        // jalur sekaligus (jembatan eksplisit + deteksi otomatis)
+        // dalam 0,25 detik; hasil scan berikutnya — termasuk
+        // hasil sama beruntun — selalu tampil lagi (v1.1.91).
+        let feedbackKey = style.lowercased() + "|" + title +
+            "|" + detail
+        let now = Date()
+        if feedbackKey == lastFeedbackKey &&
+            now.timeIntervalSince(lastFeedbackAt) < 0.25 {
+            return
+        }
+        lastFeedbackKey = feedbackKey
+        lastFeedbackAt = now
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.finished else { return }
+            self.feedbackGeneration += 1
+            let generation = self.feedbackGeneration
             self.feedbackHideWork?.cancel()
             let bg: UIColor
             let border: UIColor
@@ -753,10 +821,14 @@ final class NativeScannerViewController: UIViewController,
             self.view.bringSubviewToFront(self.feedbackBanner)
             // Overlay muncul langsung di tengah kamera dengan
             // pop halus seperti overlay modul webapp (v1.1.89).
-            if self.feedbackBanner.alpha < 0.05 {
-                self.feedbackBanner.transform =
-                    CGAffineTransform(scaleX: 0.92, y: 0.92)
-            }
+            // Pop SELALU diulang dari awal, juga saat overlay
+            // hasil sebelumnya masih tampil dan hasilnya sama:
+            // setiap hasil scan terlihat tampil saat itu juga,
+            // bukan diam seperti tidak ada feedback (v1.1.91).
+            self.feedbackBanner.layer.removeAllAnimations()
+            self.feedbackBanner.alpha = 0.85
+            self.feedbackBanner.transform =
+                CGAffineTransform(scaleX: 0.94, y: 0.94)
             UIView.animate(withDuration: 0.18,
                            delay: 0,
                            usingSpringWithDamping: 0.82,
@@ -778,8 +850,14 @@ final class NativeScannerViewController: UIViewController,
                 break
             }
             let work = DispatchWorkItem { [weak self] in
+                // Timer sembunyi hasil lama tidak boleh
+                // menyembunyikan overlay hasil yang lebih baru.
+                guard let self = self,
+                      generation == self.feedbackGeneration else {
+                    return
+                }
                 UIView.animate(withDuration: 0.22) {
-                    self?.feedbackBanner.alpha = 0
+                    self.feedbackBanner.alpha = 0
                 }
             }
             self.feedbackHideWork = work
