@@ -32,9 +32,15 @@ final class NativePhotoCameraViewController: UIViewController,
     private var position: AVCaptureDevice.Position = .back
     /// Menjaga callback hanya terpanggil sekali.
     private var finished = false
+    /// Callback sesi ini sudah diserahkan (cancel/foto): jalur
+    /// dismiss yang diulang watchdog tidak boleh mengirimnya
+    /// dua kali ke webapp (v1.1.56).
+    private var callbackDelivered = false
     private var capturing = false
     private var torchOn = false
 
+    private let closeButton = UIButton(type: .system)
+    private let previewCloseButton = UIButton(type: .system)
     private let shutterButton = UIButton(type: .custom)
     private let switchButton = UIButton(type: .system)
     private let torchButton = UIButton(type: .system)
@@ -110,6 +116,11 @@ final class NativePhotoCameraViewController: UIViewController,
         // Cubit untuk zoom, selain tombol 0,5 / 1 / 2.
         let pinch = UIPinchGestureRecognizer(target: self,
                                              action: #selector(pinchZoom(_:)))
+        // Gesture di view induk tidak boleh membatalkan sentuhan
+        // tombol (terutama X): cancelsTouchesInView bawaan true
+        // bisa membuat touchUpInside tombol tidak pernah sampai
+        // dan layar kamera terasa nyangkut saat cancel (v1.1.56).
+        pinch.cancelsTouchesInView = false
         view.addGestureRecognizer(pinch)
         checkCameraPermissionAndStart()
     }
@@ -131,12 +142,27 @@ final class NativePhotoCameraViewController: UIViewController,
         guard AVCaptureDevice.authorizationStatus(for: .video)
                 == .authorized else { return }
         _ = view
+        // Kamera dipakai ulang: viewDidLoad tidak jalan lagi,
+        // jadi sesi yang dihentikan cancel sebelumnya harus
+        // dijalankan lagi di sini supaya preview sudah hidup
+        // saat ditampilkan (v1.1.56).
+        if sessionConfigured, viewIfLoaded?.window == nil,
+           !isBeingPresented {
+            finished = false
+            callbackDelivered = false
+            configureAndStartSession()
+        }
     }
 
     /// Buang kamera hangat yang tidak jadi dipakai: hentikan
     /// sesi dan kembalikan perangkat ke keadaan netral supaya
     /// tidak bocor ke scanner/kamera berikutnya.
     func discardPrewarm() {
+        // Kamera yang sedang tampil tidak boleh dibuang timer
+        // prewarm: discard hanya untuk kamera hangat menganggur.
+        guard !isBeingPresented, viewIfLoaded?.window == nil else {
+            return
+        }
         captureDevice?.cancelVideoZoomRamp()
         NotificationCenter.default.removeObserver(self)
         stopSession()
@@ -148,7 +174,14 @@ final class NativePhotoCameraViewController: UIViewController,
     /// sesi yang sudah dikonfigurasi tidak dibangun ulang,
     /// buka berikutnya hanya startRunning di antrean sesi.
     func prepareForReuse(facing: String) {
+        // Jangan reset keadaan sesi yang sedang tampil: prewarm
+        // yang datang terlambat tidak boleh menghidupkan lagi
+        // callback/dismiss sesi yang sudah selesai (v1.1.56).
+        guard !isBeingPresented, viewIfLoaded?.window == nil else {
+            return
+        }
         finished = false
+        callbackDelivered = false
         capturing = false
         capturedDataURL = nil
         if isViewLoaded { view.alpha = 1 }
@@ -164,6 +197,29 @@ final class NativePhotoCameraViewController: UIViewController,
             switchCamera(to: wanted)
         } else {
             position = wanted
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Kamera dipakai ulang antar buka (v1.1.55): viewDidLoad
+        // hanya jalan sekali, sedangkan viewWillDisappear
+        // menghentikan sesi tiap cancel/simpan. Tanpa start
+        // ulang di sini, buka berikutnya menampilkan frame beku
+        // terakhir dan terasa nyangkut. Sesi yang sudah
+        // dikonfigurasi cukup startRunning lagi; yang belum
+        // (izin baru diberikan) lewat jalur konfigurasi biasa.
+        if isViewLoaded { view.alpha = 1 }
+        guard !finished else { return }
+        if sessionConfigured {
+            configureAndStartSession()
+        }
+        // X selalu paling atas dan bisa ditekan, apa pun lapisan
+        // yang terakhir ditambahkan (preview hasil/denied).
+        view.bringSubviewToFront(closeButton)
+        if !previewContainer.isHidden {
+            view.bringSubviewToFront(previewContainer)
+            previewContainer.bringSubviewToFront(previewCloseButton)
         }
     }
 
@@ -192,8 +248,8 @@ final class NativePhotoCameraViewController: UIViewController,
 
     private func buildInterface() {
         // Tombol tutup (kiri atas).
-        let closeButton = makeRoundButton(systemName: "xmark",
-                                          accessibilityLabel: "Tutup kamera")
+        configureRoundButton(closeButton, systemName: "xmark",
+                             accessibilityLabel: "Tutup kamera")
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
 
@@ -237,6 +293,7 @@ final class NativePhotoCameraViewController: UIViewController,
         view.addSubview(focusView)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(focusTapped(_:)))
+        tap.cancelsTouchesInView = false
         view.addGestureRecognizer(tap)
 
         // Kapsul zoom lensa di atas tombol jepret, gaya kamera iOS:
@@ -277,15 +334,15 @@ final class NativePhotoCameraViewController: UIViewController,
         buildNativePreview()
     }
 
-    private func makeRoundButton(systemName: String, accessibilityLabel: String) -> UIButton {
-        let button = UIButton(type: .system)
+    private func configureRoundButton(_ button: UIButton,
+                                      systemName: String,
+                                      accessibilityLabel: String) {
         button.setImage(UIImage(systemName: systemName), for: .normal)
         button.tintColor = .white
         button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
         button.layer.cornerRadius = 24
         button.accessibilityLabel = accessibilityLabel
         button.translatesAutoresizingMaskIntoConstraints = false
-        return button
     }
 
     /// Tampilan bila izin kamera ditolak: pesan + tombol ke Pengaturan.
@@ -369,10 +426,7 @@ final class NativePhotoCameraViewController: UIViewController,
         zoomBar.isHidden = true
         view.bringSubviewToFront(deniedView)
         // Tombol tutup harus tetap bisa ditekan di atas tampilan penolakan.
-        for subview in view.subviews where subview is UIButton && subview != torchButton
-            && subview != shutterButton && subview != switchButton {
-            view.bringSubviewToFront(subview)
-        }
+        view.bringSubviewToFront(closeButton)
     }
 
     private func cameraDevice(for position: AVCaptureDevice.Position) -> AVCaptureDevice? {
@@ -847,10 +901,9 @@ final class NativePhotoCameraViewController: UIViewController,
                     self.capturedDataURL = processed.dataURL
                     self.showNativePreview(image: processed.previewImage)
                 } else {
-                    self.finished = true
                     let callback = self.onPhoto
                     let dataURL = processed.dataURL
-                    self.dismiss(animated: false) { callback?(dataURL) }
+                    self.finishSession { callback?(dataURL) }
                 }
             }
         }
@@ -891,15 +944,57 @@ final class NativePhotoCameraViewController: UIViewController,
 
     // MARK: - Aksi tombol
 
-    @objc private func closeTapped() {
+    /// Selesaikan sesi tepat sekali dan tutup layar SEKETIKA
+    /// (v1.1.56). Callback diserahkan sekali, tidak digantungkan
+    /// pada completion dismiss: bila dismiss pertama tidak
+    /// terjadi (presenting VC sedang transisi), watchdog
+    /// mengulang dismiss lewat presentingViewController sampai
+    /// layar benar-benar hilang — cancel tidak boleh nyangkut
+    /// dan callback tidak boleh dobel. Stop sesi/reset perangkat
+    /// berjalan async di antrean sesi, tidak menahan dismiss.
+    private func finishSession(deliver: @escaping () -> Void) {
         guard !finished else { return }
         finished = true
+        capturing = false
+        captureDevice?.cancelVideoZoomRamp()
         stopSession()
         setTorch(on: false)
-        let callback = onCancel
-        dismiss(animated: false) {
-            callback?()
+        if isViewLoaded { view.alpha = 1 }
+        let presenter = presentingViewController
+        dismiss(animated: false)
+        if !callbackDelivered {
+            callbackDelivered = true
+            deliver()
         }
+        // Watchdog dismiss: periksa sesudah jeda singkat; masih
+        // di window = dismiss pertama gagal, ulangi dari
+        // presenter (atau diri sendiri) tanpa mengirim callback
+        // lagi.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            [weak self] in
+            guard let self = self, self.viewIfLoaded?.window != nil
+            else { return }
+            if let presenter = presenter,
+               presenter.presentedViewController === self {
+                presenter.dismiss(animated: false)
+            } else {
+                self.dismiss(animated: false)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                [weak self] in
+                guard let self = self,
+                      self.viewIfLoaded?.window != nil else { return }
+                // Jalan terakhir: dismiss dari kedua sisi.
+                self.presentingViewController?
+                    .dismiss(animated: false)
+                self.dismiss(animated: false)
+            }
+        }
+    }
+
+    @objc private func closeTapped() {
+        let callback = onCancel
+        finishSession { callback?() }
     }
 
     @objc private func switchTapped() {
@@ -982,7 +1077,8 @@ final class NativePhotoCameraViewController: UIViewController,
         guard let preview = previewLayer else { return }
         let point = gesture.location(in: view)
         // Ketukan pada tombol bukan ketukan fokus.
-        if shutterButton.frame.contains(point) ||
+        if closeButton.frame.contains(point) ||
+           shutterButton.frame.contains(point) ||
            switchButton.frame.contains(point) ||
            torchButton.frame.contains(point) ||
            (!zoomBar.isHidden && zoomBar.frame.contains(point)) {
@@ -1051,11 +1147,11 @@ final class NativePhotoCameraViewController: UIViewController,
         previewImageView.translatesAutoresizingMaskIntoConstraints = false
         previewContainer.addSubview(previewImageView)
 
-        let closeButton = makeRoundButton(systemName: "xmark",
-                                          accessibilityLabel: "Tutup hasil foto")
-        closeButton.addTarget(self, action: #selector(previewCloseTapped),
-                              for: .touchUpInside)
-        previewContainer.addSubview(closeButton)
+        configureRoundButton(previewCloseButton, systemName: "xmark",
+                             accessibilityLabel: "Tutup hasil foto")
+        previewCloseButton.addTarget(self, action: #selector(previewCloseTapped),
+                                     for: .touchUpInside)
+        previewContainer.addSubview(previewCloseButton)
 
         let retakeButton = UIButton(type: .system)
         retakeButton.setTitle("Ambil Ulang", for: .normal)
@@ -1094,10 +1190,10 @@ final class NativePhotoCameraViewController: UIViewController,
             previewImageView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
             previewImageView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
 
-            closeButton.topAnchor.constraint(equalTo: previewContainer.safeAreaLayoutGuide.topAnchor, constant: 16),
-            closeButton.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -20),
-            closeButton.widthAnchor.constraint(equalToConstant: 48),
-            closeButton.heightAnchor.constraint(equalToConstant: 48),
+            previewCloseButton.topAnchor.constraint(equalTo: previewContainer.safeAreaLayoutGuide.topAnchor, constant: 16),
+            previewCloseButton.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -20),
+            previewCloseButton.widthAnchor.constraint(equalToConstant: 48),
+            previewCloseButton.heightAnchor.constraint(equalToConstant: 48),
 
             retakeButton.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 20),
             retakeButton.bottomAnchor.constraint(equalTo: previewContainer.safeAreaLayoutGuide.bottomAnchor, constant: -24),
@@ -1118,6 +1214,7 @@ final class NativePhotoCameraViewController: UIViewController,
         previewContainer.alpha = 0
         previewContainer.isHidden = false
         view.bringSubviewToFront(previewContainer)
+        previewContainer.bringSubviewToFront(previewCloseButton)
         UIView.animate(withDuration: 0.18) { self.previewContainer.alpha = 1 }
     }
 
@@ -1145,28 +1242,16 @@ final class NativePhotoCameraViewController: UIViewController,
 
     @objc private func previewSaveTapped() {
         guard !finished, let dataURL = capturedDataURL else { return }
-        finished = true
         let callback = onPhoto
-        // Crossfade keluar ke preview webapp; foto diserahkan
-        // MENTAH (watermark digambar webapp).
-        UIView.animate(withDuration: 0.18, animations: {
-            self.view.alpha = 0
-        }, completion: { _ in
-            self.dismiss(animated: false) { callback?(dataURL) }
-        })
+        // Foto diserahkan MENTAH (watermark digambar webapp);
+        // dismiss seketika tanpa menunggu animasi fade selesai
+        // (animasi terputus tidak boleh menahan layar, v1.1.56).
+        finishSession { callback?(dataURL) }
     }
 
     @objc private func previewCloseTapped() {
-        guard !finished else { return }
-        finished = true
-        stopSession()
-        setTorch(on: false)
         let callback = onCancel
-        UIView.animate(withDuration: 0.15, animations: {
-            self.view.alpha = 0
-        }, completion: { _ in
-            self.dismiss(animated: false) { callback?() }
-        })
+        finishSession { callback?() }
     }
 
     @objc private func openSettingsTapped() {

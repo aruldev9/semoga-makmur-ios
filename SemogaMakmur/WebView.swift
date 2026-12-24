@@ -8054,6 +8054,11 @@ struct WebView: UIViewRepresentable {
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
         private var warmedPhotoCamera: NativePhotoCameraViewController?
+        /// Kamera foto yang sedang tampil; callback hanya
+        /// diterima dari kamera ini, callback basi sesi lama
+        /// tidak boleh membersihkan sesi baru (v1.1.56).
+        private weak var presentedPhotoCamera:
+            NativePhotoCameraViewController?
 
         // MARK: Passkey/WebAuthn native Face ID (v1.1.27)
         private let passkeyAuthenticator = NativePasskeyAuthenticator()
@@ -8740,11 +8745,30 @@ struct WebView: UIViewRepresentable {
                 }
                 return
             }
-            guard !photoCameraPresented, !scannerPresented else {
+            // Flag nyangkut (presentasi sebelumnya gagal/dismiss
+            // tanpa callback) tidak boleh mengunci kamera
+            // selamanya: bila kamera yang tercatat sudah tidak
+            // tampil, reset dan lanjutkan buka baru (v1.1.56).
+            if photoCameraPresented {
+                if let current = presentedPhotoCamera,
+                   current.viewIfLoaded?.window != nil ||
+                    current.isBeingPresented {
+                    if isDropship { evaluateScannerJS(cancelJS) }
+                    return
+                }
+                photoCameraPresented = false
+                presentedPhotoCamera = nil
+            }
+            guard !scannerPresented else {
                 if isDropship { evaluateScannerJS(cancelJS) }
                 return
             }
-            guard let top = topViewController() else {
+            guard let top = topViewController(),
+                  !top.isBeingDismissed, !top.isBeingPresented,
+                  top.transitionCoordinator == nil else {
+                // Presenter sedang transisi (kamera/scanner baru
+                // dismiss): jawab batal supaya promise webapp
+                // tidak menggantung, pengguna ketuk lagi.
                 evaluateScannerJS(cancelJS)
                 return
             }
@@ -8760,8 +8784,12 @@ struct WebView: UIViewRepresentable {
             // Full-screen sungguhan, diset sebelum present (v1.1.2).
             camera.modalPresentationStyle = .fullScreen
             camera.onPhoto = { [weak self, weak camera] dataURL in
-                guard let self = self else { return }
+                guard let self = self,
+                      self.presentedPhotoCamera === camera else {
+                    return
+                }
                 self.photoCameraPresented = false
+                self.presentedPhotoCamera = nil
                 // Sesi yang sudah dikonfigurasi dipakai lagi
                 // untuk buka berikutnya (v1.1.55).
                 self.warmedPhotoCamera = camera
@@ -8778,13 +8806,35 @@ struct WebView: UIViewRepresentable {
                 }
             }
             camera.onCancel = { [weak self, weak camera] in
-                guard let self = self else { return }
+                guard let self = self,
+                      self.presentedPhotoCamera === camera else {
+                    return
+                }
                 self.photoCameraPresented = false
+                self.presentedPhotoCamera = nil
                 self.warmedPhotoCamera = camera
                 self.evaluateScannerJS(cancelJS)
             }
+            presentedPhotoCamera = camera
             // Tanpa animasi, sama seperti scanner (v1.1.3).
             top.present(camera, animated: false)
+            // Verifikasi benar-benar tampil; present() yang
+            // gagal diam-diam (transisi lain berjalan) tidak
+            // boleh meninggalkan flag + promise menggantung.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                [weak self, weak camera] in
+                guard let self = self, let camera = camera,
+                      self.presentedPhotoCamera === camera else {
+                    return
+                }
+                if camera.viewIfLoaded?.window == nil,
+                   !camera.isBeingPresented {
+                    self.photoCameraPresented = false
+                    self.presentedPhotoCamera = nil
+                    self.warmedPhotoCamera = camera
+                    self.evaluateScannerJS(cancelJS)
+                }
+            }
         }
 
         private func evaluateScannerJS(_ script: String) {
