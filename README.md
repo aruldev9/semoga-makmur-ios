@@ -765,3 +765,30 @@ SemogaMakmur/
   lain, aktivasi ditolak server dan perlu penyesuaian di sisi
   webapp. Passkey terikat rpId/origin server saat aktivasi, jadi
   ganti alamat server berarti aktivasi ulang.
+
+## Perbaikan v1.1.28
+
+- **Peta native Apple Maps (MapKit)**: webapp memakai peta
+  OpenStreetMap/Leaflet di beberapa modul (kunjungan, trip kurir,
+  dan lainnya). Sekarang kontainer `.leaflet-container` (dan iframe
+  embed OpenStreetMap) terdeteksi generik di modul mana pun, tile
+  OSM-nya disembunyikan, dan `MKMapView` native ditaruh persis di
+  posisi/ukuran kontainer yang sama — UI webapp tidak berubah,
+  hanya petanya yang jadi Apple Maps. Pusat, zoom, marker, serta
+  polyline/polygon/circle disinkron dari Leaflet (instance-nya
+  ditangkap saat `window.L` dimuat; bila Leaflet dibundel lokal,
+  pusat/zoom/marker dibaca dari tile dan ikon marker DOM).
+- **Interaksi dua arah**: geser/pinch zoom dan ketuk di peta native
+  dikembalikan ke webapp sebagai peristiwa klik/move Leaflet, jadi
+  handler webapp (pilih lokasi, isi koordinat, pindah marker)
+  tetap yang bekerja. Overlay dipotong area yang terlihat
+  (viewport/navigasi bawah), disembunyikan saat tertutup modal,
+  dan dibuang saat pindah halaman. Mode gelap halaman diikuti.
+- **Batasan**: kontrol zoom/attribution Leaflet tertutup peta
+  native (zoom lewat pinch; attribution Apple tampil dari
+  MapKit). Thumbnail peta yang sudah terbakar di canvas/foto
+  watermark dropship tidak diganti karena bukan kontainer peta
+  hidup. Lokasi pengguna tidak ditampilkan otomatis supaya tidak
+  memicu prompt lokasi; marker posisi dari webapp tetap digambar.
+  Scanner, kamera foto, printer Bluetooth, Face ID, header, dan
+  viewport tidak diubah.
