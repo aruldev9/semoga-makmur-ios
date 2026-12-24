@@ -8000,6 +8000,7 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
+        private var didWarmCameraDaemon = false
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
         private var warmedPhotoCamera: NativePhotoCameraViewController?
@@ -8243,6 +8244,18 @@ struct WebView: UIViewRepresentable {
                 fadeOutSnapshotOverlay()
             }
             onLoadSuccess()
+            // Panaskan discovery perangkat kamera di latar belakang sekali
+            // saat idle (v1.1.74) tanpa menyalakan lampu hijau kamera, agar
+            // pembukaan kamera/scanner native pertama kali langsung cepat.
+            if !didWarmCameraDaemon {
+                didWarmCameraDaemon = true
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.2) {
+                    guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+                    _ = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
+                        ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+                        ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                }
+            }
         }
 
         /// Pemeriksaan kesiapan halaman sesudah reload (v1.1.49):

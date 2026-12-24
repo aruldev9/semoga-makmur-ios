@@ -97,41 +97,37 @@ struct NativeBottomBarView: View {
         return item.active
     }
 
-    // Geometri kapsul/pill ala iOS modern (v1.1.64): kapsul
-    // Liquid Glass membulat penuh (Capsule) dengan material
-    // kaca buram tembus pandang dan pill aktif konsentris.
-    private let capsuleHeight: CGFloat = 62
-    private let pillHeight: CGFloat = 48
+    // Geometri & warna kapsul persis navbar web (v1.1.74):
+    // putih bersih (light) / navy #0F1D3A (dark), teks/ikon
+    // #5F6F85 nonaktif & #1977F2 aktif dengan pill #E4EFFF.
+    private let capsuleHeight: CGFloat = 64
+    private let pillHeight: CGFloat = 50
     private let pillInset: CGFloat = 7
     private let itemSpacing: CGFloat = 2
 
-    /// Warna tint tipis di atas material kaca iOS.
-    private var glassTintColor: Color {
+    private var capsuleColor: Color {
         isDark
-            ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255).opacity(0.45)
-            : Color.white.opacity(0.55)
+            ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255)
+            : .white
     }
 
-    /// Teks/ikon nonaktif: kontras bersih di atas kaca buram.
     private var inactiveColor: Color {
         isDark
             ? Color.white.opacity(0.68)
-            : Color(red: 0x47 / 255, green: 0x55 / 255, blue: 0x69 / 255)
+            : Color(red: 0x5F / 255, green: 0x6F / 255, blue: 0x85 / 255)
     }
 
-    /// Teks/ikon aktif: biru sistem iOS modern.
     private var activeColor: Color {
         isDark
             ? Color(red: 0x60 / 255, green: 0xA5 / 255, blue: 0xFA / 255)
-            : Color(red: 0x00 / 255, green: 0x7A / 255, blue: 0xFF / 255)
+            : Color(red: 0x19 / 255, green: 0x77 / 255, blue: 0xF2 / 255)
     }
 
     private var activePillColor: Color {
         isDark
-            ? Color(red: 0x3B / 255, green: 0x82 / 255,
-                    blue: 0xF6 / 255).opacity(0.24)
-            : Color(red: 0x00 / 255, green: 0x7A / 255,
-                    blue: 0xFF / 255).opacity(0.13)
+            ? Color(red: 0x19 / 255, green: 0x77 / 255,
+                    blue: 0xF2 / 255).opacity(0.26)
+            : Color(red: 0xE4 / 255, green: 0xEF / 255, blue: 0xFF / 255)
     }
 
     /// Ukuran ikon/label menyesuaikan jumlah menu dan label
@@ -177,28 +173,19 @@ struct NativeBottomBarView: View {
         }
         .frame(height: capsuleHeight)
         .background(
-            ZStack {
-                Capsule(style: .continuous)
-                    .fill(.ultraThinMaterial)
-                Capsule(style: .continuous)
-                    .fill(glassTintColor)
-            }
-            .shadow(color: Color.black.opacity(isDark ? 0.40 : 0.14),
-                    radius: 20, x: 0, y: 8)
+            Capsule(style: .continuous)
+                .fill(capsuleColor)
+                .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.12),
+                        radius: 16, x: 0, y: 6)
         )
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(
-                    LinearGradient(
-                        colors: isDark
-                            ? [Color.white.opacity(0.22), Color.white.opacity(0.06)]
-                            : [Color.white.opacity(0.85), Color.black.opacity(0.08)],
-                        startPoint: .top,
-                        endPoint: .bottom),
+                    isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
                     lineWidth: 0.75)
         )
         .padding(.horizontal, 16)
-        .padding(.bottom, 12)
+        .padding(.bottom, 14)
         .animation(.spring(response: 0.30, dampingFraction: 0.80),
                    value: state.items)
         .onChange(of: state.items) { items in
@@ -236,14 +223,11 @@ struct NativeBottomBarView: View {
             // Ikon (24) + jarak 2 + label (13) = 39, tepat di
             // tengah pill 50 dengan ruang sama atas dan bawah.
             VStack(spacing: 2) {
-                Image(systemName: isActive(item)
-                      ? (item.activeIcon.isEmpty ? item.icon
-                                                 : item.activeIcon)
-                      : item.icon)
-                    .symbolRenderingMode(.monochrome)
-                    .font(.system(size: iconSize,
-                                  weight: isActive(item) ? .semibold
-                                                      : .medium))
+                WebMatchedNavIcon(
+                    item: item,
+                    isActive: isActive(item),
+                    color: isActive(item) ? activeColor : inactiveColor,
+                    size: iconSize)
                     .frame(height: 24)
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
@@ -280,14 +264,6 @@ struct NativeBottomBarView: View {
                 if isActive(item) {
                     Capsule(style: .continuous)
                         .fill(activePillColor)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    isDark
-                                        ? Color.white.opacity(0.14)
-                                        : Color.white.opacity(0.75),
-                                    lineWidth: 0.5)
-                        )
                         .padding(.horizontal, 2)
                         .matchedGeometryEffect(id: "activePill",
                                                in: pillNamespace)
@@ -300,5 +276,176 @@ struct NativeBottomBarView: View {
                             ? item.label
                             : "\(item.label), \(item.badge)")
         .accessibilityAddTraits(isActive(item) ? [.isSelected] : [])
+    }
+}
+
+/// Ikon vektor native SwiftUI yang menyamai persis ikon SVG duotone
+/// di navbar web (`dashboard_duotone_icons.php`), dengan fallback
+/// SF Symbols monochrome untuk menu lain.
+private struct WebMatchedNavIcon: View {
+    let item: NativeBottomBarItem
+    let isActive: Bool
+    let color: Color
+    let size: CGFloat
+
+    private var kind: String {
+        let label = item.label.lowercased()
+        let href = item.href.lowercased()
+        if label.contains("home") || label.contains("beranda") || label.contains("dashboard") || href.contains("dashboard") {
+            return "home"
+        }
+        if label.contains("absen") || label.contains("presensi") || href.contains("attendance") {
+            return "absen"
+        }
+        if label.contains("scan") || label.contains("pindai") || href.contains("scanout") {
+            return "scan"
+        }
+        if label.contains("dropship") || label.contains("kamera") || label.contains("foto") || href.contains("dropship") {
+            return "camera"
+        }
+        if label.contains("resi") || label.contains("cetak") || label.contains("print") || href.contains("shopee_resi") {
+            return "resi"
+        }
+        if label.contains("barang") || label.contains("item") || label.contains("produk") || href.contains("item_check") {
+            return "barang"
+        }
+        if label.contains("pos") || label.contains("kasir") || href.contains("/pos") {
+            return "pos"
+        }
+        if label.contains("po") || label.contains("pesan") || href.contains("quotation") {
+            return "po"
+        }
+        if label.contains("kunjungan") || label.contains("visit") || href.contains("sales_visits") {
+            return "visits"
+        }
+        return ""
+    }
+
+    var body: some View {
+        switch kind {
+        case "home":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let house = Path { p in
+                    p.move(to: CGPoint(x: 3 * s, y: 10.5 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 3 * s))
+                    p.addLine(to: CGPoint(x: 21 * s, y: 10.5 * s))
+                    p.addLine(to: CGPoint(x: 21 * s, y: 19.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 19.5 * s, y: 21 * s), control: CGPoint(x: 21 * s, y: 21 * s))
+                    p.addLine(to: CGPoint(x: 4.5 * s, y: 21 * s))
+                    p.addQuadCurve(to: CGPoint(x: 3 * s, y: 19.5 * s), control: CGPoint(x: 3 * s, y: 21 * s))
+                    p.closeSubpath()
+                }
+                let door = Path(roundedRect: CGRect(x: 9.5 * s, y: 13 * s, width: 5 * s, height: 8 * s), cornerRadius: 1.4 * s)
+                let strokeStyle = StrokeStyle(lineWidth: 1.95 * s, lineCap: .round, lineJoin: .round)
+                ctx.fill(house, with: .color(color.opacity(isActive ? 0.28 : 0.14)))
+                ctx.stroke(house, with: .color(color), style: strokeStyle)
+                ctx.fill(door, with: .color(color.opacity(isActive ? 0.35 : 0.16)))
+                ctx.stroke(door, with: .color(color), style: strokeStyle)
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "absen":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let circle = Path(ellipseIn: CGRect(x: 3 * s, y: 3 * s, width: 18 * s, height: 18 * s))
+                let hand = Path { p in
+                    p.move(to: CGPoint(x: 12 * s, y: 7.5 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 12 * s))
+                    p.addLine(to: CGPoint(x: 15 * s, y: 14 * s))
+                }
+                let strokeStyle = StrokeStyle(lineWidth: 1.95 * s, lineCap: .round, lineJoin: .round)
+                ctx.fill(circle, with: .color(color.opacity(isActive ? 0.26 : 0.14)))
+                ctx.stroke(circle, with: .color(color), style: strokeStyle)
+                ctx.stroke(hand, with: .color(color), style: StrokeStyle(lineWidth: 2.0 * s, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "scan":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let corners = Path { p in
+                    p.move(to: CGPoint(x: 4 * s, y: 8.5 * s))
+                    p.addLine(to: CGPoint(x: 4 * s, y: 6 * s))
+                    p.addQuadCurve(to: CGPoint(x: 6 * s, y: 4 * s), control: CGPoint(x: 4 * s, y: 4 * s))
+                    p.addLine(to: CGPoint(x: 8.5 * s, y: 4 * s))
+
+                    p.move(to: CGPoint(x: 15.5 * s, y: 4 * s))
+                    p.addLine(to: CGPoint(x: 18 * s, y: 4 * s))
+                    p.addQuadCurve(to: CGPoint(x: 20 * s, y: 6 * s), control: CGPoint(x: 20 * s, y: 4 * s))
+                    p.addLine(to: CGPoint(x: 20 * s, y: 8.5 * s))
+
+                    p.move(to: CGPoint(x: 20 * s, y: 15.5 * s))
+                    p.addLine(to: CGPoint(x: 20 * s, y: 18 * s))
+                    p.addQuadCurve(to: CGPoint(x: 18 * s, y: 20 * s), control: CGPoint(x: 20 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 15.5 * s, y: 20 * s))
+
+                    p.move(to: CGPoint(x: 8.5 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 6 * s, y: 20 * s))
+                    p.addQuadCurve(to: CGPoint(x: 4 * s, y: 18 * s), control: CGPoint(x: 4 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 4 * s, y: 15.5 * s))
+
+                    p.move(to: CGPoint(x: 5.5 * s, y: 12 * s))
+                    p.addLine(to: CGPoint(x: 18.5 * s, y: 12 * s))
+                }
+                ctx.stroke(corners, with: .color(color), style: StrokeStyle(lineWidth: 2.05 * s, lineCap: .round, lineJoin: .round))
+                let rects = [
+                    CGRect(x: 7.5 * s, y: 7.5 * s, width: 3 * s, height: 2.2 * s),
+                    CGRect(x: 13.5 * s, y: 7.5 * s, width: 3 * s, height: 2.2 * s),
+                    CGRect(x: 7.5 * s, y: 14.3 * s, width: 3 * s, height: 2.2 * s),
+                    CGRect(x: 13.5 * s, y: 14.3 * s, width: 3 * s, height: 2.2 * s)
+                ]
+                for rect in rects {
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 0.6 * s), with: .color(color))
+                }
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "camera":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let body = Path { p in
+                    p.move(to: CGPoint(x: 4 * s, y: 8.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 6 * s, y: 6.5 * s), control: CGPoint(x: 4 * s, y: 6.5 * s))
+                    p.addLine(to: CGPoint(x: 8 * s, y: 6.5 * s))
+                    p.addLine(to: CGPoint(x: 9.5 * s, y: 4.5 * s))
+                    p.addLine(to: CGPoint(x: 14.5 * s, y: 4.5 * s))
+                    p.addLine(to: CGPoint(x: 16 * s, y: 6.5 * s))
+                    p.addLine(to: CGPoint(x: 18 * s, y: 6.5 * s))
+                    p.addQuadCurve(to: CGPoint(x: 20 * s, y: 8.5 * s), control: CGPoint(x: 20 * s, y: 6.5 * s))
+                    p.addLine(to: CGPoint(x: 20 * s, y: 18 * s))
+                    p.addQuadCurve(to: CGPoint(x: 18 * s, y: 20 * s), control: CGPoint(x: 20 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 6 * s, y: 20 * s))
+                    p.addQuadCurve(to: CGPoint(x: 4 * s, y: 18 * s), control: CGPoint(x: 4 * s, y: 20 * s))
+                    p.closeSubpath()
+                }
+                let lens = Path(ellipseIn: CGRect(x: 8.8 * s, y: 9.8 * s, width: 6.4 * s, height: 6.4 * s))
+                let strokeStyle = StrokeStyle(lineWidth: 1.95 * s, lineCap: .round, lineJoin: .round)
+                ctx.fill(body, with: .color(color.opacity(isActive ? 0.26 : 0.14)))
+                ctx.stroke(body, with: .color(color), style: strokeStyle)
+                ctx.fill(lens, with: .color(color.opacity(isActive ? 0.28 : 0.14)))
+                ctx.stroke(lens, with: .color(color), style: strokeStyle)
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "resi":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let body = Path(roundedRect: CGRect(x: 3 * s, y: 8.3 * s, width: 18 * s, height: 8.5 * s), cornerRadius: 2.0 * s)
+                let topPaper = Path(roundedRect: CGRect(x: 7 * s, y: 3.5 * s, width: 10 * s, height: 4.8 * s), cornerRadius: 1.0 * s)
+                let botPaper = Path(roundedRect: CGRect(x: 7 * s, y: 13.5 * s, width: 10 * s, height: 7 * s), cornerRadius: 1.4 * s)
+                let dot = Path(ellipseIn: CGRect(x: 16.5 * s, y: 10.2 * s, width: 2 * s, height: 2 * s))
+                let strokeStyle = StrokeStyle(lineWidth: 1.9 * s, lineCap: .round, lineJoin: .round)
+                ctx.fill(body, with: .color(color.opacity(isActive ? 0.22 : 0.12)))
+                ctx.stroke(body, with: .color(color), style: strokeStyle)
+                ctx.stroke(topPaper, with: .color(color), style: strokeStyle)
+                ctx.fill(botPaper, with: .color(color.opacity(isActive ? 0.26 : 0.12)))
+                ctx.stroke(botPaper, with: .color(color), style: strokeStyle)
+                ctx.fill(dot, with: .color(color))
+            }
+            .frame(width: size + 2, height: size + 2)
+        default:
+            Image(systemName: isActive
+                  ? (item.activeIcon.isEmpty ? item.icon : item.activeIcon)
+                  : item.icon)
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: size, weight: isActive ? .semibold : .medium))
+        }
     }
 }
