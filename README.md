@@ -1336,3 +1336,23 @@ SemogaMakmur/
   mengiklankan UUID service-nya (termasuk RPP02N) tetap
   ketemu dari namanya. Printer tersimpan tidak berubah:
   tombol Sambungkan tetap menyambung ulang seperti sebelumnya.
+
+## Perbaikan v1.1.53
+
+- **Transisi sheet/popup mulus**: sheet Bagikan Faktur dan
+  popup lain tidak lagi patah-patah saat dibuka/ditutup.
+  Penyebabnya sampel alpha backdrop lama berjalan tiap
+  16ms dan tiap sampel memindai penuh (probe elemen tepi
+  atas, opacity banyak elemen, warna header) di main
+  thread yang sama dengan animasi transform/opacity
+  sheet web, ditambah pemindaian tombol dropship di
+  tengah animasi. Sekarang selama transisi alpha backdrop
+  dibaca per frame dari elemen backdrop ter-cache saja
+  (tanpa layout/probe/pindai header), dikuantisasi 0,01,
+  mutasi style transform sheet tidak memicu pemindaian,
+  backdrop + kartu sheet dinaikkan ke layer kompositor
+  (`will-change`) selama transisi lalu dilepas, dan
+  pemindaian dropship ditunda sampai animasi selesai.
+  Strip atas tetap memudar barengan backdrop, dan satu
+  pemindaian penuh sesudah transisi merekonsiliasi
+  keadaan akhir.
