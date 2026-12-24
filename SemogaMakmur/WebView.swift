@@ -138,6 +138,12 @@ struct WebView: UIViewRepresentable {
             source: Self.bottomNavIndicatorScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
+        // Navbar bawah sembunyi saat form/keyboard terbuka (v1.1.29),
+        // supaya tidak melayang di tengah dan halaman tidak memanjang.
+        userContentController.addUserScript(WKUserScript(
+            source: Self.keyboardBottomNavScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
         // Polyfill passkey/WebAuthn native Face ID (v1.1.27): toggle
         // "Login Biometrik" webapp yang sudah ada dibuat bekerja.
         userContentController.addUserScript(WKUserScript(
@@ -4050,6 +4056,396 @@ struct WebView: UIViewRepresentable {
         history.replaceState = function () {
           var r = replace.apply(this, arguments); schedule(); return r;
         };
+      } catch (e) {}
+    })();
+    """
+
+    /// Navbar bawah sembunyi saat form/keyboard terbuka (v1.1.29).
+    /// Di trip kurir (dan modul form lain) keyboard iOS terbuka tetapi
+    /// navbar Home/Absen/Scan/Dropship/Resi tetap tampil melayang di
+    /// tengah, dan padding bawah untuk navbar membuat halaman jadi
+    /// panjang dengan ruang kosong besar. Skrip ini generik semua
+    /// modul: fokus input/textarea/select/contenteditable atau
+    /// visualViewport yang menyusut karena keyboard menandai navbar
+    /// bawah + padding/spacer bawahnya untuk disembunyikan sementara;
+    /// blur dan keyboard tutup melepas semua tanda sehingga navbar
+    /// dan padding kembali persis seperti semula. Tanpa form yang
+    /// fokus, tidak ada yang diubah.
+    private static let keyboardBottomNavScript = """
+    (function () {
+      if (window.__semogaKeyboardNavInstalled) { return; }
+      window.__semogaKeyboardNavInstalled = true;
+      var LABELS = ['home', 'absen', 'scan', 'dropship', 'resi'];
+      var editableFocused = false;
+      var keyboardOpen = false;
+      var active = false;
+      var blurTimer = null;
+      var scanTimer = null;
+      var baselineHeight = 0;
+
+      function classNameOf(el) {
+        if (!el) { return ''; }
+        var cls = el.className;
+        if (cls && cls.baseVal !== undefined) { cls = cls.baseVal; }
+        return String(cls || '').toLowerCase();
+      }
+      function textOf(el) {
+        return String((el && el.textContent) || '')
+          .replace(/[ ]+/g, ' ').trim().toLowerCase();
+      }
+      function isEditable(el) {
+        if (!el || el.disabled || el.readOnly) { return false; }
+        if (el.isContentEditable) { return true; }
+        var editable = el.getAttribute &&
+          el.getAttribute('contenteditable');
+        if (editable !== null && editable !== undefined &&
+            String(editable).toLowerCase() !== 'false') {
+          return true;
+        }
+        var tag = String(el.tagName || '').toUpperCase();
+        if (tag === 'TEXTAREA' || tag === 'SELECT') { return true; }
+        if (tag !== 'INPUT') {
+          return !!(el.getAttribute &&
+            el.getAttribute('role') === 'textbox');
+        }
+        var type = String(el.type || 'text').toLowerCase();
+        return ['hidden', 'button', 'submit', 'reset', 'checkbox',
+          'radio', 'file', 'range', 'color', 'image'].indexOf(type) < 0;
+      }
+      function isExcluded(el) {
+        var node = el;
+        while (node && node !== document.body) {
+          var cls = ' ' + classNameOf(node) + ' ';
+          if (node.tagName === 'ASIDE' || node.tagName === 'HEADER' ||
+              cls.indexOf(' sidebar ') >= 0 ||
+              cls.indexOf(' drawer ') >= 0 ||
+              cls.indexOf(' offcanvas ') >= 0 ||
+              cls.indexOf(' off-canvas ') >= 0 ||
+              cls.indexOf(' modal ') >= 0) {
+            return true;
+          }
+          node = node.parentElement;
+        }
+        return false;
+      }
+      function labelCount(el) {
+        var items = el.querySelectorAll('a, button, [role="button"]');
+        var found = {};
+        var count = 0;
+        for (var i = 0; i < items.length; i++) {
+          var label = textOf(items[i]);
+          for (var j = 0; j < LABELS.length; j++) {
+            if ((label === LABELS[j] ||
+                 label.indexOf(LABELS[j] + ' ') === 0) &&
+                !found[LABELS[j]]) {
+              found[LABELS[j]] = true;
+              count++;
+            }
+          }
+        }
+        return count;
+      }
+      function interactiveCount(el) {
+        return el.querySelectorAll(
+          'a[href], button, [role="button"], [role="tab"]').length;
+      }
+      function looksLikeBottomNav(el) {
+        if (!el || el === document.body ||
+            el === document.documentElement || isExcluded(el)) {
+          return false;
+        }
+        if (el.querySelector('input, textarea, select, form')) {
+          return false;
+        }
+        var labels = labelCount(el);
+        var interactive = interactiveCount(el);
+        if (interactive < 3) { return false; }
+        var cls = classNameOf(el);
+        var explicit = cls.indexOf('bottom-nav') >= 0 ||
+          cls.indexOf('bottom-bar') >= 0 ||
+          cls.indexOf('tab-bar') >= 0 ||
+          cls.indexOf('tabbar') >= 0 ||
+          cls.indexOf('mobile-nav') >= 0 ||
+          cls.indexOf('nav-bottom') >= 0 ||
+          cls.indexOf('bottom-navigation') >= 0;
+        var style = null;
+        var rect = null;
+        try {
+          style = window.getComputedStyle(el);
+          rect = el.getBoundingClientRect();
+        } catch (e) {}
+        if (style && (style.display === 'none' ||
+                      style.visibility === 'hidden') &&
+            !el.hasAttribute('data-semoga-keyboard-nav')) {
+          return false;
+        }
+        // Pembungkus layout besar yang kebetulan memuat tautan menu
+        // bukan navbar: jangan sembunyikan isi halaman bersamanya.
+        if (rect && rect.height > 220) { return false; }
+        if (textOf(el).length > 180) { return false; }
+        if (labels >= 3) { return true; }
+        if (explicit && labels >= 2) { return true; }
+        if (!style || !rect) { return explicit; }
+        var positioned = style.position === 'fixed' ||
+          style.position === 'sticky';
+        var viewportWidth = window.innerWidth || 0;
+        var viewportHeight = window.innerHeight || 0;
+        var nearBottom = rect.bottom >= viewportHeight - 110 ||
+          rect.top >= viewportHeight * 0.55;
+        return positioned && nearBottom &&
+          rect.width >= viewportWidth * 0.55 &&
+          rect.height >= 36 && rect.height <= 170 &&
+          (explicit || el.tagName === 'NAV' ||
+           el.tagName === 'FOOTER' ||
+           el.getAttribute('role') === 'navigation');
+      }
+      function addCandidate(list, el) {
+        if (el && list.indexOf(el) < 0) { list.push(el); }
+      }
+      function findBottomNavs() {
+        var candidates = [];
+        var selectors = [
+          'nav', 'footer', '[role="navigation"]',
+          '.bottom-nav', '.bottom-bar', '.tab-bar', '.tabbar',
+          '.mobile-nav', '.nav-bottom', '.bottom-navigation',
+          '[class*="bottom-nav"]', '[class*="bottom-bar"]',
+          '[class*="tab-bar"]', '[class*="mobile-nav"]',
+          '[class*="nav-bottom"]'
+        ];
+        var i, j, nodes;
+        for (i = 0; i < selectors.length; i++) {
+          nodes = document.querySelectorAll(selectors[i]);
+          for (j = 0; j < nodes.length; j++) {
+            addCandidate(candidates, nodes[j]);
+          }
+        }
+        // Kontainer dari tautan berlabel menu bawah, untuk navbar
+        // berclass asing yang tidak tertangkap selector di atas.
+        var links = document.querySelectorAll('a[href], button');
+        for (i = 0; i < links.length; i++) {
+          var label = textOf(links[i]);
+          var known = false;
+          for (j = 0; j < LABELS.length; j++) {
+            if (label === LABELS[j] ||
+                label.indexOf(LABELS[j] + ' ') === 0) {
+              known = true;
+              break;
+            }
+          }
+          if (!known || isExcluded(links[i])) { continue; }
+          var node = links[i].parentElement;
+          var depth = 0;
+          while (node && node !== document.body && depth < 5) {
+            addCandidate(candidates, node);
+            node = node.parentElement;
+            depth++;
+          }
+        }
+        var navs = [];
+        for (i = 0; i < candidates.length; i++) {
+          if (looksLikeBottomNav(candidates[i])) {
+            navs.push(candidates[i]);
+          }
+        }
+        // Buang turunan dari navbar lain: yang disembunyikan cukup
+        // pembungkus terluarnya, supaya tidak ada sisa melayang.
+        return navs.filter(function (el) {
+          for (var k = 0; k < navs.length; k++) {
+            if (navs[k] !== el && navs[k].contains(el)) {
+              return false;
+            }
+          }
+          return true;
+        });
+      }
+      function installStyle() {
+        if (document.getElementById('semoga-keyboard-nav-style')) {
+          return;
+        }
+        var style = document.createElement('style');
+        style.id = 'semoga-keyboard-nav-style';
+        style.textContent =
+          'html.semoga-keyboard-open [data-semoga-keyboard-nav] {' +
+          'display:none !important;visibility:hidden !important;' +
+          'pointer-events:none !important;}' +
+          'html.semoga-keyboard-open [data-semoga-keyboard-spacer] {' +
+          'padding-bottom:0 !important;margin-bottom:0 !important;}' +
+          'html.semoga-keyboard-open ' +
+          '[data-semoga-keyboard-empty-spacer] {' +
+          'display:none !important;}';
+        (document.head || document.documentElement).appendChild(style);
+      }
+      function markSpacers() {
+        var selectors = [
+          'body', 'main', '.content', '.content-wrapper',
+          '.page-content', '.main-content', '.container',
+          '.container-fluid', '[class*="content"]'
+        ];
+        var seen = [];
+        var i, j, nodes, el, style, padding;
+        for (i = 0; i < selectors.length; i++) {
+          nodes = document.querySelectorAll(selectors[i]);
+          for (j = 0; j < nodes.length; j++) {
+            el = nodes[j];
+            if (seen.indexOf(el) >= 0 || isExcluded(el) ||
+                el.hasAttribute('data-semoga-keyboard-nav')) {
+              continue;
+            }
+            seen.push(el);
+            try {
+              style = window.getComputedStyle(el);
+              padding = parseFloat(style.paddingBottom) || 0;
+            } catch (e) { padding = 0; }
+            // Padding bawah besar khas ruang untuk navbar melayang.
+            if (padding >= 48 && padding <= 280) {
+              el.setAttribute('data-semoga-keyboard-spacer', '1');
+            }
+          }
+        }
+        // Leluhur input yang sedang fokus, bila padding-nya yang
+        // membuat halaman memanjang.
+        var node = document.activeElement;
+        var depth = 0;
+        while (node && node !== document.documentElement &&
+               depth < 8) {
+          if (node.nodeType === 1 && !isExcluded(node) &&
+              !node.hasAttribute('data-semoga-keyboard-nav')) {
+            try {
+              style = window.getComputedStyle(node);
+              padding = parseFloat(style.paddingBottom) || 0;
+            } catch (e) { padding = 0; }
+            if (padding >= 48 && padding <= 280) {
+              node.setAttribute('data-semoga-keyboard-spacer', '1');
+            }
+          }
+          node = node.parentElement;
+          depth++;
+        }
+        // Elemen spacer kosong di akhir body/main.
+        var parents = [document.body,
+          document.querySelector('main')];
+        for (i = 0; i < parents.length; i++) {
+          if (!parents[i]) { continue; }
+          var children = parents[i].children;
+          for (j = 0; j < children.length; j++) {
+            el = children[j];
+            if (el.hasAttribute('data-semoga-keyboard-nav') ||
+                textOf(el) || interactiveCount(el) ||
+                el.querySelector('input, textarea, select, img')) {
+              continue;
+            }
+            var rect = null;
+            try { rect = el.getBoundingClientRect(); } catch (e) {}
+            var cls = classNameOf(el);
+            if (rect && rect.height >= 48 && rect.height <= 200 &&
+                (cls.indexOf('spacer') >= 0 ||
+                 cls.indexOf('bottom') >= 0 ||
+                 cls.indexOf('padding') >= 0 ||
+                 j === children.length - 1)) {
+              el.setAttribute('data-semoga-keyboard-empty-spacer', '1');
+            }
+          }
+        }
+      }
+      function clearMarks() {
+        var marked = document.querySelectorAll(
+          '[data-semoga-keyboard-nav], ' +
+          '[data-semoga-keyboard-spacer], ' +
+          '[data-semoga-keyboard-empty-spacer]');
+        for (var i = 0; i < marked.length; i++) {
+          marked[i].removeAttribute('data-semoga-keyboard-nav');
+          marked[i].removeAttribute('data-semoga-keyboard-spacer');
+          marked[i].removeAttribute(
+            'data-semoga-keyboard-empty-spacer');
+        }
+      }
+      function apply() {
+        if (!active) { return; }
+        installStyle();
+        var navs = findBottomNavs();
+        for (var i = 0; i < navs.length; i++) {
+          navs[i].setAttribute('data-semoga-keyboard-nav', '1');
+        }
+        markSpacers();
+      }
+      function scheduleApply() {
+        if (scanTimer) { clearTimeout(scanTimer); }
+        scanTimer = setTimeout(function () {
+          scanTimer = null;
+          apply();
+        }, 60);
+      }
+      function update() {
+        var next = editableFocused || keyboardOpen;
+        if (next === active) {
+          if (active) { scheduleApply(); }
+          return;
+        }
+        active = next;
+        if (active) {
+          installStyle();
+          document.documentElement.classList.add(
+            'semoga-keyboard-open');
+          apply();
+        } else {
+          document.documentElement.classList.remove(
+            'semoga-keyboard-open');
+          clearMarks();
+        }
+      }
+      function refreshFocus() {
+        editableFocused = isEditable(document.activeElement);
+        update();
+      }
+      function refreshViewport() {
+        var vv = window.visualViewport;
+        if (!vv) { return; }
+        var height = vv.height || 0;
+        if (!height) { return; }
+        if (height > baselineHeight) { baselineHeight = height; }
+        keyboardOpen = baselineHeight - height > 120;
+        update();
+      }
+      document.addEventListener('focusin', function (event) {
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+        if (isEditable(event.target)) {
+          editableFocused = true;
+          update();
+        }
+      }, true);
+      document.addEventListener('focusout', function () {
+        if (blurTimer) { clearTimeout(blurTimer); }
+        blurTimer = setTimeout(function () {
+          blurTimer = null;
+          refreshFocus();
+        }, 140);
+      }, true);
+      if (window.visualViewport) {
+        baselineHeight = window.visualViewport.height || 0;
+        window.visualViewport.addEventListener(
+          'resize', refreshViewport);
+        window.visualViewport.addEventListener(
+          'scroll', refreshViewport);
+      }
+      window.addEventListener('orientationchange', function () {
+        baselineHeight = 0;
+        setTimeout(refreshViewport, 250);
+      });
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', refreshFocus);
+      } else {
+        refreshFocus();
+      }
+      window.addEventListener('load', refreshFocus);
+      // Navbar/padding yang baru dirender webapp saat form terbuka
+      // ikut disembunyikan; tanpa form aktif observer tidak bekerja.
+      try {
+        var observer = new MutationObserver(function () {
+          if (active) { scheduleApply(); }
+        });
+        observer.observe(document.documentElement, {
+          childList: true, subtree: true
+        });
       } catch (e) {}
     })();
     """
