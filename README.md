@@ -1420,3 +1420,25 @@ SemogaMakmur/
   thread, prewarm mulai sejak `pointerdown` tombol
   Kamera/selfie dan hanya memeriksa node DOM yang baru
   muncul (bukan menyapu semua tombol tiap mutasi).
+
+## Perbaikan v1.1.56
+
+- **Cancel kamera foto tidak nyangkut**: penyebabnya sesi
+  kamera yang dipakai ulang (v1.1.55) — `viewDidLoad` hanya
+  jalan sekali sedangkan sesi dihentikan tiap cancel/simpan,
+  jadi buka berikutnya menampilkan frame beku; gesture
+  ketuk/cubit di view induk juga bisa membatalkan sentuhan
+  tombol X, dan callback digantungkan pada completion
+  dismiss. Sekarang sesi yang sudah dikonfigurasi dijalankan
+  lagi di `viewWillAppear`, gesture tidak membatalkan
+  sentuhan tombol, X selalu paling atas, dan semua jalur
+  selesai (cancel kamera, X hasil foto, Simpan, foto tanpa
+  preview) lewat satu `finishSession` idempoten: dismiss
+  seketika tanpa menunggu animasi/sesi berhenti, callback
+  cancel/foto diserahkan tepat sekali ke webapp, dan
+  watchdog mengulang dismiss lewat presenter bila dismiss
+  pertama gagal. Kamera hangat/prewarm yang sedang tampil
+  tidak boleh dibuang timer atau direset prewarm terlambat;
+  di sisi bridge, callback hanya diterima dari kamera yang
+  sedang tampil dan flag presentasi basi direset supaya
+  buka-ulang tidak terkunci.
