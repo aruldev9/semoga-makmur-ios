@@ -630,22 +630,120 @@ final class BluetoothPrinterBridge: NSObject, CBCentralManagerDelegate,
     }
 }
 
-/// UI pemilih perangkat BLE sederhana: daftar perangkat terdekat
-/// (nama + kekuatan sinyal), ketuk untuk memilih, Batal untuk
-/// membatalkan requestDevice.
+/// UI pemilih perangkat BLE gaya webapp kita (v1.1.44):
+/// latar abu muda, kartu putih membulat, ikon printer di
+/// kotak biru muda, tombol biru — sama gaya popup
+/// Pengaturan Printer Kasir di POS, bukan daftar iOS polos.
 final class BluetoothDevicePickerViewController: UITableViewController {
     var onSelect: ((UUID) -> Void)?
     var onCancel: (() -> Void)?
     var statusText = "Mencari printer Bluetooth di sekitar…"
     var devices: [(id: UUID, name: String, rssi: Int)] = []
 
+    private let webBlue = UIColor(red: 0x1D / 255, green: 0x6F / 255,
+                                  blue: 0xF2 / 255, alpha: 1)
+    private let webBlueSoft = UIColor(red: 0xE4 / 255, green: 0xEF / 255,
+                                      blue: 0xFF / 255, alpha: 1)
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Pilih Printer Bluetooth"
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            barButtonSystemItem: .cancel, target: self,
-            action: #selector(cancelTapped))
-        // Sel dibuat manual gaya subtitle (nama + sinyal).
+        title = "Ganti Printer"
+        navigationController?.navigationBar.prefersLargeTitles = false
+        let close = UIButton(type: .system)
+        close.setImage(UIImage(systemName: "xmark",
+                               withConfiguration: UIImage.SymbolConfiguration(
+                                   pointSize: 13, weight: .semibold)),
+                       for: .normal)
+        close.tintColor = .label
+        close.backgroundColor = UIColor.secondarySystemFill
+        close.layer.cornerRadius = 17
+        close.frame = CGRect(x: 0, y: 0, width: 34, height: 34)
+        close.addTarget(self, action: #selector(cancelTapped),
+                        for: .touchUpInside)
+        navigationItem.rightBarButtonItem =
+            UIBarButtonItem(customView: close)
+        tableView.backgroundColor = UIColor(
+            red: 0xF6 / 255, green: 0xF8 / 255, blue: 0xFC / 255, alpha: 1)
+        if traitCollection.userInterfaceStyle == .dark {
+            tableView.backgroundColor = UIColor(
+                red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255,
+                alpha: 1)
+        }
+        tableView.separatorStyle = .none
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 76
+        tableView.contentInset = UIEdgeInsets(top: 14, left: 0,
+                                              bottom: 14, right: 0)
+        tableView.tableHeaderView = headerView()
+    }
+
+    private func headerView() -> UIView {
+        let header = UIView(frame: CGRect(x: 0, y: 0,
+                                          width: view.bounds.width,
+                                          height: 92))
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 18
+        card.layer.borderWidth = 1
+        card.layer.borderColor = UIColor.separator.cgColor
+        card.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(card)
+        let iconBox = UIView()
+        iconBox.backgroundColor = webBlueSoft
+        iconBox.layer.cornerRadius = 14
+        iconBox.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(iconBox)
+        let icon = UIImageView(image: UIImage(
+            systemName: "printer.fill",
+            withConfiguration: UIImage.SymbolConfiguration(
+                pointSize: 22, weight: .medium)))
+        icon.tintColor = webBlue
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconBox.addSubview(icon)
+        let titleLabel = UILabel()
+        titleLabel.text = "Pilih Printer Bluetooth"
+        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(titleLabel)
+        let subtitle = UILabel()
+        subtitle.text = "Printer thermal BLE di sekitar, ketuk untuk memilih."
+        subtitle.font = .systemFont(ofSize: 13)
+        subtitle.textColor = .secondaryLabel
+        subtitle.numberOfLines = 2
+        subtitle.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(subtitle)
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(
+                equalTo: header.leadingAnchor, constant: 16),
+            card.trailingAnchor.constraint(
+                equalTo: header.trailingAnchor, constant: -16),
+            card.topAnchor.constraint(equalTo: header.topAnchor),
+            card.bottomAnchor.constraint(
+                equalTo: header.bottomAnchor, constant: -6),
+            iconBox.leadingAnchor.constraint(
+                equalTo: card.leadingAnchor, constant: 16),
+            iconBox.centerYAnchor.constraint(
+                equalTo: card.centerYAnchor),
+            iconBox.widthAnchor.constraint(equalToConstant: 52),
+            iconBox.heightAnchor.constraint(equalToConstant: 52),
+            icon.centerXAnchor.constraint(
+                equalTo: iconBox.centerXAnchor),
+            icon.centerYAnchor.constraint(
+                equalTo: iconBox.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(
+                equalTo: iconBox.trailingAnchor, constant: 14),
+            titleLabel.trailingAnchor.constraint(
+                equalTo: card.trailingAnchor, constant: -16),
+            titleLabel.topAnchor.constraint(
+                equalTo: card.topAnchor, constant: 18),
+            subtitle.leadingAnchor.constraint(
+                equalTo: titleLabel.leadingAnchor),
+            subtitle.trailingAnchor.constraint(
+                equalTo: titleLabel.trailingAnchor),
+            subtitle.topAnchor.constraint(
+                equalTo: titleLabel.bottomAnchor, constant: 4)
+        ])
+        return header
     }
 
     @objc private func cancelTapped() {
@@ -669,18 +767,55 @@ final class BluetoothDevicePickerViewController: UITableViewController {
                             cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "device")
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: "device")
+        cell.backgroundColor = .clear
+        cell.contentView.backgroundColor = .systemBackground
+        cell.contentView.layer.cornerRadius = 18
+        cell.contentView.layer.borderWidth = 1
+        cell.contentView.layer.borderColor = UIColor.separator.cgColor
+        cell.contentView.clipsToBounds = true
+        // Kartu mengambang: inset isi sel dari tepi tabel.
+        cell.contentView.frame = cell.contentView.frame.insetBy(
+            dx: 16, dy: 5)
         if devices.isEmpty {
             cell.textLabel?.text = statusText
+            cell.textLabel?.font = .systemFont(ofSize: 15)
+            cell.textLabel?.textColor = .secondaryLabel
             cell.textLabel?.numberOfLines = 0
             cell.detailTextLabel?.text = nil
+            cell.imageView?.image = UIImage(
+                systemName: "antenna.radiowaves.left.and.right")
+            cell.imageView?.tintColor = webBlue
             cell.accessoryType = .none
             cell.selectionStyle = .none
         } else {
             let device = devices[indexPath.row]
             cell.textLabel?.text = device.name
-            cell.detailTextLabel?.text = "Sinyal \(device.rssi) dBm"
-            cell.accessoryType = .disclosureIndicator
+            cell.textLabel?.font = .systemFont(ofSize: 16,
+                                               weight: .semibold)
+            cell.textLabel?.textColor = .label
+            cell.detailTextLabel?.text =
+                "Bluetooth • Sinyal \(device.rssi) dBm"
+            cell.detailTextLabel?.font = .systemFont(ofSize: 13)
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            cell.imageView?.image = UIImage(systemName: "printer.fill")
+            cell.imageView?.tintColor = webBlue
+            let pill = UILabel()
+            pill.text = "  Pilih  "
+            pill.font = .systemFont(ofSize: 13, weight: .semibold)
+            pill.textColor = .white
+            pill.backgroundColor = webBlue
+            pill.layer.cornerRadius = 14
+            pill.clipsToBounds = true
+            pill.sizeToFit()
+            pill.frame.size.height = 28
+            cell.accessoryView = pill
             cell.selectionStyle = .default
+            cell.selectedBackgroundView = {
+                let v = UIView()
+                v.backgroundColor = webBlueSoft
+                v.layer.cornerRadius = 18
+                return v
+            }()
         }
         return cell
     }

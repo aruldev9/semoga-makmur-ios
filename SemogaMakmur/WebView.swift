@@ -88,6 +88,17 @@ struct WebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        // Cache HTTP besar (v1.1.44): aset statis webapp
+        // (CSS/JS/gambar/font) tersimpan antar halaman dan
+        // antar buka aplikasi, pindah menu tidak mengunduh
+        // ulang. HTML/data tetap mengikuti header server
+        // (cache policy default), jadi data tidak basi.
+        if URLCache.shared.diskCapacity < 256 * 1024 * 1024 {
+            URLCache.shared = URLCache(
+                memoryCapacity: 64 * 1024 * 1024,
+                diskCapacity: 256 * 1024 * 1024,
+                diskPath: "wms-web-cache")
+        }
         let config = WKWebViewConfiguration()
         // Cookie & sesi login persisten antar buka-tutup aplikasi.
         config.websiteDataStore = WKWebsiteDataStore.default()
@@ -661,7 +672,8 @@ struct WebView: UIViewRepresentable {
       function closeDropshipPopups() {
         var closed = false;
         var candidates = document.querySelectorAll(
-          '.modal, [role="dialog"], .popup, .sheet');
+          '.modal, [role="dialog"], .popup, .sheet, .fixed, ' +
+          '[class*="inset-0"]');
         candidates.forEach(function (node) {
           var text = node.textContent || '';
           if (/Hasil Foto|Data Dropship|Ambil Ulang/.test(text) &&
@@ -734,7 +746,13 @@ struct WebView: UIViewRepresentable {
         if (!anchor) { return; }
         var existing = document.querySelector('[data-semoga-preview-close]');
         if (existing) {
-          if (existing.parentElement === anchor) { return; }
+          var er = existing.getBoundingClientRect();
+          if (existing.parentElement === anchor && er.width > 0 &&
+              er.height > 0 &&
+              getComputedStyle(existing).display !== 'none' &&
+              getComputedStyle(existing).visibility !== 'hidden') {
+            return;
+          }
           existing.remove();
         }
         var closeBtn = document.createElement('button');
@@ -746,9 +764,11 @@ struct WebView: UIViewRepresentable {
           (anchor === root
             ? 'top:10px;'
             : 'top:50%;transform:translateY(-50%);') +
-          'width:40px;height:40px;border-radius:20px;border:none;' +
+          'width:48px;height:48px;border-radius:24px;border:none;' +
           'background:rgba(0,0,0,0.08);color:inherit;font-size:24px;' +
-          'line-height:40px;text-align:center;z-index:2147483647;' +
+          'line-height:48px;text-align:center;z-index:2147483647;' +
+          'pointer-events:auto;touch-action:manipulation;' +
+          '-webkit-tap-highlight-color:transparent;' +
           'cursor:pointer;padding:0;';
         if (getComputedStyle(anchor).position === 'static') {
           anchor.style.position = 'relative';
@@ -757,22 +777,38 @@ struct WebView: UIViewRepresentable {
           anchor.style.paddingRight = '56px';
           anchor.style.minHeight = '48px';
         }
-        closeBtn.addEventListener('click', function (event) {
+        var closeHandled = false;
+        function handleClose(event) {
           event.preventDefault();
           event.stopPropagation();
+          if (closeHandled) { return; }
+          closeHandled = true;
           closeDropshipPopups();
-        });
+        }
+        // pointerdown + click: X harus selalu respon walau
+        // lapisan popup menelan click biasa (v1.1.44).
+        closeBtn.addEventListener('pointerdown', handleClose);
+        closeBtn.addEventListener('click', handleClose);
         anchor.appendChild(closeBtn);
       }
-      setInterval(function () {
-        // Optimisasi v1.1.38: tanpa modal/dialog terbuka,
-        // pemindaian tombol popup hasil foto dilewati.
-        if (!document.querySelector(
-              '.modal.show, .modal.open, [role="dialog"]')) {
-          return;
-        }
-        injectPreviewClose();
-      }, 500);
+      // v1.1.44: gerbang .modal.show/[role=dialog] lama membuat
+      // X tidak pernah keluar di popup Hasil Foto custom yang
+      // bukan modal Bootstrap. injectPreviewClose sendiri sudah
+      // berhenti cepat bila tombol Ambil Ulang tidak ada.
+      var injectTimer = null;
+      function scheduleInject() {
+        if (injectTimer) { return; }
+        injectTimer = setTimeout(function () {
+          injectTimer = null;
+          injectPreviewClose();
+        }, 200);
+      }
+      setInterval(scheduleInject, 400);
+      try {
+        new MutationObserver(scheduleInject)
+          .observe(document.documentElement,
+            { childList: true, subtree: true });
+      } catch (e) {}
       document.addEventListener('click', function (event) {
         var target = event.target;
         var link = target.closest ? target.closest('a, button') : null;
@@ -3694,9 +3730,18 @@ struct WebView: UIViewRepresentable {
           var el = els[i];
           var rect = el.getBoundingClientRect
             ? el.getBoundingClientRect() : null;
-          if (!rect || rect.width < (window.innerWidth || 0) * 0.5 ||
-              rect.height <= 0 || rect.height > 220) { continue; }
-          if (rect.top < -4 || rect.top > 160) { continue; }
+          // Hanya bilah header sungguhan di tepi atas layar
+          // (v1.1.44): [class*=header] juga menangkap card-header/
+          // modal-header biru terang di dalam konten, yang
+          // membuat strip atas biru mencolok padahal header
+          // halaman navy gelap.
+          var cls = (el.className && el.className.toString()) || '';
+          if (/card|modal|table|accordion|tab/i.test(cls)) {
+            continue;
+          }
+          if (!rect || rect.width < (window.innerWidth || 0) * 0.9 ||
+              rect.height < 36 || rect.height > 140) { continue; }
+          if (rect.top < -4 || rect.top > 12) { continue; }
           var style = window.getComputedStyle
             ? getComputedStyle(el) : null;
           if (style && (style.display === 'none' ||
@@ -3811,6 +3856,42 @@ struct WebView: UIViewRepresentable {
         }
         return null;
       }
+      // Popup custom gaya Tailwind (mis. Pengaturan Printer
+      // Kasir POS): wadah fixed inset-0 berlatar rgba gelap
+      // menutupi layar, kartu putih di dalamnya. Bukan
+      // .modal.show dan bukan .modal-backdrop, jadi deteksi
+      // lama melewatkannya dan strip atas tetap putih padahal
+      // halaman sudah dipudarkan backdrop (v1.1.44).
+      function customOverlayBackdrop() {
+        var els = document.querySelectorAll(
+          '.fixed, [class*="inset-0"], [style*="position: fixed"], ' +
+          '[style*="position:fixed"]');
+        var vw = window.innerWidth || 0;
+        var vh = window.innerHeight || 0;
+        if (!vw || !vh) { return null; }
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          if (!isVisible(el)) { continue; }
+          var style = window.getComputedStyle
+            ? getComputedStyle(el) : null;
+          if (!style || style.position !== 'fixed') { continue; }
+          var rect = el.getBoundingClientRect
+            ? el.getBoundingClientRect() : null;
+          if (!rect || rect.width < vw * 0.9 ||
+              rect.height < vh * 0.85) { continue; }
+          var color = backdropColorOf(el);
+          if (!color || color.a < 0.1 || color.a > 0.92) {
+            continue;
+          }
+          // Harus memuat kartu/dialog yang terlihat, bukan
+          // sekadar lapisan gelap dekoratif.
+          var card = el.querySelector(
+            'button, input, select, textarea, a[href]');
+          if (!card) { continue; }
+          return color;
+        }
+        return null;
+      }
       function modalBackdrop() {
         var rootCls = ' ' + ((document.documentElement &&
           document.documentElement.className) || '') + ' ' +
@@ -3821,7 +3902,8 @@ struct WebView: UIViewRepresentable {
             rootCls.indexOf(' semoga-native-photo ') !== -1) {
           return null;
         }
-        return visibleBackdrop() || openModal();
+        return visibleBackdrop() || customOverlayBackdrop() ||
+          openModal();
       }
       var sendTimer = null;
       function send() {
@@ -3864,7 +3946,7 @@ struct WebView: UIViewRepresentable {
             return true;
           }
           var cls = (t && t.className && t.className.toString()) || '';
-          if (/modal|backdrop|dialog|popup|sheet|overlay/i.test(cls)) {
+          if (/modal|backdrop|dialog|popup|sheet|overlay|fixed|inset-0/i.test(cls)) {
             return true;
           }
           var nodes = m.addedNodes && m.addedNodes.length
@@ -3874,7 +3956,7 @@ struct WebView: UIViewRepresentable {
             if (node.nodeType !== 1) { continue; }
             var ncls = (node.className &&
                         node.className.toString()) || '';
-            if (/modal|backdrop|dialog|popup|sheet|overlay/i
+            if (/modal|backdrop|dialog|popup|sheet|overlay|fixed|inset-0/i
                   .test(ncls)) { return true; }
             if (node.querySelector && node.querySelector(
                   '.modal, .modal-backdrop, [role="dialog"], ' +
@@ -5353,43 +5435,97 @@ struct WebView: UIViewRepresentable {
     /// satu origin, dibatasi jumlahnya, dan tidak pernah menyentuh
     /// tautan aksi (logout, hapus, dsb). Bila WKWebView mengabaikan
     /// rel=prefetch, skrip ini tidak berpengaruh apa-apa.
+    /// Cache + prefetch ngebut, data tetap fresh (v1.1.44).
+    /// Aset statis (CSS/JS/gambar/font) stale-while-revalidate
+    /// lewat Cache Storage: tampil seketika dari cache, versi
+    /// baru diunduh di latar belakang untuk kunjungan berikut.
+    /// HTML halaman menu navbar diprefetch saat idle dan saat
+    /// menu disentuh (pointerdown), tapi navigasi sungguhan
+    /// selalu memuat dari server mengikuti header cache-nya —
+    /// data transaksi/stok/harga tidak pernah disajikan basi
+    /// sebagai final.
     private static let prefetchScript = """
     (function () {
       if (window.__semogaPrefetchInstalled) { return; }
       window.__semogaPrefetchInstalled = true;
-      var BLOCKED = ['logout', 'keluar', 'delete', 'hapus', 'sign-out', 'signout'];
+      var BLOCKED = ['logout', 'keluar', 'delete', 'hapus',
+                     'sign-out', 'signout'];
+      var STATIC_RE =
+        /\\.(css|js|mjs|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf)(\\?|$)/i;
+      // --- Aset statis stale-while-revalidate ---
+      function cacheStaticAssets() {
+        if (!window.caches) { return; }
+        try {
+          var urls = [];
+          var seen = {};
+          document.querySelectorAll(
+            'link[rel="stylesheet"][href], script[src], img[src]'
+          ).forEach(function (el) {
+            var u = el.href || el.src || '';
+            if (!u || seen[u] || !STATIC_RE.test(u)) { return; }
+            seen[u] = true;
+            urls.push(u);
+          });
+          if (!urls.length) { return; }
+          caches.open('wms-static-v1').then(function (cache) {
+            urls.slice(0, 60).forEach(function (u) {
+              cache.match(u).then(function (hit) {
+                // Selalu revalidate di latar belakang.
+                fetch(u, { credentials: 'same-origin' })
+                  .then(function (res) {
+                    if (res && res.ok) { cache.put(u, res.clone()); }
+                  }).catch(function () {});
+                return hit;
+              }).catch(function () {});
+            });
+          }).catch(function () {});
+        } catch (e) {}
+      }
+      // --- Prefetch halaman menu navbar role ---
+      var warmed = {};
+      function warmPage(href) {
+        if (!href || warmed[href]) { return; }
+        if (href.indexOf(window.location.origin) !== 0) { return; }
+        if (href === window.location.href) { return; }
+        var path = href.toLowerCase();
+        for (var b = 0; b < BLOCKED.length; b++) {
+          if (path.indexOf(BLOCKED[b]) !== -1) { return; }
+        }
+        warmed[href] = true;
+        try {
+          var link = document.createElement('link');
+          link.rel = 'prefetch';
+          link.href = href;
+          document.head.appendChild(link);
+        } catch (e) {}
+        // fetch menghangatkan koneksi + cache HTTP server;
+        // hasil HTML-nya tidak dipakai sebagai data final.
+        try {
+          fetch(href, { credentials: 'same-origin',
+                        cache: 'default',
+                        headers: { 'X-Semoga-Prefetch': '1' } })
+            .then(function (r) { return r && r.text(); })
+            .catch(function () {});
+        } catch (e) {}
+      }
       var ran = false;
       function run() {
         if (ran) { return; }
         ran = true;
-        try {
-          var seen = {};
-          var count = 0;
-          // Optimisasi v1.1.38: prefetch persis menu navbar role
-          // yang sedang login (nav.mobile-bottom-nav), bukan
-          // daftar label tetap; halaman tanpa navbar tidak
-          // memprefetch apa pun.
-          var links = document.querySelectorAll(
-            'nav.mobile-bottom-nav a[href]');
-          for (var i = 0; i < links.length && count < 6; i++) {
-            var href = links[i].href || '';
-            if (!href || href.indexOf(window.location.origin) !== 0) { continue; }
-            if (href === window.location.href || seen[href]) { continue; }
-            var path = href.toLowerCase();
-            var blocked = false;
-            for (var b = 0; b < BLOCKED.length; b++) {
-              if (path.indexOf(BLOCKED[b]) !== -1) { blocked = true; break; }
-            }
-            if (blocked) { continue; }
-            seen[href] = true;
-            var link = document.createElement('link');
-            link.rel = 'prefetch';
-            link.href = href;
-            document.head.appendChild(link);
-            count++;
-          }
-        } catch (e) {}
+        cacheStaticAssets();
+        var links = document.querySelectorAll(
+          'nav.mobile-bottom-nav a[href]');
+        for (var i = 0; i < links.length && i < 8; i++) {
+          warmPage(links[i].href || '');
+        }
       }
+      // Sentuh menu = niat pindah: hangatkan halaman itu
+      // seketika, sebelum ketukan selesai.
+      document.addEventListener('pointerdown', function (e) {
+        var a = e.target && e.target.closest
+          ? e.target.closest('a[href]') : null;
+        if (a) { warmPage(a.href || ''); }
+      }, true);
       function schedule() {
         if (window.requestIdleCallback) {
           window.requestIdleCallback(run, { timeout: 1500 });

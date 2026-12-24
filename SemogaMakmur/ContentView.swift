@@ -70,6 +70,25 @@ struct ContentView: View {
     /// terang = putih #FFFFFF; gelap layout utama = slate #1E293B
     /// (header utama webapp); gelap halaman mobile/login = navy
     /// #0F1D3A (header halaman mobile webapp).
+    /// Warna header terukur hanya dipakai bila masuk akal
+    /// untuk mode saat ini (v1.1.44): di mode gelap, biru
+    /// terang mencolok dari card/modal-header bukan warna
+    /// header halaman (navy/slate gelap) dan ditolak supaya
+    /// strip persis header; di mode terang warna gelap/
+    /// jenuh juga ditolak.
+    private static func isPlausibleHeaderColor(_ color: UIColor,
+                                               isDark: Bool) -> Bool {
+        var r: CGFloat = 0, g: CGFloat = 0
+        var b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let luminance = 0.299 * r + 0.587 * g + 0.114 * b
+        let saturation = max(r, g, b) - min(r, g, b)
+        if isDark {
+            return luminance < 0.32 && saturation < 0.45
+        }
+        return luminance > 0.55 && saturation < 0.35
+    }
+
     private var stripColor: UIColor {
         let base: UIColor
         if pageThemePreference == "light" {
@@ -85,7 +104,9 @@ struct ContentView: View {
             } else {
                 base = .white
             }
-        } else if let pageHeaderColor = pageHeaderColor {
+        } else if let pageHeaderColor = pageHeaderColor,
+                  Self.isPlausibleHeaderColor(pageHeaderColor,
+                                              isDark: isDark) {
             base = pageHeaderColor
         } else if !isDark {
             base = .white
