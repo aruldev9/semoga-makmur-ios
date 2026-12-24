@@ -580,7 +580,9 @@ struct WebView: UIViewRepresentable {
     (function () {
       if (window.InfiNativeDropshipCamera) { return; }
       var pending = null;
+      var dropshipSuppressUntil = 0;
       window.__semogaDropshipPhotoResult = function (dataURL) {
+        clearForcedDropshipClose();
         if (!pending) { return; }
         var p = pending; pending = null;
         p.resolve({ webPath: dataURL });
@@ -594,6 +596,10 @@ struct WebView: UIViewRepresentable {
         isAvailable: function () { return true; },
         takePhoto: function () {
           if (pending && pending.promise) { return pending.promise; }
+          // Sesi foto baru (v1.1.46): penekanan sesudah X dicabut
+          // supaya preview berikutnya boleh tampil; sembunyi
+          // paksa baru dilepas saat hasil foto tiba.
+          dropshipSuppressUntil = 0;
           var promise = new Promise(function (resolve, reject) {
             pending = { resolve: resolve, reject: reject, promise: null };
             try {
@@ -669,17 +675,121 @@ struct WebView: UIViewRepresentable {
         }
         return el;
       }
+      // v1.1.46: X tampil tapi diklik tidak menutup. Penyebabnya
+      // penutupan lama hanya menyembunyikan elemen ber-class
+      // modal/popup/sheet/fixed/inset-0; kartu Hasil Foto custom
+      // webapp tidak kena selector itu, jadi tidak ada yang
+      // disembunyikan. Sekarang root preview dicari dari tombol
+      // Ambil Ulang + judul Hasil Foto (leluhur bersama terbesar
+      // yang bukan halaman/navbar), fungsi tutup webapp dicoba
+      // dulu, lalu root + wadah dropship dikenal disembunyikan
+      // paksa display:none !important. Sesudah X, penekanan
+      // dijaga sebentar: bila webapp menampilkan ulang preview
+      // (render ulang state), disembunyikan lagi; sesi foto
+      // berikutnya (takePhoto/hasil foto) mencabutnya.
+      function previewParts() {
+        var retake = null;
+        document.querySelectorAll('button, a').forEach(function (b) {
+          if ((b.textContent || '').trim() === 'Ambil Ulang') { retake = b; }
+        });
+        var titleEl = null;
+        document.querySelectorAll('h1, h2, h3, h4, h5, div, span, p')
+          .forEach(function (el) {
+            if (!titleEl && el.children.length === 0 &&
+                (el.textContent || '').trim() === 'Hasil Foto') {
+              titleEl = el;
+            }
+          });
+        return { retake: retake, titleEl: titleEl };
+      }
+      function previewRoot() {
+        var parts = previewParts();
+        if (!parts.retake) { return null; }
+        var chain = [];
+        var node = parts.retake;
+        for (var i = 0; i < 12 && node && node !== document.body; i += 1) {
+          chain.push(node);
+          node = node.parentElement;
+        }
+        var modalish = null;
+        var largest = null;
+        chain.forEach(function (el) {
+          if (parts.titleEl && !el.contains(parts.titleEl)) { return; }
+          if (el.querySelector &&
+              el.querySelector('nav.mobile-bottom-nav')) { return; }
+          var clsId = ((el.className && el.className.toString()) || '') +
+            ' ' + (el.id || '');
+          if (/modal|popup|sheet|dialog|overlay|fixed|inset-0|dropship/i
+              .test(clsId) ||
+              el.getAttribute('role') === 'dialog') { modalish = el; }
+          if ((el.textContent || '').indexOf('Riwayat Dropship') === -1) {
+            largest = el;
+          }
+        });
+        return modalish || largest || chain[0] || null;
+      }
+      function forceHideDropship(node) {
+        if (!node || node === document.body ||
+            node === document.documentElement) { return false; }
+        if (node.querySelector &&
+            node.querySelector('nav.mobile-bottom-nav')) { return false; }
+        node.setAttribute('data-semoga-dropship-closed', '1');
+        node.style.setProperty('display', 'none', 'important');
+        node.classList.remove('show', 'open', 'active');
+        node.setAttribute('aria-hidden', 'true');
+        return true;
+      }
+      function clearForcedDropshipClose() {
+        dropshipSuppressUntil = 0;
+        document.querySelectorAll('[data-semoga-dropship-closed]')
+          .forEach(function (node) {
+            node.removeAttribute('data-semoga-dropship-closed');
+            node.style.removeProperty('display');
+            node.removeAttribute('aria-hidden');
+          });
+      }
+      function enforceDropshipClosed() {
+        if (Date.now() > dropshipSuppressUntil) { return; }
+        document.querySelectorAll('[data-semoga-dropship-closed]')
+          .forEach(function (node) {
+            node.style.setProperty('display', 'none', 'important');
+          });
+        var root = previewRoot();
+        if (root) { forceHideDropship(root); }
+      }
       function closeDropshipPopups() {
+        dropshipSuppressUntil = Date.now() + 15000;
         var closed = false;
+        var root = previewRoot();
+        // Fungsi tutup webapp sendiri didahulukan bila ada.
+        ['gdCloseDropship', 'closeGlobalDropship', 'gdCloseModal',
+         'closeDropshipModal', 'hideGlobalDropship', 'gdClosePreview',
+         'gdCancelPhoto'].forEach(function (name) {
+          try {
+            if (typeof window[name] === 'function') { window[name](); }
+          } catch (e) {}
+        });
+        if (root) {
+          root.querySelectorAll(
+            '[data-bs-dismiss], [data-dismiss]').forEach(function (b) {
+            if (!b.getAttribute('data-semoga-preview-close')) {
+              try { b.click(); } catch (e) {}
+            }
+          });
+          if (forceHideDropship(root)) { closed = true; }
+        }
+        ['global_dropship_modal', 'gd_step_preview',
+         'global-dropship-modal'].forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el && forceHideDropship(el)) { closed = true; }
+        });
         var candidates = document.querySelectorAll(
           '.modal, [role="dialog"], .popup, .sheet, .fixed, ' +
-          '[class*="inset-0"]');
+          '[class*="inset-0"], [id*="dropship"], [class*="dropship"]');
         candidates.forEach(function (node) {
           var text = node.textContent || '';
           if (/Hasil Foto|Data Dropship|Ambil Ulang/.test(text) &&
-              getComputedStyle(node).display !== 'none') {
-            node.style.display = 'none';
-            node.classList.remove('show', 'open', 'active');
+              forceHideDropship(node)) {
             closed = true;
           }
         });
@@ -689,10 +799,42 @@ struct WebView: UIViewRepresentable {
         document.body.classList.remove('modal-open');
         document.body.style.overflow = '';
         document.documentElement.style.overflow = '';
+        // Webapp bisa menampilkan ulang sesaat sesudah ditutup
+        // (render ulang); jaga tetap tertutup selama penekanan.
+        [50, 300, 1000].forEach(function (ms) {
+          setTimeout(enforceDropshipClosed, ms);
+        });
         return closed;
       }
       window.__semogaCloseDropshipPopups = closeDropshipPopups;
+      var lastPreviewCloseAt = 0;
+      function handlePreviewClose(event) {
+        if (event) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        var now = Date.now();
+        if (now - lastPreviewCloseAt < 350) { return; }
+        lastPreviewCloseAt = now;
+        closeDropshipPopups();
+      }
+      // Delegasi capture (v1.1.46): walau handler tombol tertelan
+      // lapisan popup atau tombol diganti render ulang webapp,
+      // ketukan pada X tetap menutup.
+      ['pointerdown', 'click'].forEach(function (type) {
+        document.addEventListener(type, function (event) {
+          var t = event.target;
+          if (t && t.closest &&
+              t.closest('[data-semoga-preview-close]')) {
+            handlePreviewClose(event);
+          }
+        }, true);
+      });
       function injectPreviewClose() {
+        if (Date.now() < dropshipSuppressUntil) {
+          enforceDropshipClosed();
+          return;
+        }
         var buttons = document.querySelectorAll('button, a');
         var retake = null;
         buttons.forEach(function (b) {
@@ -777,18 +919,13 @@ struct WebView: UIViewRepresentable {
           anchor.style.paddingRight = '56px';
           anchor.style.minHeight = '48px';
         }
-        var closeHandled = false;
-        function handleClose(event) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (closeHandled) { return; }
-          closeHandled = true;
-          closeDropshipPopups();
-        }
-        // pointerdown + click: X harus selalu respon walau
-        // lapisan popup menelan click biasa (v1.1.44).
-        closeBtn.addEventListener('pointerdown', handleClose);
-        closeBtn.addEventListener('click', handleClose);
+        // v1.1.46: bukan sekali-pakai. Guard lama membuat klik
+        // pertama yang gagal menutup mematikan semua klik X
+        // berikutnya. Debounce pendek saja; menutup itu
+        // idempoten dan klik ulang selalu boleh mencoba lagi.
+        closeBtn.addEventListener('pointerdown', handlePreviewClose);
+        closeBtn.addEventListener('click', handlePreviewClose);
+        closeBtn.addEventListener('touchend', handlePreviewClose);
         anchor.appendChild(closeBtn);
       }
       // v1.1.44: gerbang .modal.show/[role=dialog] lama membuat
@@ -817,6 +954,13 @@ struct WebView: UIViewRepresentable {
         if (link.closest && link.closest('.modal, [role="dialog"]')) { return; }
         var label = (link.textContent || '').trim();
         var href = link.getAttribute('href') || '';
+        // Membuka dropship lagi sesudah X (v1.1.46): cabut
+        // sembunyi paksa supaya form/preview berikutnya tampil.
+        if (label === '+' || label === 'Kamera' ||
+            link.getAttribute('data-nav') === 'dropship') {
+          clearForcedDropshipClose();
+          return;
+        }
         if (/^(Home|Absen|Scan|Dropship|Resi)$/.test(label) ||
             /\\/(dashboard|attendance|scanout|picking|resi)/.test(href)) {
           closeDropshipPopups();
@@ -4008,10 +4152,25 @@ struct WebView: UIViewRepresentable {
           openModal();
       }
       var sendTimer = null;
+      // Tarik refresh (v1.1.46): saat halaman ditarik ke bawah
+      // dari posisi atas, header web bergeser turun dan probe
+      // tepi atas membaca latar body/indikator refresh, bukan
+      // header/backdrop sebenarnya. Laporan tema dibekukan
+      // selama tarikan supaya strip/header native tidak kedip
+      // berubah warna; sesudah jari lepas dan halaman kembali
+      // ke atas, laporan dilanjutkan.
+      var pullTouchY = null;
+      var pullFrozen = false;
+      function pullIsFrozen() {
+        if (pullFrozen) { return true; }
+        var y = window.scrollY || document.documentElement.scrollTop || 0;
+        return y < -2;
+      }
       function send() {
         if (sendTimer) { return; }
         sendTimer = setTimeout(function () {
           sendTimer = null;
+          if (pullIsFrozen()) { return; }
           var preference = themePreference();
           var dark = detectDark();
           var backdrop = modalBackdrop();
@@ -4114,6 +4273,30 @@ struct WebView: UIViewRepresentable {
         document.addEventListener('keydown', function (e) {
           if (e && e.key === 'Escape') { setTimeout(send, 50); }
         }, true);
+        document.addEventListener('touchstart', function (e) {
+          var y = window.scrollY ||
+            document.documentElement.scrollTop || 0;
+          pullTouchY = (y <= 2 && e.touches && e.touches[0])
+            ? e.touches[0].clientY : null;
+        }, { passive: true, capture: true });
+        document.addEventListener('touchmove', function (e) {
+          if (pullTouchY === null || !e.touches || !e.touches[0]) {
+            return;
+          }
+          if (e.touches[0].clientY - pullTouchY > 6) {
+            pullFrozen = true;
+          }
+        }, { passive: true, capture: true });
+        function pullEnd() {
+          pullTouchY = null;
+          if (!pullFrozen) { return; }
+          pullFrozen = false;
+          setTimeout(send, 350);
+        }
+        document.addEventListener('touchend', pullEnd,
+          { passive: true, capture: true });
+        document.addEventListener('touchcancel', pullEnd,
+          { passive: true, capture: true });
       }
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', start);
@@ -7321,7 +7504,10 @@ struct WebView: UIViewRepresentable {
                navigationAction.targetFrame?.isMainFrame == true,
                scheme == "http" || scheme == "https" {
                 switch navigationAction.navigationType {
-                case .linkActivated, .formSubmitted, .formResubmitted, .reload:
+                // Reload (tarik refresh webapp) dilewati (v1.1.46):
+                // snapshot crossfade di bawah header native yang
+                // diam membuat header terasa berkedip saat refresh.
+                case .linkActivated, .formSubmitted, .formResubmitted:
                     shouldSnapshotNextNavigation = true
                 default:
                     break
