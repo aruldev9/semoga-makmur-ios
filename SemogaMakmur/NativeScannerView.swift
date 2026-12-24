@@ -156,7 +156,7 @@ final class NativeScannerViewController: UIViewController,
         title.numberOfLines = 0
 
         let message = UILabel()
-        message.text = "Semoga Makmur membutuhkan kamera untuk memindai barcode. Aktifkan izin kamera di Pengaturan iPhone > Semoga Makmur > Kamera."
+        message.text = "WMS membutuhkan kamera untuk memindai barcode. Aktifkan izin kamera di Pengaturan iPhone > WMS > Kamera."
         message.textColor = UIColor.white.withAlphaComponent(0.8)
         message.font = .systemFont(ofSize: 15)
         message.textAlignment = .center

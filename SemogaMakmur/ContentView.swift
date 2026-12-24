@@ -97,7 +97,18 @@ struct ContentView: View {
                         // full-screen, dan contentInsetAdjustmentBehavior tetap
                         // .never di WebView.swift, jadi tidak ada inset ganda
                         // yang membuat navbar loncat/kedip.
-                        .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
+                        // Pengecualian login/PIN (v1.1.26): halaman itu
+                        // full-screen seperti PWA. Di PWA viewport-nya
+                        // setinggi layar penuh, sedangkan safe area atas
+                        // di wrapper memotong tinggi viewport ~59pt di
+                        // iPhone 15, sehingga kartu login/PIN yang
+                        // dirancang 100vh terasa lebih lebar/zoom dan
+                        // rasio layarnya mengecil. Login/PIN tidak punya
+                        // header yang bisa nabrak notch (kontennya
+                        // di tengah), jadi aman full-screen.
+                        .ignoresSafeArea(.container, edges: headerState.layout == .login
+                            ? [.top, .bottom, .leading, .trailing]
+                            : [.bottom, .leading, .trailing])
                 }
 
                 if let loadError = loadError {

@@ -218,7 +218,7 @@ final class BluetoothPrinterBridge: NSObject, CBCentralManagerDelegate,
         case .poweredOff:
             picker.statusText = "Bluetooth iPhone mati. Nyalakan Bluetooth lalu coba lagi."
         case .unauthorized:
-            picker.statusText = "Izin Bluetooth ditolak. Aktifkan di Pengaturan iPhone > Semoga Makmur > Bluetooth."
+            picker.statusText = "Izin Bluetooth ditolak. Aktifkan di Pengaturan iPhone > WMS > Bluetooth."
         case .unsupported:
             picker.statusText = "Perangkat ini tidak mendukung Bluetooth Low Energy."
         default:
