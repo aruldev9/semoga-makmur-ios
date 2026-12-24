@@ -1703,3 +1703,17 @@ SemogaMakmur/
   0,5/1/2, senter, ganti kamera, Ambil Ulang, Simpan)
   bereaksi pada touch-down, dan gesture ketuk-fokus/cubit
   tidak lagi menahan atau membatalkan sentuhan tombol.
+
+## Perbaikan v1.1.72
+
+- **Error build invalid escape sequence diperbaiki**:
+  regex `/\s+/g` di bridge prewarm pointerdown
+  (WebView.swift baris 3448) tertulis dengan backslash
+  tunggal di dalam string multilini Swift, sehingga
+  compiler menolaknya. Sekarang ditulis `\\s` di
+  sumber Swift supaya JS yang dihasilkan tetap
+  `/\s+/g`. Escape tunggal `\"` yang tidak perlu di
+  selector viewport juga dihilangkan. Audit seluruh
+  string multilini di semua file Swift: backslash
+  tunggal tersisa 0, jadi error kelas ini tidak
+  muncul lagi di bridge JS lain.
