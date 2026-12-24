@@ -8655,10 +8655,11 @@ struct WebView: UIViewRepresentable {
             // Pakai scanner hangat bila ada (v1.1.71).
             let scanner = warmedScanner ?? NativeScannerViewController()
             warmedScanner = nil
-            // Aktifkan mode scan kontinu otomatis di halaman sortir/picking/rak/opname
-            // agar kamera tidak menutup sendiri setiap selesai scan satu barang (v1.1.83).
+            // Aktifkan mode scan kontinu otomatis di halaman POS/sortir/picking/rak/opname
+            // agar kamera tidak menutup sendiri setiap selesai scan satu barang (v1.1.84).
             let currentPath = (webView?.url?.path ?? "").lowercased()
-            scanner.continuousMode = currentPath.contains("scanout")
+            scanner.continuousMode = currentPath.contains("/pos")
+                || currentPath.contains("scanout")
                 || currentPath.contains("mobile_scan")
                 || currentPath.contains("picking/scan")
                 || currentPath.contains("rack_transfer")
