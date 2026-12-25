@@ -7159,6 +7159,24 @@ struct WebView: UIViewRepresentable {
           detect(force);
         }, delay || 60);
       }
+      // v1.1.101: dipanggil native tepat saat scanner ditutup
+      // (onResult / onCancel) agar navbar langsung kembali tanpa
+      // menunggu masa tenggang 1,2 detik.
+      window.__semogaForceBottomBarDetect = function () {
+        if (scanTimer) {
+          clearTimeout(scanTimer);
+          scanTimer = null;
+        }
+        scannerClassFirstSeenAt = 0;
+        var roots = [document.documentElement, document.body];
+        for (var i = 0; i < roots.length; i++) {
+          if (!roots[i]) { continue; }
+          for (var j = 0; j < SCANNER_SHELL_CLASSES.length; j++) {
+            roots[i].classList.remove(SCANNER_SHELL_CLASSES[j]);
+          }
+        }
+        detect(true);
+      };
 
       // Ketukan menu navbar native diteruskan ke tautan navbar web
       // yang sebenarnya menurut indeks + href menu yang digambar
@@ -8391,9 +8409,11 @@ struct WebView: UIViewRepresentable {
                 guard let self = self else { return }
                 self.scannerPresented = false
                 self.presentedScanner = nil
-                // Kembalikan navbar seketika bersamaan dengan popup hasil scan (v1.1.81).
-                if self.lastBottomBarState.scannerOpen {
-                    self.lastBottomBarState.scannerOpen = false
+                // Kembalikan navbar seketika bersamaan dengan hasil scan (v1.1.101).
+                self.lastBottomBarState.scannerOpen = false
+                self.lastBottomBarState.keyboardOpen = false
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
                     self.onBottomBarState(self.lastBottomBarState)
                 }
                 // Kirim hasil ke halaman; skrip bridge mengisi textbox
@@ -8401,17 +8421,19 @@ struct WebView: UIViewRepresentable {
                 guard let data = try? JSONSerialization.data(withJSONObject: [value]),
                       let jsonArray = String(data: data, encoding: .utf8) else { return }
                 let literal = String(jsonArray.dropFirst().dropLast())
-                self.evaluateScannerJS("window.__semogaScanResult && window.__semogaScanResult(\(literal));")
+                self.evaluateScannerJS("window.__semogaScanResult && window.__semogaScanResult(\(literal)); window.__semogaForceBottomBarDetect && window.__semogaForceBottomBarDetect();")
             }
             scanner.onCancel = { [weak self] in
                 guard let self = self else { return }
                 self.scannerPresented = false
                 self.presentedScanner = nil
-                if self.lastBottomBarState.scannerOpen {
-                    self.lastBottomBarState.scannerOpen = false
+                self.lastBottomBarState.scannerOpen = false
+                self.lastBottomBarState.keyboardOpen = false
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
                     self.onBottomBarState(self.lastBottomBarState)
                 }
-                self.evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel();")
+                self.evaluateScannerJS("window.__semogaScanCancel && window.__semogaScanCancel(); window.__semogaForceBottomBarDetect && window.__semogaForceBottomBarDetect();")
             }
             scannerPresented = true
             presentedScanner = scanner
