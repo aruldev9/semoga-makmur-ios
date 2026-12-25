@@ -7103,6 +7103,20 @@ struct WebView: UIViewRepresentable {
         }
         return false;
       }
+      function aiChatIsOpen() {
+        if (document.body && document.body.classList &&
+            document.body.classList.contains('ai-chat-open')) {
+          return true;
+        }
+        var ai = document.getElementById('ai-chat-container');
+        if (ai && ai.classList && ai.classList.contains('mobile-open')) {
+          var st = window.getComputedStyle ? getComputedStyle(ai) : null;
+          if (!st || (st.display !== 'none' && st.visibility !== 'hidden')) {
+            return true;
+          }
+        }
+        return false;
+      }
       function detect(force) {
         installStyle();
         observeScannerShellClasses();
@@ -7118,7 +7132,7 @@ struct WebView: UIViewRepresentable {
         // v1.1.31 membuat navbar native tidak pernah tampil.
         var nav = findExactBottomNav();
         var html = document.documentElement;
-        if (nav && navIntentionallyHidden(nav.container)) {
+        if (nav && (navIntentionallyHidden(nav.container) || aiChatIsOpen())) {
           nav = null;
         }
         if (!nav) {
