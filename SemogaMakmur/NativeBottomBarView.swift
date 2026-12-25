@@ -245,7 +245,7 @@ struct NativeBottomBarView: View {
                     .overlay(alignment: .topTrailing) {
                         if !item.badge.isEmpty {
                             Text(item.badge)
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.wmsFont(size: 9, weight: .bold))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
@@ -254,8 +254,8 @@ struct NativeBottomBarView: View {
                         }
                     }
                 Text(item.label)
-                    .font(.system(size: labelSize,
-                                  weight: isActive(item) ? .bold : .medium))
+                    .font(.wmsFont(size: labelSize,
+                                   weight: isActive(item) ? .bold : .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .allowsTightening(true)
@@ -458,5 +458,24 @@ private struct WebMatchedNavIcon: View {
                 .symbolRenderingMode(.monochrome)
                 .font(.system(size: size, weight: isActive ? .semibold : .medium))
         }
+    }
+}
+
+extension Font {
+    /// Font aplikasi mengikuti font sistem web (Manrope), dengan fallback aman ke SF Pro.
+    static func wmsFont(size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        let name: String
+        switch weight {
+        case .bold, .heavy, .black:
+            name = "Manrope-Bold"
+        case .semibold:
+            name = "Manrope-SemiBold"
+        default:
+            name = "Manrope-Medium"
+        }
+        if UIFont(name: name, size: size) != nil {
+            return .custom(name, size: size)
+        }
+        return .system(size: size, weight: weight)
     }
 }

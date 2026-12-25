@@ -139,13 +139,13 @@ struct NativeHeaderView: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(state.pageTitle.isEmpty ? state.title : state.pageTitle)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.wmsFont(size: 17, weight: .bold))
                     .foregroundColor(primaryTextColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 if !state.pageSubtitle.isEmpty {
                     Text(state.pageSubtitle)
-                        .font(.system(size: 12))
+                        .font(.wmsFont(size: 12, weight: .medium))
                         .foregroundColor(secondaryTextColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
