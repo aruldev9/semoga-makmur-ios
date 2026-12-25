@@ -1621,6 +1621,27 @@ struct WebView: UIViewRepresentable {
           '.semoga-chrome-exempt, .semoga-chrome-exempt * ' +
           '{ visibility: visible !important; opacity: 1 !important; ' +
           'pointer-events: auto !important; }' +
+          // Toast web hasil scan tidak boleh dobel dengan
+          // overlay native di kamera (v1.1.94): selama sesi
+          // scanner native semua toast web disembunyikan, dan
+          // toast hasil scan yang ditandai JS
+          // (data-semoga-feedback-suppressed) tetap sembunyi
+          // sesudah kamera ditutup sampai masa tampilnya
+          // lewat, jadi di halaman POS tidak muncul lagi
+          // toast cokelat yang sama dengan overlay merah di
+          // kamera. Di PWA/browser aturan ini tidak ada,
+          // toast web tampil normal. visibility (bukan
+          // display:none) supaya teks toast tetap terbaca
+          // deteksi feedback dan fallback hasil sama.
+          'html.semoga-native-scanning .toast, ' +
+          'html.semoga-native-scanning [class*="toast" i], ' +
+          'html.semoga-native-scanning [id*="toast" i], ' +
+          'html.semoga-native-scanning .swal2-container, ' +
+          'html.semoga-native-scanning [class*="snackbar" i], ' +
+          'html.semoga-native-scanning [class*="notyf" i], ' +
+          'html.semoga-native-scanning [class*="iziToast" i], ' +
+          '[data-semoga-feedback-suppressed], ' +
+          '[data-semoga-feedback-suppressed] * ' + hide +
           // TAPI pengecualian chrome tidak pernah berlaku di dalam
           // modal scanner (v1.1.22): header modal "Scanner Daftar
           // Barang" adalah <header>/top-bar di dalam modal, dulu
@@ -3300,6 +3321,112 @@ struct WebView: UIViewRepresentable {
         '[class*="snackbar" i], [class*="feedback" i], ' +
         '[id*="feedback" i], [class*="iziToast" i], ' +
         '[class*="notyf" i]';
+      // --- Redam toast web hasil scan (v1.1.94) ---
+      // Overlay native di kamera adalah satu-satunya feedback
+      // hasil scan continuous: toast web yang sama (mis.
+      // toast cokelat POS "Barang dengan barcode ... tidak
+      // ditemukan") ditandai data-semoga-feedback-suppressed
+      // sehingga CSS menyembunyikannya selama sesi scanner
+      // DAN sesudah kamera ditutup, tidak dobel dengan
+      // overlay. Penandaan hanya dihidupkan oleh hasil scan
+      // continuous/overlay native (armFeedbackSuppression),
+      // jadi toast di luar konteks itu — termasuk feedback
+      // modul scanner sekali-scan yang kameranya langsung
+      // tertutup — tetap tampil normal, sama seperti di
+      // PWA/browser yang tidak punya bridge ini. Tanda
+      // dilepas sesudah jendela redam lewat dan sesi scanner
+      // sudah berakhir, supaya elemen toast yang dipakai
+      // ulang webapp untuk pesan lain tampil lagi normal.
+      var suppressFeedbackUntil = 0;
+      var suppressGenericUntil = 0;
+      var suppressFeedbackTimer = null;
+      var lastScanFeedbackAt = 0;
+      function suppressScanResultToasts() {
+        function consider(el) {
+          if (!el || !el.setAttribute) { return; }
+          var text = feedbackText(el);
+          if (!text || text.length < 3 || text.length > 220) {
+            return;
+          }
+          if (!FEEDBACK_PHRASE.test(text)) { return; }
+          var cls = (el.className && String(el.className)) || '';
+          if (!feedbackStyleFor(text, cls)) { return; }
+          try {
+            el.setAttribute('data-semoga-feedback-suppressed', '1');
+          } catch (e) {}
+        }
+        try {
+          var found = document.querySelectorAll(
+            FEEDBACK_SPECIFIC_SELECTOR);
+          for (var i = 0; i < found.length; i++) {
+            consider(found[i]);
+          }
+        } catch (e) {}
+        // Toast kustom (mis. POS) bisa berupa div fixed lebar
+        // tanpa class/id toast: tangkap juga yang bentuknya
+        // seperti toast (fixed, lebar, pendek) dan teksnya
+        // frasa hasil scan. Pindaian generik ini hanya
+        // sesaat sesudah hasil scan (toast munculnya di
+        // sekitar itu), tidak jalan terus-menerus.
+        if (Date.now() > suppressGenericUntil) { return; }
+        try {
+          var nodes = document.querySelectorAll('div, section');
+          var vw = window.innerWidth || 0;
+          var vh = window.innerHeight || 0;
+          for (var j = 0; j < nodes.length; j++) {
+            var node = nodes[j];
+            if (node.children && node.children.length > 4) {
+              continue;
+            }
+            if (node.getAttribute &&
+                node.getAttribute(
+                  'data-semoga-feedback-suppressed')) {
+              continue;
+            }
+            var text = feedbackText(node);
+            if (!text || text.length < 3 || text.length > 220 ||
+                !FEEDBACK_PHRASE.test(text) ||
+                !feedbackStyleFor(text,
+                  (node.className && String(node.className)) || '')) {
+              continue;
+            }
+            var cs = window.getComputedStyle ?
+              getComputedStyle(node) : null;
+            if (!cs || cs.position !== 'fixed') { continue; }
+            var rect = node.getBoundingClientRect ?
+              node.getBoundingClientRect() : null;
+            if (!rect || !vw || !vh ||
+                rect.width < vw * 0.4 ||
+                rect.height <= 0 || rect.height > vh * 0.3) {
+              continue;
+            }
+            consider(node);
+          }
+        } catch (e) {}
+      }
+      function armFeedbackSuppression() {
+        lastScanFeedbackAt = Date.now();
+        suppressFeedbackUntil = Date.now() + 5000;
+        suppressGenericUntil = Date.now() + 1200;
+        suppressScanResultToasts();
+        if (suppressFeedbackTimer) { return; }
+        suppressFeedbackTimer = setInterval(function () {
+          suppressScanResultToasts();
+          if (Date.now() > suppressFeedbackUntil &&
+              !sessionActive) {
+            clearInterval(suppressFeedbackTimer);
+            suppressFeedbackTimer = null;
+            try {
+              var marked = document.querySelectorAll(
+                '[data-semoga-feedback-suppressed]');
+              for (var i = 0; i < marked.length; i++) {
+                marked[i].removeAttribute(
+                  'data-semoga-feedback-suppressed');
+              }
+            } catch (e) {}
+          }
+        }, 150);
+      }
       function feedbackCandidates(specificOnly) {
         var list = [];
         function add(el) {
@@ -3365,6 +3492,10 @@ struct WebView: UIViewRepresentable {
         }
         feedbackReported = true;
         stopFeedbackWatch();
+        // Overlay native tampil: toast web hasil yang sama
+        // diredam supaya tidak dobel (v1.1.94), termasuk
+        // toast yang baru dimunculkan webapp sesudah ini.
+        armFeedbackSuppression();
         try {
           window.webkit.messageHandlers.scanner.postMessage({
             action: 'feedback', style: style,
@@ -3636,6 +3767,12 @@ struct WebView: UIViewRepresentable {
         } catch (e) {}
       }
       window.__semogaScanContinuousResult = function (value) {
+        // Redam toast web hasil scan ini sejak sebelum injeksi
+        // (v1.1.94): hanya overlay native di kamera yang
+        // tampil. Dihidupkan SEBELUM baseline supaya penandaan
+        // toast lama tidak terbaca deteksi feedback sebagai
+        // perubahan hasil scan ini.
+        armFeedbackSuppression();
         // Baseline SEBELUM injeksi: feedback lama di halaman
         // tidak boleh terbaca sebagai hasil scan ini.
         snapshotFeedbackBaseline();
@@ -3724,6 +3861,13 @@ struct WebView: UIViewRepresentable {
         // otomatis webapp sesaat, bukan ketukan pengguna berikutnya
         // (ketukan sesudah lastScanFinishAt selalu eksplisit).
         suppressUntil = Date.now() + 600;
+        // Kamera continuous ditutup sesudah hasil scan: toast
+        // web hasil itu tetap diredam sampai masa tampilnya
+        // lewat, jadi halaman POS bersih tanpa toast dobel
+        // overlay yang barusan tampil di kamera (v1.1.94).
+        if (Date.now() - lastScanFeedbackAt < 10000) {
+          armFeedbackSuppression();
+        }
         // Bersihkan modal/backdrop/flag SEKETIKA sebelum reject,
         // supaya ikon scanner bisa langsung diketuk lagi; reject
         // sesudahnya hanya memicu handler error webapp yang modal/
