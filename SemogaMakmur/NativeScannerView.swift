@@ -148,7 +148,7 @@ final class NativeScannerViewController: UIViewController,
         guard let preview = previewLayer,
               let output = metadataOutputRef,
               !aimFrameView.frame.isEmpty else { return }
-        let padded = aimFrameView.frame.insetBy(dx: -28, dy: -28)
+        let padded = aimFrameView.frame.insetBy(dx: -48, dy: -48)
             .intersection(view.bounds)
         let roi = preview.metadataOutputRectConverted(fromLayerRect: padded)
         guard !roi.isEmpty, roi != lastAppliedROI else { return }
@@ -501,13 +501,9 @@ final class NativeScannerViewController: UIViewController,
             // cepat): jangan nyalakan kamera di belakang layar.
             guard let self = self, !self.finished else { return }
             self.session.beginConfiguration()
-            // v1.1.98: 720p cukup tajam untuk barcode 1D/QR dan memangkas
-            // beban piksel ISP/GPU ~2,25x dibanding 1080p (.high) agar HP tidak panas.
-            if self.session.canSetSessionPreset(.hd1280x720) {
-                self.session.sessionPreset = .hd1280x720
-            } else {
-                self.session.sessionPreset = .high
-            }
+            // v1.1.99: kembalikan .high (1080p) agar barcode kecil/rapat tajam & cepat terbaca.
+            // Panas tetap ditekan lewat rectOfInterest + cap 30fps + JS bridge ringan (v1.1.98).
+            self.session.sessionPreset = .high
 
             // Kamera virtual (triple/dual-wide) dulu: iPhone Pro bisa
             // beralih sendiri ke ultra-wide untuk fokus makro jarak
@@ -559,14 +555,14 @@ final class NativeScannerViewController: UIViewController,
             // (v1.1.71); sesi langsung jalan tanpa menunggu main.
             if !self.finished {
                 self.session.startRunning()
-                // v1.1.98: batasi frame rate scanner ke ~20 fps untuk menekan panas
-                // tanpa mengurangi kecepatan baca barcode.
+                // v1.1.99: batasi frame rate scanner maks 30 fps (mencegah lonjakan 60 fps
+                // yang bikin panas, tetapi tetap mulus & tajam untuk autofocus).
                 if (try? device.lockForConfiguration()) != nil {
-                    let supports20fps = device.activeFormat.videoSupportedFrameRateRanges.contains {
-                        $0.minFrameRate <= 20 && $0.maxFrameRate >= 20
+                    let supports30fps = device.activeFormat.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= 30 && $0.maxFrameRate >= 30
                     }
-                    if supports20fps {
-                        let target = CMTime(value: 1, timescale: 20)
+                    if supports30fps {
+                        let target = CMTime(value: 1, timescale: 30)
                         device.activeVideoMinFrameDuration = target
                         device.activeVideoMaxFrameDuration = target
                     }
