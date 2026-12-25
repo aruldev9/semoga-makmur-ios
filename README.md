@@ -1880,3 +1880,55 @@ SemogaMakmur/
   (scanner, kamera foto, navbar, header, printer,
   Face ID, geolocation) tidak berubah; thumbnail peta
   watermark dropship juga tetap seperti sebelumnya.
+
+## Perbaikan v1.1.96
+
+- **Overlay feedback palsu "Berhasil / Tersimpan"
+  dihilangkan.** Sebelumnya toast lama halaman (mis.
+  "Tersimpan" ber-class warning) bisa tampil sebagai
+  overlay oranye berjudul "Berhasil" di kamera padahal
+  tidak ada scan berhasil: fallback toast tak berubah
+  sesudah 120 ms memperlakukan toast spesifik lama
+  sebagai hasil scan berulang, elemen generik berfrasa
+  hasil tidak ada di baseline sehingga teks statis
+  terlihat baru, dan respons AJAX tak terkait yang
+  selesai selama jendela pantau ikut terbaca. Sekarang
+  deteksi feedback otomatis hanya dari hasil scan yang
+  baru saja terjadi: teks DOM harus frasa kuat khas scan
+  (duplikat, tidak ditemukan, ditambahkan, tersortir,
+  barcode/resi/pesanan/keranjang) atau memuat nilai
+  barcode yang baru di-scan; toast tak berubah hanya
+  diterima bila memuat nilai itu; respons AJAX hanya
+  dari request yang dimulai sesudah injeksi scan ini,
+  dan pesan generiknya hanya bila request memuat nilai
+  barcode. Warna/judul overlay diambil dari teks hasil
+  itu sendiri, bukan class elemen. Hasil scan sebenarnya
+  tetap tampil lewat jembatan eksplisit web, AJAX
+  berkorelasi, dan elemen feedback yang baru/berubah —
+  termasuk barcode sama berulang.
+
+## Perbaikan v1.1.97
+
+- **Audit pesan dobel feedback scanner: satu scan tepat
+  satu pesan.** Dulu satu hasil scan bisa tampil berkali:
+  jembatan eksplisit web menembus anti-dobel, jadi bila
+  deteksi AJAX/DOM menang balapan lalu jembatan menyusul
+  (atau jembatan dipanggil dua tempat di kode web),
+  overlay + suara tampil dua kali; toast web hasil scan
+  yang baru muncul belakangan (AJAX lambat) lolos redaman
+  dan tampil lagi sesudah kamera ditutup; dan panggilan
+  jembatan di luar sesi continuous tetap meredam toast web
+  padahal overlay tidak tampil. Sekarang tiap scan
+  continuous membuka tepat satu slot feedback yang hanya
+  bisa diisi sekali oleh jalur mana pun (jembatan/AJAX/
+  DOM), scan berikutnya membuka slot baru sehingga hasil
+  sama beruntun tetap tampil tiap scan; jembatan eksplisit
+  hanya diterima saat kamera continuous (POS, Scan Out,
+  Sortir Pengiriman) terbuka, di modul sekali-scan hasil
+  tampil sebagai toast web saja; toast hasil scan yang
+  muncul belakangan ditangkap observer dan tetap diredam
+  sampai masa tampilnya lewat; frasa kuat deteksi
+  dipersempit (kata barcode/resi/keranjang saja bukan
+  bukti hasil scan) dan teks kuat statis halaman dicatat
+  di baseline, jadi tidak ada overlay palsu/dobel dan
+  toast web tidak dobel dengan overlay.
