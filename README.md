@@ -1841,3 +1841,23 @@ SemogaMakmur/
   dan mengikuti saklar senyap). Sebelumnya overlay hasil
   hanya berdenyut tanpa suara, jadi tidak ditemukan tidak
   terdengar; sekarang termasuk barcode sama berulang.
+
+## Perbaikan v1.1.94
+
+- **Feedback hasil scan tidak dobel lagi.** Sebelumnya
+  hasil scan continuous tampil dua kali: overlay native
+  merah/hijau/kuning di kamera dan toast web yang sama
+  (mis. toast cokelat POS "Barang dengan barcode ...
+  tidak ditemukan") yang masih terlihat di halaman
+  sesudah kamera ditutup. Sekarang selama sesi scanner
+  native toast web disembunyikan, dan toast hasil scan
+  continuous ditandai untuk tetap diredam sesudah kamera
+  ditutup sampai masa tampilnya lewat — yang tampil hanya
+  overlay native di kamera. Penandaan hanya hidup untuk
+  hasil scan continuous/overlay native, jadi toast lain
+  (termasuk feedback modul scanner sekali-scan) tetap
+  tampil normal, dan di PWA/browser toast web tidak
+  berubah sama sekali. Teks toast tetap terbaca deteksi
+  feedback (visibility, bukan display:none), jadi
+  kecepatan dan keandalan overlay hasil scan berulang
+  tidak berubah.
