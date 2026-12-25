@@ -31,6 +31,8 @@ final class NativeScannerViewController: UIViewController,
     private let finishLock = NSLock()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var captureDevice: AVCaptureDevice?
+    private var metadataOutputRef: AVCaptureMetadataOutput?
+    private var lastAppliedROI: CGRect = .zero
     /// Menjaga callback hanya terpanggil sekali.
     private var finished = false
     private var torchOn = false
@@ -139,6 +141,22 @@ final class NativeScannerViewController: UIViewController,
         aimFrameView.frame = CGRect(x: (view.bounds.width - width) / 2,
                                     y: (view.bounds.height - height) / 2 - 30,
                                     width: width, height: height)
+        updateMetadataRectOfInterest()
+    }
+
+    private func updateMetadataRectOfInterest() {
+        guard let preview = previewLayer,
+              let output = metadataOutputRef,
+              !aimFrameView.frame.isEmpty else { return }
+        let padded = aimFrameView.frame.insetBy(dx: -28, dy: -28)
+            .intersection(view.bounds)
+        let roi = preview.metadataOutputRectConverted(fromLayerRect: padded)
+        guard !roi.isEmpty, roi != lastAppliedROI else { return }
+        lastAppliedROI = roi
+        sessionQueue.async {
+            guard !self.finished else { return }
+            output.rectOfInterest = roi
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -156,6 +174,12 @@ final class NativeScannerViewController: UIViewController,
             guard let self = self else { return }
             if self.session.isRunning { self.session.stopRunning() }
             if let device = device {
+                // Kembalikan FPS default agar kamera foto tidak ikut terbatas (v1.1.98).
+                if (try? device.lockForConfiguration()) != nil {
+                    device.activeVideoMinFrameDuration = .invalid
+                    device.activeVideoMaxFrameDuration = .invalid
+                    device.unlockForConfiguration()
+                }
                 self.resetDeviceState(device, forScanner: false)
             }
         }
@@ -180,6 +204,12 @@ final class NativeScannerViewController: UIViewController,
             guard let self = self else { return }
             if self.session.isRunning { self.session.stopRunning() }
             if let device = device {
+                // Kembalikan FPS default agar kamera foto tidak ikut terbatas (v1.1.98).
+                if (try? device.lockForConfiguration()) != nil {
+                    device.activeVideoMinFrameDuration = .invalid
+                    device.activeVideoMaxFrameDuration = .invalid
+                    device.unlockForConfiguration()
+                }
                 self.resetDeviceState(device, forScanner: false)
             }
         }
@@ -471,7 +501,13 @@ final class NativeScannerViewController: UIViewController,
             // cepat): jangan nyalakan kamera di belakang layar.
             guard let self = self, !self.finished else { return }
             self.session.beginConfiguration()
-            self.session.sessionPreset = .high
+            // v1.1.98: 720p cukup tajam untuk barcode 1D/QR dan memangkas
+            // beban piksel ISP/GPU ~2,25x dibanding 1080p (.high) agar HP tidak panas.
+            if self.session.canSetSessionPreset(.hd1280x720) {
+                self.session.sessionPreset = .hd1280x720
+            } else {
+                self.session.sessionPreset = .high
+            }
 
             // Kamera virtual (triple/dual-wide) dulu: iPhone Pro bisa
             // beralih sendiri ke ultra-wide untuk fokus makro jarak
@@ -501,6 +537,7 @@ final class NativeScannerViewController: UIViewController,
                 return
             }
             self.session.addOutput(output)
+            self.metadataOutputRef = output
             // Callback deteksi di antrean khusus (v1.1.71), bukan
             // main: main yang sibuk (webview/render) tidak lagi
             // menunda hasil barcode yang sudah terbaca perangkat.
@@ -522,6 +559,22 @@ final class NativeScannerViewController: UIViewController,
             // (v1.1.71); sesi langsung jalan tanpa menunggu main.
             if !self.finished {
                 self.session.startRunning()
+                // v1.1.98: batasi frame rate scanner ke ~20 fps untuk menekan panas
+                // tanpa mengurangi kecepatan baca barcode.
+                if (try? device.lockForConfiguration()) != nil {
+                    let supports20fps = device.activeFormat.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= 20 && $0.maxFrameRate >= 20
+                    }
+                    if supports20fps {
+                        let target = CMTime(value: 1, timescale: 20)
+                        device.activeVideoMinFrameDuration = target
+                        device.activeVideoMaxFrameDuration = target
+                    }
+                    device.unlockForConfiguration()
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.updateMetadataRectOfInterest()
+                }
             }
         }
     }

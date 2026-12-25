@@ -99,6 +99,25 @@ struct WebView: UIViewRepresentable {
                 diskCapacity: 256 * 1024 * 1024,
                 diskPath: "wms-web-cache")
         }
+        // v1.1.98: bersihkan cache HTTP/disk/memori sekali per kenaikan versi aplikasi
+        // (TANPA menyentuh cookie/localStorage/IndexedDB) agar skrip peta/JS lama tidak tersisa.
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
+        let cacheKey = "lastPurgedWebCacheVersion"
+        if UserDefaults.standard.string(forKey: cacheKey) != appVersion {
+            UserDefaults.standard.set(appVersion, forKey: cacheKey)
+            URLCache.shared.removeAllCachedResponses()
+            var types: Set<String> = [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache
+            ]
+            if #available(iOS 11.3, *) {
+                types.insert(WKWebsiteDataTypeFetchCache)
+            }
+            WKWebsiteDataStore.default().removeData(
+                ofTypes: types,
+                modifiedSince: .distantPast,
+                completionHandler: {})
+        }
         let config = WKWebViewConfiguration()
         // Cookie & sesi login persisten antar buka-tutup aplikasi.
         config.websiteDataStore = WKWebsiteDataStore.default()
@@ -994,6 +1013,10 @@ struct WebView: UIViewRepresentable {
       var injectTimer = null;
       function scheduleInject() {
         if (injectTimer) { return; }
+        if (document.documentElement &&
+            document.documentElement.classList.contains('semoga-native-scanning')) {
+          return;
+        }
         injectTimer = setTimeout(function () {
           injectTimer = null;
           injectPreviewClose();
@@ -2235,7 +2258,7 @@ struct WebView: UIViewRepresentable {
           count++;
           sweepScannerErrorToasts();
           if (count >= 6) { clearInterval(timer); }
-        }, 150);
+        }, 350);
       }
 
       // --- Siklus visual sesi ---
@@ -2380,7 +2403,7 @@ struct WebView: UIViewRepresentable {
           }
           hideStrayBackdrops();
           sweepScannerErrorToasts();
-        }, 150);
+        }, 350);
       }
       // Setelah hasil: tutup modal web, tunggu benar-benar
       // tertutup, BARU bersihkan class sesi — supaya modal error tidak
@@ -3579,7 +3602,7 @@ struct WebView: UIViewRepresentable {
               }
             } catch (e) {}
           }
-        }, 150);
+        }, 350);
       }
       function feedbackCandidates(specificOnly) {
         var list = [];
@@ -3725,12 +3748,12 @@ struct WebView: UIViewRepresentable {
         }
         if (!feedbackSlotOpen) {
           // Tidak ada scan native yang menunggu hasil: ini
-          // kiriman dobel hasil scan barusan, atau hasil
-          // entri manual saat kamera terbuka. Kiriman dobel
-          // (jembatan dipanggil dua tempat / menyusul deteksi
-          // otomatis) datang berdekatan; entri manual baru
-          // sesudah jeda wajar membuka slotnya sendiri.
-          if (Date.now() - lastFeedbackSentAt < 2000) {
+          // kiriman dobel hasil scan barusan (mis. redaksi kedua),
+          // atau hasil entri manual saat kamera terbuka. Tahan
+          // 3000 ms agar dua redaksi untuk 1 scan tidak dobel;
+          // scan fisik berikutnya selalu membuka slot baru lewat
+          // __semogaScanContinuousResult.
+          if (Date.now() - lastFeedbackSentAt < 3000) {
             return false;
           }
           feedbackScanSeq++;
@@ -3790,12 +3813,11 @@ struct WebView: UIViewRepresentable {
         if (feedbackReported || Date.now() > feedbackWatchUntil) {
           return;
         }
-        // Throttle rapat (v1.1.93): pindai spesifik itu murah,
-        // jadi maksimal tiap 8 ms — feedback tampil secepat
-        // mungkin sesudah webapp menampilkannya, bukan menunggu
-        // poll berikutnya.
+        // Throttle 100 ms (v1.1.98): memangkas beban CPU/panas
+        // saat polling DOM; jalur eksplisit web & AJAX hook tetap
+        // mengirim hasil seketika (0 ms).
         var now = Date.now();
-        if (now - lastFeedbackPollAt < 8) { return; }
+        if (now - lastFeedbackPollAt < 100) { return; }
         lastFeedbackPollAt = now;
         var candidates = feedbackCandidates(!includeGeneric);
         for (var i = 0; i < candidates.length; i++) {
@@ -3918,28 +3940,29 @@ struct WebView: UIViewRepresentable {
         feedbackTimer = setInterval(function () {
           ticks++;
           var elapsed = Date.now() - feedbackWatchStartedAt;
-          // Hasil sama beruntun (toast tak berubah dari
-          // baseline) dilaporkan sesudah 120 ms (v1.1.93,
-          // sebelumnya 220 ms): cukup lama memberi kesempatan
-          // jembatan eksplisit/AJAX hasil sebenarnya datang
-          // lebih dulu, tapi feedback barcode sama berulang
-          // terasa seketika. Pindaian generik menyusul
-          // sesudah 160 ms bila jalur cepat belum memberi hasil.
-          pollNativeFeedback(elapsed >= 120, elapsed >= 160);
-          if (feedbackReported || ticks >= 500) {
+          // v1.1.98: interval 120 ms (sebelumnya 16 ms / 62,5 Hz)
+          // agar HP tidak panas. Jalur cepat (explicitNativeFeedback
+          // dan fetch/XHR hook) tetap 0 ms.
+          pollNativeFeedback(elapsed >= 120, elapsed >= 240);
+          if (feedbackReported || ticks >= 67) {
             stopFeedbackWatch();
           }
-        }, 16);
-        // MutationObserver: feedback yang muncul sesaat lalu
-        // hilang di antara dua poll tetap tertangkap.
+        }, 120);
+        // MutationObserver ringan (v1.1.98): pantau childList & class
+        // saja (bukan style/characterData) dengan debounce 60 ms.
+        var obsTimer = null;
         try {
           feedbackObserver = new MutationObserver(function () {
-            pollNativeFeedback();
+            if (feedbackReported || obsTimer) { return; }
+            obsTimer = setTimeout(function () {
+              obsTimer = null;
+              pollNativeFeedback();
+            }, 60);
           });
           feedbackObserver.observe(document.documentElement, {
-            childList: true, subtree: true, characterData: true,
+            childList: true, subtree: true,
             attributes: true,
-            attributeFilter: ['class', 'style']
+            attributeFilter: ['class']
           });
         } catch (e) { feedbackObserver = null; }
       }
