@@ -55,6 +55,14 @@ final class NativeScannerViewController: UIViewController,
     private var lastContinuousValue: String = ""
     private var lastContinuousAt: Date = .distantPast
     private var lastContinuousSeenAt: Date = .distantPast
+    /// Sejak kapan barcode tidak terlihat di frame (frame
+    /// kosong dari metadataOutput): barcode sama yang sempat
+    /// keluar frame sebentar lalu masuk lagi adalah scan baru
+    /// seketika, tanpa menunggu jeda waktu (v1.1.93).
+    private var continuousAbsentSince: Date?
+    /// Pemutar nada feedback per hasil, dibuat + disiapkan di
+    /// awal supaya bunyi seketika saat hasil datang (v1.1.93).
+    private var feedbackSoundPlayers: [String: AVAudioPlayer] = [:]
     private var lastAnyScanAt: Date = .distantPast
     private var feedbackGeneration = 0
     private var lastFeedbackKey = ""
@@ -79,6 +87,7 @@ final class NativeScannerViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .black
         successHaptic.prepare()
+        prepareFeedbackSounds()
         buildInterface()
         // Ketuk untuk fokus + cubit untuk zoom: barcode kecil/jauh
         // bisa dibantu manual bila fokus otomatis lambat mengunci.
@@ -650,21 +659,34 @@ final class NativeScannerViewController: UIViewController,
         // dengan lock, lalu serahkan ke main untuk callback+dismiss.
         guard let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
               let value = object.stringValue, !value.isEmpty else {
+            // Frame kosong: catat sejak kapan barcode tidak
+            // terlihat. Dipakai membedakan barcode sama yang
+            // masih diam di depan kamera (satu scan) dari yang
+            // sempat ditarik lalu disodorkan lagi (scan baru).
+            if continuousMode && continuousAbsentSince == nil {
+                continuousAbsentSince = Date()
+            }
             return
         }
         if continuousMode {
             let now = Date()
-            // Setiap barcode yang dibaca langsung dicek: kode
-            // yang sama hanya ditahan selama masih terus berada
-            // di depan kamera (gap antar-frame kecil). Begitu
-            // sempat hilang >0,6 detik lalu dibaca lagi, itu
-            // scan baru dan langsung dicek + feedback tampil
-            // saat itu juga — tidak ditelan jeda 2 detik lama
-            // (v1.1.91).
+            // Setiap barcode yang dibaca langsung dicek, dan
+            // barcode SAMA berulang secepat mungkin (v1.1.93):
+            // cukup sempat keluar frame >=0,08 detik lalu masuk
+            // lagi sudah scan baru seketika; jalur cadangan
+            // bila frame kosong tidak terkirim: gap bacaan
+            // >=0,18 detik (sebelumnya 0,35) juga scan baru.
+            // Barcode sama yang masih diam terus di depan
+            // kamera tetap satu scan, tidak membanjiri webapp.
             let seenGap = now.timeIntervalSince(lastContinuousSeenAt)
+            let absentFor = continuousAbsentSince.map {
+                now.timeIntervalSince($0)
+            } ?? 0
+            continuousAbsentSince = nil
             lastContinuousSeenAt = now
-            if now.timeIntervalSince(lastAnyScanAt) < 0.15 { return }
-            if value == lastContinuousValue && seenGap < 0.35 { return }
+            if now.timeIntervalSince(lastAnyScanAt) < 0.06 { return }
+            if value == lastContinuousValue && seenGap < 0.18 &&
+                absentFor < 0.08 { return }
             lastAnyScanAt = now
             lastContinuousValue = value
             lastContinuousAt = now
@@ -836,10 +858,13 @@ final class NativeScannerViewController: UIViewController,
             // setiap hasil scan terlihat tampil saat itu juga,
             // bukan diam seperti tidak ada feedback (v1.1.91).
             self.feedbackBanner.layer.removeAllAnimations()
-            self.feedbackBanner.alpha = 0.85
+            // Tampil penuh seketika (v1.1.93): alpha langsung 1,
+            // pop skala saja yang dianimasikan singkat, jadi
+            // feedback terasa muncul saat itu juga tiap scan.
+            self.feedbackBanner.alpha = 1
             self.feedbackBanner.transform =
                 CGAffineTransform(scaleX: 0.94, y: 0.94)
-            UIView.animate(withDuration: 0.18,
+            UIView.animate(withDuration: 0.12,
                            delay: 0,
                            usingSpringWithDamping: 0.82,
                            initialSpringVelocity: 0.4,
@@ -847,8 +872,14 @@ final class NativeScannerViewController: UIViewController,
                 self.feedbackBanner.alpha = 1
                 self.feedbackBanner.transform = .identity
             }
-            // Denyutan mengikuti hasil: sukses/warning/error
-            // terasa beda tanpa melihat layar.
+            // Suara + denyutan mengikuti hasil (v1.1.93):
+            // berhasil nada naik, duplikat nada dobel, tidak
+            // ditemukan nada rendah turun — beda jelas tanpa
+            // melihat layar, dan bunyi setiap scan termasuk
+            // barcode sama berulang. Sebelumnya overlay hanya
+            // berdenyut tanpa suara hasil, jadi tidak ditemukan
+            // tidak terdengar apa-apa selain tick bacaan.
+            self.playFeedbackSound(style: style)
             switch style.lowercased() {
             case "success":
                 self.successHaptic.notificationOccurred(.success)
@@ -873,6 +904,104 @@ final class NativeScannerViewController: UIViewController,
             self.feedbackHideWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
         }
+    }
+
+    /// Nada feedback per hasil scan (v1.1.93), disintesis
+    /// sendiri (sine PCM) supaya tidak bergantung ID suara
+    /// sistem yang mirip-mirip: berhasil dua nada naik cerah,
+    /// duplikat dua nada sama, tidak ditemukan dua nada rendah
+    /// turun. Kategori ambient + mixWithOthers sama seperti
+    /// tick bacaan: tidak memunculkan kartu Now Playing dan
+    /// mengikuti saklar senyap iPhone.
+    private func prepareFeedbackSounds() {
+        try? AVAudioSession.sharedInstance().setCategory(
+            .ambient, mode: .default, options: [.mixWithOthers])
+        let patterns: [String: [(Double, Double)]] = [
+            "success": [(1568, 0.09), (2093, 0.13)],
+            "warning": [(880, 0.10), (880, 0.10)],
+            "error": [(392, 0.15), (262, 0.22)],
+            "info": [(1047, 0.09)]
+        ]
+        for (style, notes) in patterns {
+            if let player = Self.makeTonePlayer(notes: notes) {
+                player.volume = 1
+                player.prepareToPlay()
+                feedbackSoundPlayers[style] = player
+            }
+        }
+    }
+
+    private func playFeedbackSound(style: String) {
+        let key = ["success", "warning", "error"]
+            .contains(style.lowercased())
+            ? style.lowercased() : "info"
+        guard let player = feedbackSoundPlayers[key] else {
+            // Cadangan bila pemutar gagal dibuat: tick sistem
+            // tetap bunyi daripada diam sama sekali.
+            AudioServicesPlaySystemSound(1057)
+            return
+        }
+        // Hasil sama beruntun: mulai lagi dari awal supaya
+        // setiap scan terdengar bunyinya sendiri.
+        player.stop()
+        player.currentTime = 0
+        player.play()
+    }
+
+    /// Buat AVAudioPlayer dari nada sine (frekuensi Hz, durasi
+    /// detik) dengan jeda 45 ms antar nada dan envelope
+    /// fade-in/out 8 ms supaya tidak bunyi klik.
+    private static func makeTonePlayer(
+        notes: [(Double, Double)]
+    ) -> AVAudioPlayer? {
+        let sampleRate = 44100.0
+        var samples: [Int16] = []
+        for (index, note) in notes.enumerated() {
+            if index > 0 {
+                samples.append(contentsOf: [Int16](
+                    repeating: 0, count: Int(0.045 * sampleRate)))
+            }
+            let count = Int(note.1 * sampleRate)
+            let fade = max(1.0, 0.008 * sampleRate)
+            for i in 0..<count {
+                let envelope = min(
+                    1.0, min(Double(i), Double(count - i)) / fade)
+                let value = sin(
+                    2 * Double.pi * note.0 * Double(i) / sampleRate)
+                    * 0.55 * envelope
+                samples.append(Int16(value * 32767))
+            }
+        }
+        // WAV PCM 16-bit mono.
+        var data = Data()
+        func appendText(_ text: String) {
+            data.append(Data(text.utf8))
+        }
+        func appendLE32(_ value: UInt32) {
+            var little = value.littleEndian
+            data.append(Data(bytes: &little, count: 4))
+        }
+        func appendLE16(_ value: UInt16) {
+            var little = value.littleEndian
+            data.append(Data(bytes: &little, count: 2))
+        }
+        let byteCount = UInt32(samples.count * 2)
+        appendText("RIFF")
+        appendLE32(36 + byteCount)
+        appendText("WAVEfmt ")
+        appendLE32(16)
+        appendLE16(1)
+        appendLE16(1)
+        appendLE32(UInt32(sampleRate))
+        appendLE32(UInt32(sampleRate) * 2)
+        appendLE16(2)
+        appendLE16(16)
+        appendText("data")
+        appendLE32(byteCount)
+        for sample in samples {
+            appendLE16(UInt16(bitPattern: sample))
+        }
+        return try? AVAudioPlayer(data: data)
     }
 
     // MARK: - Aksi tombol

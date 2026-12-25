@@ -1820,3 +1820,24 @@ SemogaMakmur/
   (`viewWillAppear`) dan dihidupkan lagi sesudah kamera
   ditutup (`viewWillDisappear`), jadi HP yang dipakai
   sebagai scanner tetap standby menyala selama kamera siap.
+
+## Perbaikan v1.1.93
+
+- **Feedback scan berulang barcode sama jauh lebih cepat.**
+  Sebelumnya barcode sama baru dianggap scan baru sesudah
+  sempat hilang dari kamera 0,35 detik, jeda antar-scan
+  0,15 detik, dan fallback toast tak berubah menunggu
+  220 ms. Sekarang barcode sama yang sempat keluar frame
+  0,08 detik lalu masuk lagi langsung scan baru seketika
+  (frame kosong dilacak; cadangan gap bacaan 0,18 detik),
+  jeda antar-scan 0,06 detik, poll feedback 16 ms dengan
+  throttle 8 ms, fallback hasil sama sesudah 120 ms, dan
+  overlay tampil penuh seketika. Barcode sama yang masih
+  diam terus di depan kamera tetap satu scan.
+- **Suara feedback beda per hasil, bunyi setiap scan**:
+  berhasil dua nada naik, duplikat dua nada sama, tidak
+  ditemukan dua nada rendah turun (disintesis native,
+  kategori ambient sehingga tidak ada kartu Now Playing
+  dan mengikuti saklar senyap). Sebelumnya overlay hasil
+  hanya berdenyut tanpa suara, jadi tidak ditemukan tidak
+  terdengar; sekarang termasuk barcode sama berulang.

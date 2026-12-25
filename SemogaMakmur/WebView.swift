@@ -3443,12 +3443,12 @@ struct WebView: UIViewRepresentable {
         if (feedbackReported || Date.now() > feedbackWatchUntil) {
           return;
         }
-        // Throttle rapat (v1.1.92): pindai spesifik itu murah,
-        // jadi maksimal tiap 16 ms — feedback tampil secepat
+        // Throttle rapat (v1.1.93): pindai spesifik itu murah,
+        // jadi maksimal tiap 8 ms — feedback tampil secepat
         // mungkin sesudah webapp menampilkannya, bukan menunggu
-        // poll 100 ms berikutnya.
+        // poll berikutnya.
         var now = Date.now();
-        if (now - lastFeedbackPollAt < 16) { return; }
+        if (now - lastFeedbackPollAt < 8) { return; }
         lastFeedbackPollAt = now;
         var candidates = feedbackCandidates(!includeGeneric);
         for (var i = 0; i < candidates.length; i++) {
@@ -3523,17 +3523,17 @@ struct WebView: UIViewRepresentable {
           ticks++;
           var elapsed = Date.now() - feedbackWatchStartedAt;
           // Hasil sama beruntun (toast tak berubah dari
-          // baseline) dilaporkan sesudah 220 ms, bukan 900 ms
-          // (v1.1.92): jeda 900 ms membuat scan berikutnya
-          // yang datang lebih cepat me-reset jendela pantau,
-          // sehingga feedback bergantian hilang (notif, hanya
-          // tick, notif lagi). Pindaian generik menyusul
-          // sesudah 300 ms bila jalur cepat belum memberi hasil.
-          pollNativeFeedback(elapsed >= 220, elapsed >= 300);
-          if (feedbackReported || ticks >= 240) {
+          // baseline) dilaporkan sesudah 120 ms (v1.1.93,
+          // sebelumnya 220 ms): cukup lama memberi kesempatan
+          // jembatan eksplisit/AJAX hasil sebenarnya datang
+          // lebih dulu, tapi feedback barcode sama berulang
+          // terasa seketika. Pindaian generik menyusul
+          // sesudah 160 ms bila jalur cepat belum memberi hasil.
+          pollNativeFeedback(elapsed >= 120, elapsed >= 160);
+          if (feedbackReported || ticks >= 500) {
             stopFeedbackWatch();
           }
-        }, 33);
+        }, 16);
         // MutationObserver: feedback yang muncul sesaat lalu
         // hilang di antara dua poll tetap tertangkap.
         try {
