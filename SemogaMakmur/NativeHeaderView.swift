@@ -120,10 +120,18 @@ struct NativeHeaderView: View {
     /// subjudul mengikuti web, aksi kanan (bell/avatar/plus/
     /// dll) persis urutan web. Desain sama web: latar strip,
     /// teks utama, garis bawah tipis.
+    private static let tapHaptic = UIImpactFeedbackGenerator(style: .light)
+
+    private func triggerTapHaptic() {
+        Self.tapHaptic.impactOccurred()
+        Self.tapHaptic.prepare()
+    }
+
     private var mobileHeader: some View {
         HStack(spacing: 6) {
             if !state.leadingAction.isEmpty {
                 Button {
+                    triggerTapHaptic()
                     onTapAction(state.leadingActionId)
                 } label: {
                     Image(systemName: state.leadingAction == "back"
@@ -156,6 +164,7 @@ struct NativeHeaderView: View {
             Spacer(minLength: 8)
             ForEach(state.trailingActions) { action in
                 Button {
+                    triggerTapHaptic()
                     onTapAction(action.id)
                 } label: {
                     ZStack(alignment: .topTrailing) {
@@ -186,7 +195,10 @@ struct NativeHeaderView: View {
 
     private var mainHeader: some View {
         HStack(spacing: 10) {
-            Button(action: onTapBrand) {
+            Button {
+                triggerTapHaptic()
+                onTapBrand()
+            } label: {
                 HStack(spacing: 10) {
                     Image("StoreLogo")
                         .resizable()
@@ -197,12 +209,12 @@ struct NativeHeaderView: View {
 
                     VStack(alignment: .leading, spacing: 1) {
                         Text(state.title)
-                            .font(.system(size: 15, weight: .bold))
+                            .font(.wmsFont(size: 15, weight: .bold))
                             .foregroundColor(primaryTextColor)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Text(state.subtitle)
-                            .font(.system(size: 11))
+                            .font(.wmsFont(size: 11, weight: .medium))
                             .foregroundColor(secondaryTextColor)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -215,7 +227,10 @@ struct NativeHeaderView: View {
 
             Spacer(minLength: 8)
 
-            Button(action: onTapBell) {
+            Button {
+                triggerTapHaptic()
+                onTapBell()
+            } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "bell")
                         .font(.system(size: 20, weight: .regular))
@@ -236,7 +251,10 @@ struct NativeHeaderView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Notifikasi")
 
-            Button(action: onTapAvatar) {
+            Button {
+                triggerTapHaptic()
+                onTapAvatar()
+            } label: {
                 avatarView
                     .frame(width: 38, height: 38)
                     .contentShape(Circle())

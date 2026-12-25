@@ -427,8 +427,36 @@ struct WebView: UIViewRepresentable {
         (document.head || document.documentElement).appendChild(st);
       }
       installTouchCalloutLock();
+      // v1.1.103: getaran haptic ringan native saat mengetuk tombol header & navbar
+      if (!window.__semogaHeaderHapticInstalled) {
+        window.__semogaHeaderHapticInstalled = true;
+        document.addEventListener('pointerdown', function (ev) {
+          var t = ev.target;
+          var btn = t && t.closest ? t.closest('header.mpos-header a, header.mpos-header button, .mpos-header-btn, .mobile-bottom-nav a, .mobile-bottom-nav button') : null;
+          if (!btn) { return; }
+          try {
+            window.webkit && window.webkit.messageHandlers &&
+              window.webkit.messageHandlers.header &&
+              window.webkit.messageHandlers.header.postMessage({ action: 'haptic' });
+          } catch (e) {}
+        }, true);
+      }
       function fix() {
         installTouchCalloutLock();
+      // v1.1.103: getaran haptic ringan native saat mengetuk tombol header & navbar
+      if (!window.__semogaHeaderHapticInstalled) {
+        window.__semogaHeaderHapticInstalled = true;
+        document.addEventListener('pointerdown', function (ev) {
+          var t = ev.target;
+          var btn = t && t.closest ? t.closest('header.mpos-header a, header.mpos-header button, .mpos-header-btn, .mobile-bottom-nav a, .mobile-bottom-nav button') : null;
+          if (!btn) { return; }
+          try {
+            window.webkit && window.webkit.messageHandlers &&
+              window.webkit.messageHandlers.header &&
+              window.webkit.messageHandlers.header.postMessage({ action: 'haptic' });
+          } catch (e) {}
+        }, true);
+      }
         var m = document.querySelector('meta[name="viewport"]');
         if (!m) {
           m = document.createElement('meta');
@@ -7766,6 +7794,7 @@ struct WebView: UIViewRepresentable {
         /// benar-benar terasa; generator sesaat yang langsung
         /// dilepas sering tidak sempat berdenyut.
         private let scanTapHaptic = UIImpactFeedbackGenerator(style: .medium)
+        private let headerTapHaptic = UIImpactFeedbackGenerator(style: .light)
         private weak var presentedScanner: NativeScannerViewController?
         /// Scanner yang dipanaskan sejak pointerdown (v1.1.71).
         private var warmedScanner: NativeScannerViewController?
@@ -8004,7 +8033,24 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             hasLoadedPage = true
-            pendingLoginTransition = false
+            if pendingLoginTransition {
+                let path = (webView.url?.path ?? "").lowercased()
+                let isAuthRoute = path.contains("login") || path.contains("/auth")
+                    || path.contains("logout") || path.contains("signout")
+                    || path.contains("/pin") || path.contains("pin_lock")
+                    || path.contains("lockscreen")
+                if isAuthRoute {
+                    // Tahan snapshot sampai handleHeaderMessage(.login) menutup header & navbar
+                    // dengan bersih (fallback 1,5 detik agar tidak pernah macet).
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                        guard let self = self, self.pendingLoginTransition else { return }
+                        self.pendingLoginTransition = false
+                        self.fadeOutSnapshotOverlay()
+                    }
+                    return
+                }
+                pendingLoginTransition = false
+            }
             if snapshotOverlay != nil, snapshotIsReload {
                 // Halaman baru selesai dimuat, tapi belum tentu
                 // sudah ter-render/berisi (data bisa menyusul
@@ -8658,6 +8704,13 @@ struct WebView: UIViewRepresentable {
         }
 
         private func handleHeaderMessage(_ body: [String: Any]) {
+            if (body["action"] as? String) == "haptic" {
+                DispatchQueue.main.async { [weak self] in
+                    self?.headerTapHaptic.impactOccurred()
+                    self?.headerTapHaptic.prepare()
+                }
+                return
+            }
             var state = NativeHeaderState()
             if let layoutRaw = body["layout"] as? String,
                let layout = NativeHeaderState.Layout(rawValue: layoutRaw) {
@@ -8701,7 +8754,9 @@ struct WebView: UIViewRepresentable {
                 self.onHeaderState(state)
                 if state.layout == .login && self.pendingLoginTransition {
                     self.pendingLoginTransition = false
-                    self.fadeOutSnapshotOverlay()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                        self?.fadeOutSnapshotOverlay()
+                    }
                 }
             }
         }
