@@ -1861,3 +1861,22 @@ SemogaMakmur/
   feedback (visibility, bukan display:none), jadi
   kecepatan dan keandalan overlay hasil scan berulang
   tidak berubah.
+
+## Perbaikan v1.1.95
+
+- **Apple Maps native dihilangkan, peta kembali ke peta
+  web aslinya.** Atas permintaan pengguna, overlay
+  `MKMapView` (v1.1.28 Leaflet/OpenStreetMap, v1.1.40
+  MapLibre/MapTiler Kunjungan) dicabut seluruhnya: file
+  `NativeMapOverlay.swift` dihapus, bridge JS peta native
+  tidak lagi disuntikkan, dan handler pesan `nativeMap`
+  dilepas. Modul kunjungan, trip kurir, dan modul peta
+  lain sekarang menampilkan peta webapp apa adanya —
+  Leaflet/OpenStreetMap dan MapLibre/MapTiler persis
+  seperti di PWA/browser, termasuk marker, rute, tombol
+  "Rute Kunjungan", serta kontrol zoom/lokasi bawaannya.
+  Tidak ada lagi tile/canvas web yang disembunyikan atau
+  sentuhan peta yang diteruskan lewat native. Fitur lain
+  (scanner, kamera foto, navbar, header, printer,
+  Face ID, geolocation) tidak berubah; thumbnail peta
+  watermark dropship juga tetap seperti sebelumnya.
