@@ -273,11 +273,10 @@ struct ContentView: View {
                     // saat popup web terbuka, navbar tetap tampil seperti PWA
                     // dan tinggi popup disesuaikan oleh CSS di WebView.swift.
                     .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .offset(y: bottomBarState.isVisible ? 0 : 110)
+                    // v1.1.102: navbar diam di tempat tanpa animasi geser naik-turun
+                    // agar saat buka/tutup kamera scanner terlihat mulus seperti biasa.
                     .opacity(bottomBarState.isVisible ? 1 : 0)
                     .allowsHitTesting(bottomBarState.isVisible)
-                    .animation(.easeOut(duration: 0.14),
-                               value: bottomBarState.isVisible)
                 }
 
                 if let loadError = loadError {
