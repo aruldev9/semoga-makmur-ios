@@ -145,9 +145,9 @@ struct NativeBottomBarView: View {
 
     private var labelSize: CGFloat {
         let longest = state.items.map { $0.label.count }.max() ?? 0
-        if state.items.count >= 7 || longest > 11 { return 10 }
-        if state.items.count >= 6 || longest > 8 { return 11.5 }
-        return 13
+        if state.items.count >= 7 || longest > 12 { return 11.5 }
+        if state.items.count >= 6 || longest > 9 { return 12.5 }
+        return 13.5
     }
 
     var body: some View {
@@ -257,9 +257,9 @@ struct NativeBottomBarView: View {
                     .font(.wmsFont(size: labelSize,
                                    weight: isActive(item) ? .bold : .semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.85)
                     .allowsTightening(true)
-                    .frame(height: 15)
+                    .frame(height: 16)
             }
             .foregroundColor(isActive(item) ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
