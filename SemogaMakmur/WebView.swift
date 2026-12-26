@@ -7885,49 +7885,6 @@ struct WebView: UIViewRepresentable {
             self.onThemeColor = onThemeColor
             self.onHeaderState = onHeaderState
             self.onBottomBarState = onBottomBarState
-            super.init()
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleKeyboardFrameChange(_:)),
-                name: UIResponder.keyboardWillChangeFrameNotification,
-                object: nil)
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleKeyboardWillHide(_:)),
-                name: UIResponder.keyboardWillHideNotification,
-                object: nil)
-        }
-
-        deinit {
-            NotificationCenter.default.removeObserver(self)
-        }
-
-        @objc private func handleKeyboardFrameChange(_ note: Notification) {
-            guard let webView = webView,
-                  let userInfo = note.userInfo,
-                  let endFrame = (userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else {
-                return
-            }
-            let duration = (userInfo[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
-            let curve = (userInfo[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue ?? 7
-            let endInWeb = webView.convert(endFrame, from: nil)
-            let overlap = max(0, webView.bounds.height - endInWeb.origin.y)
-            let kbHeight = overlap > 20 ? Int(overlap.rounded()) : 0
-            sendAiChatKeyboard(height: kbHeight, duration: duration, curve: curve)
-        }
-
-        @objc private func handleKeyboardWillHide(_ note: Notification) {
-            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
-            let curve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue ?? 7
-            sendAiChatKeyboard(height: 0, duration: duration, curve: curve)
-        }
-
-        private func sendAiChatKeyboard(height: Int, duration: Double, curve: Int) {
-            guard let webView = webView else { return }
-            let js = "if(window.__semogaSetAiChatKeyboard){window.__semogaSetAiChatKeyboard(\(height),\(duration),\(curve));}"
-            DispatchQueue.main.async {
-                webView.evaluateJavaScript(js, completionHandler: nil)
-            }
         }
 
         // MARK: - Navigasi
