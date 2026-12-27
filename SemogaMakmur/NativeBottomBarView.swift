@@ -328,6 +328,24 @@ private struct WebMatchedNavIcon: View {
         if label.contains("resi") || label.contains("cetak") || label.contains("print") || href.contains("shopee_resi") {
             return "resi"
         }
+        if label.contains("profil") || label.contains("profile") || label.contains("akun") || href.contains("users/profile") {
+            return "profile"
+        }
+        if label.contains("kunjungan") || label.contains("visit") || href.contains("sales_visits") {
+            return "visits"
+        }
+        if label.contains("barang") || label.contains("item") || href.contains("customer_item_check") {
+            return "items"
+        }
+        if label == "pos" || label.contains("kasir") || href.hasSuffix("/pos") || href.contains("/pos?") {
+            return "pos"
+        }
+        if label.contains("penjualan") || label.contains("jual") || href.hasSuffix("/sales") || href.contains("/sales?") {
+            return "sales"
+        }
+        if label.contains("rekap") || href.contains("shopee_rekap") {
+            return "rekap"
+        }
         return ""
     }
 
@@ -449,6 +467,127 @@ private struct WebMatchedNavIcon: View {
                 ctx.fill(body, with: .color(primary))
                 ctx.fill(botPaper, with: .color(accent))
                 ctx.fill(slit, with: .color(primary))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "profile":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let outer = Path(ellipseIn: CGRect(x: 2.5 * s, y: 2.5 * s, width: 19 * s, height: 19 * s))
+                let head = Path(ellipseIn: CGRect(x: 8.7 * s, y: 6.1 * s, width: 6.6 * s, height: 6.6 * s))
+                let shoulders = Path { p in
+                    p.move(to: CGPoint(x: 6.4 * s, y: 18.2 * s))
+                    p.addCurve(to: CGPoint(x: 12 * s, y: 14 * s), control1: CGPoint(x: 7.4 * s, y: 15.3 * s), control2: CGPoint(x: 9.5 * s, y: 14 * s))
+                    p.addCurve(to: CGPoint(x: 17.6 * s, y: 18.2 * s), control1: CGPoint(x: 14.5 * s, y: 14 * s), control2: CGPoint(x: 16.6 * s, y: 15.3 * s))
+                    p.addCurve(to: CGPoint(x: 12 * s, y: 20.4 * s), control1: CGPoint(x: 16.1 * s, y: 19.6 * s), control2: CGPoint(x: 14.2 * s, y: 20.4 * s))
+                    p.addCurve(to: CGPoint(x: 6.4 * s, y: 18.2 * s), control1: CGPoint(x: 9.8 * s, y: 20.4 * s), control2: CGPoint(x: 7.9 * s, y: 19.6 * s))
+                    p.closeSubpath()
+                }
+                ctx.fill(outer, with: .color(accent))
+                ctx.fill(head, with: .color(primary))
+                ctx.fill(shoulders, with: .color(primary))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "items":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let topFace = Path { p in
+                    p.move(to: CGPoint(x: 12 * s, y: 3 * s))
+                    p.addLine(to: CGPoint(x: 20.2 * s, y: 7.5 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 12 * s))
+                    p.addLine(to: CGPoint(x: 3.8 * s, y: 7.5 * s))
+                    p.closeSubpath()
+                }
+                let leftFace = Path { p in
+                    p.move(to: CGPoint(x: 3.8 * s, y: 7.5 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 12 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 21 * s))
+                    p.addLine(to: CGPoint(x: 3.8 * s, y: 16.5 * s))
+                    p.closeSubpath()
+                }
+                let rightFace = Path { p in
+                    p.move(to: CGPoint(x: 20.2 * s, y: 7.5 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 12 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 21 * s))
+                    p.addLine(to: CGPoint(x: 20.2 * s, y: 16.5 * s))
+                    p.closeSubpath()
+                }
+                ctx.fill(topFace, with: .color(accent))
+                ctx.fill(leftFace, with: .color(primary))
+                ctx.fill(rightFace, with: .color(primary.opacity(0.78)))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "visits":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let pin = Path { p in
+                    p.move(to: CGPoint(x: 12 * s, y: 21.2 * s))
+                    p.addCurve(to: CGPoint(x: 19 * s, y: 9.8 * s), control1: CGPoint(x: 12 * s, y: 21.2 * s), control2: CGPoint(x: 19 * s, y: 15.2 * s))
+                    p.addCurve(to: CGPoint(x: 12 * s, y: 2.8 * s), control1: CGPoint(x: 19 * s, y: 5.93 * s), control2: CGPoint(x: 15.87 * s, y: 2.8 * s))
+                    p.addCurve(to: CGPoint(x: 5 * s, y: 9.8 * s), control1: CGPoint(x: 8.13 * s, y: 2.8 * s), control2: CGPoint(x: 5 * s, y: 5.93 * s))
+                    p.addCurve(to: CGPoint(x: 12 * s, y: 21.2 * s), control1: CGPoint(x: 5 * s, y: 15.2 * s), control2: CGPoint(x: 12 * s, y: 21.2 * s))
+                    p.closeSubpath()
+                }
+                let hole = Path(ellipseIn: CGRect(x: 8.6 * s, y: 6.4 * s, width: 6.8 * s, height: 6.8 * s))
+                ctx.fill(pin, with: .color(primary))
+                ctx.fill(hole, with: .color(accent))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "pos":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let body = Path(roundedRect: CGRect(x: 4.5 * s, y: 3 * s, width: 15 * s, height: 18 * s), cornerRadius: 3.2 * s)
+                let screen = Path(roundedRect: CGRect(x: 7.5 * s, y: 6 * s, width: 9 * s, height: 4 * s), cornerRadius: 1.2 * s)
+                ctx.fill(body, with: .color(primary))
+                ctx.fill(screen, with: .color(accent))
+                let cols: [CGFloat] = [8.5, 12.0, 15.5]
+                let rows: [CGFloat] = [13.2, 16.8]
+                for r in rows {
+                    for (idx, c) in cols.enumerated() {
+                        let dot = Path(ellipseIn: CGRect(x: (c - 1.25) * s, y: (r - 1.25) * s, width: 2.5 * s, height: 2.5 * s))
+                        ctx.fill(dot, with: .color(idx == 2 ? accent : cut))
+                    }
+                }
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "sales":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let receipt = Path { p in
+                    p.move(to: CGPoint(x: 5 * s, y: 5.2 * s))
+                    p.addQuadCurve(to: CGPoint(x: 7 * s, y: 3 * s), control: CGPoint(x: 5 * s, y: 3 * s))
+                    p.addLine(to: CGPoint(x: 17 * s, y: 3 * s))
+                    p.addQuadCurve(to: CGPoint(x: 19 * s, y: 5.2 * s), control: CGPoint(x: 19 * s, y: 3 * s))
+                    p.addLine(to: CGPoint(x: 19 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 16.2 * s, y: 18.2 * s))
+                    p.addLine(to: CGPoint(x: 13.5 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 12 * s, y: 18.8 * s))
+                    p.addLine(to: CGPoint(x: 10.5 * s, y: 20 * s))
+                    p.addLine(to: CGPoint(x: 7.8 * s, y: 18.2 * s))
+                    p.addLine(to: CGPoint(x: 5 * s, y: 20 * s))
+                    p.closeSubpath()
+                }
+                let l1 = Path(roundedRect: CGRect(x: 8 * s, y: 7.5 * s, width: 8 * s, height: 2 * s), cornerRadius: 1 * s)
+                let l2 = Path(roundedRect: CGRect(x: 8 * s, y: 11.5 * s, width: 5.5 * s, height: 2 * s), cornerRadius: 1 * s)
+                let l3 = Path(roundedRect: CGRect(x: 8 * s, y: 15 * s, width: 3.5 * s, height: 1.8 * s), cornerRadius: 0.9 * s)
+                ctx.fill(receipt, with: .color(primary))
+                ctx.fill(l1, with: .color(accent))
+                ctx.fill(l2, with: .color(cut))
+                ctx.fill(l3, with: .color(accent))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "rekap":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let board = Path(roundedRect: CGRect(x: 4 * s, y: 4 * s, width: 16 * s, height: 17 * s), cornerRadius: 3 * s)
+                let clip = Path(roundedRect: CGRect(x: 7 * s, y: 2.2 * s, width: 10 * s, height: 4 * s), cornerRadius: 1.5 * s)
+                let l1 = Path(roundedRect: CGRect(x: 7.5 * s, y: 9 * s, width: 9 * s, height: 2 * s), cornerRadius: 1 * s)
+                let l2 = Path(roundedRect: CGRect(x: 7.5 * s, y: 13 * s, width: 6 * s, height: 2 * s), cornerRadius: 1 * s)
+                let dot = Path(ellipseIn: CGRect(x: 14.4 * s, y: 12.6 * s, width: 2.8 * s, height: 2.8 * s))
+                ctx.fill(board, with: .color(accent))
+                ctx.fill(clip, with: .color(primary))
+                ctx.fill(l1, with: .color(primary))
+                ctx.fill(l2, with: .color(primary))
+                ctx.fill(dot, with: .color(primary))
             }
             .frame(width: size + 2, height: size + 2)
         default:
