@@ -2594,7 +2594,7 @@ struct WebView: UIViewRepresentable {
         var candidates = document.querySelectorAll(
           '.modal, [role="dialog"], [class*="scanner" i], ' +
           '[id*="scanner" i], [class*="scan-modal" i], ' +
-          '[id*="scan-modal" i]');
+          '[id*="scan-modal" i], #videoPackingOverlay, .video-packing-overlay');
         for (var i = 0; i < candidates.length; i++) {
           if (isCctvElement(candidates[i])) { continue; }
           var text = candidates[i].textContent || '';
@@ -6669,7 +6669,7 @@ struct WebView: UIViewRepresentable {
         var candidates = document.querySelectorAll(
           '.modal, [role="dialog"], [class*="scanner" i], ' +
           '[id*="scanner" i], [class*="scan-modal" i], ' +
-          '[id*="scan-modal" i]');
+          '[id*="scan-modal" i], #videoPackingOverlay, .video-packing-overlay');
         var viewW = window.innerWidth || 390;
         var viewH = window.innerHeight || 844;
         for (var i = 0; i < candidates.length; i++) {
