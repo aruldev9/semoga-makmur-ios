@@ -43,9 +43,15 @@ final class NativeScannerViewController: UIViewController,
     /// tidak konsisten antar modul.
     private let successHaptic = UINotificationFeedbackGenerator()
 
+    private let topBar = UIView()
+    private let titleLabel = UILabel()
     private let aimFrameView = UIView()
+    private let laserLine = UIView()
+    private var laserAnimating = false
+    private let trackingBox = UIView()
     private let focusIndicatorView = UIView()
     private var pinchStartZoom: CGFloat = 1
+    private let hintPill = UIView()
     private let hintLabel = UILabel()
     private let feedbackBanner = UIView()
     private let feedbackIconView = UIImageView()
@@ -135,12 +141,21 @@ final class NativeScannerViewController: UIViewController,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
-        // Bingkai bidik: kotak di tengah, lebar 78% layar, rasio lebar.
+        // Bingkai bidik modern bergaya Video Packing: lebar 78%, sudut membulat bersih.
         let width = min(view.bounds.width * 0.78, 340)
-        let height = width * 0.72
+        let height = width * 0.86
         aimFrameView.frame = CGRect(x: (view.bounds.width - width) / 2,
-                                    y: (view.bounds.height - height) / 2 - 30,
+                                    y: (view.bounds.height - height) / 2 - 12,
                                     width: width, height: height)
+        if !laserAnimating && aimFrameView.bounds.height > 40 {
+            laserAnimating = true
+            let w = aimFrameView.bounds.width - 24
+            let h = aimFrameView.bounds.height
+            laserLine.frame = CGRect(x: 12, y: 18, width: w, height: 2.5)
+            UIView.animate(withDuration: 1.8, delay: 0, options: [.repeat, .autoreverse, .curveEaseInOut]) {
+                self.laserLine.frame = CGRect(x: 12, y: h - 20, width: w, height: 2.5)
+            }
+        }
         updateMetadataRectOfInterest()
     }
 
@@ -284,12 +299,29 @@ final class NativeScannerViewController: UIViewController,
     // MARK: - Antarmuka
 
     private func buildInterface() {
-        // Bingkai bidik.
-        aimFrameView.layer.borderColor = UIColor.systemGreen.cgColor
-        aimFrameView.layer.borderWidth = 3
-        aimFrameView.layer.cornerRadius = 16
+        // Kotak tracking kuning mengikuti barcode yang terdeteksi.
+        trackingBox.layer.borderColor = UIColor(red: 1.0, green: 0.84, blue: 0.0, alpha: 1.0).cgColor
+        trackingBox.layer.borderWidth = 3
+        trackingBox.layer.cornerRadius = 8
+        trackingBox.backgroundColor = UIColor(red: 1.0, green: 0.84, blue: 0.0, alpha: 0.14)
+        trackingBox.isUserInteractionEnabled = false
+        trackingBox.isHidden = true
+        view.addSubview(trackingBox)
+
+        // Bingkai bidik modern bergaya Video Packing (putih transparan + garis laser cyan).
+        aimFrameView.layer.borderColor = UIColor.white.withAlphaComponent(0.70).cgColor
+        aimFrameView.layer.borderWidth = 2
+        aimFrameView.layer.cornerRadius = 18
         aimFrameView.isUserInteractionEnabled = false
         view.addSubview(aimFrameView)
+
+        laserLine.backgroundColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.95)
+        laserLine.layer.cornerRadius = 1.25
+        laserLine.layer.shadowColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0).cgColor
+        laserLine.layer.shadowRadius = 6
+        laserLine.layer.shadowOpacity = 0.9
+        laserLine.layer.shadowOffset = .zero
+        aimFrameView.addSubview(laserLine)
 
         focusIndicatorView.layer.borderColor = UIColor.systemYellow.cgColor
         focusIndicatorView.layer.borderWidth = 2
@@ -298,21 +330,43 @@ final class NativeScannerViewController: UIViewController,
         focusIndicatorView.alpha = 0
         view.addSubview(focusIndicatorView)
 
+        // Top Bar modern gelap transparan (serasi dengan Video Packing).
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        topBar.backgroundColor = UIColor(white: 0.04, alpha: 0.88)
+        view.addSubview(topBar)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = "Scan Barcode"
+        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.textColor = .white
+        topBar.addSubview(titleLabel)
+
+        // Pill petunjuk bawah bergaya Video Packing.
+        hintPill.translatesAutoresizingMaskIntoConstraints = false
+        hintPill.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+        hintPill.layer.cornerRadius = 15
+        hintPill.layer.borderWidth = 1
+        hintPill.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        view.addSubview(hintPill)
+
         hintLabel.text = "Arahkan ke barcode / QR • ketuk untuk fokus"
-        hintLabel.textColor = UIColor.white.withAlphaComponent(0.92)
-        hintLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        hintLabel.textColor = UIColor.white.withAlphaComponent(0.95)
+        hintLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
         hintLabel.textAlignment = .center
         hintLabel.adjustsFontSizeToFitWidth = true
         hintLabel.minimumScaleFactor = 0.8
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(hintLabel)
+        hintPill.addSubview(hintLabel)
 
-        // Tombol tutup (kiri atas).
-        let closeButton = makeRoundButton(systemName: "xmark",
-                                          accessibilityLabel: "Tutup scanner")
+        // Tombol tutup (kanan atas, merah bersih seperti Video Packing).
+        let closeButton = UIButton(type: .system)
+        closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
+        closeButton.tintColor = UIColor(red: 0.97, green: 0.44, blue: 0.44, alpha: 1.0)
+        closeButton.accessibilityLabel = "Tutup scanner"
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
         // Bereaksi saat DISENTUH (v1.1.71), bukan saat jari diangkat.
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchDown)
-        view.addSubview(closeButton)
+        topBar.addSubview(closeButton)
 
         // Overlay feedback hasil scan di tengah kamera
         // (v1.1.85, diperbesar v1.1.89): bentuknya seperti
@@ -363,37 +417,48 @@ final class NativeScannerViewController: UIViewController,
             textStack.bottomAnchor.constraint(equalTo: feedbackBanner.bottomAnchor, constant: -18)
         ])
 
-        // Tombol senter (kanan atas).
+        // Tombol senter (di dalam top bar, kiri dari tombol X).
         torchButton.setImage(UIImage(systemName: "bolt.slash.fill"), for: .normal)
         torchButton.tintColor = .white
-        torchButton.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-        torchButton.layer.cornerRadius = 24
         torchButton.accessibilityLabel = "Senter"
         torchButton.translatesAutoresizingMaskIntoConstraints = false
         torchButton.addTarget(self, action: #selector(torchTapped), for: .touchDown)
-        view.addSubview(torchButton)
+        topBar.addSubview(torchButton)
 
         NSLayoutConstraint.activate([
-            closeButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            closeButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            closeButton.widthAnchor.constraint(equalToConstant: 48),
-            closeButton.heightAnchor.constraint(equalToConstant: 48),
+            topBar.topAnchor.constraint(equalTo: view.topAnchor),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 48),
 
-            torchButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            torchButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            torchButton.widthAnchor.constraint(equalToConstant: 48),
-            torchButton.heightAnchor.constraint(equalToConstant: 48),
+            titleLabel.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 16),
+            titleLabel.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -13),
+
+            closeButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -10),
+            closeButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 38),
+            closeButton.heightAnchor.constraint(equalToConstant: 38),
+
+            torchButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -6),
+            torchButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            torchButton.widthAnchor.constraint(equalToConstant: 38),
+            torchButton.heightAnchor.constraint(equalToConstant: 38),
 
             feedbackBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            feedbackBanner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -30),
+            feedbackBanner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -20),
             feedbackBanner.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 28),
             feedbackBanner.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -28),
             feedbackBanner.widthAnchor.constraint(lessThanOrEqualToConstant: 340),
 
-            hintLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            hintLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -48),
-            hintLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-            hintLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24)
+            hintPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            hintPill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -34),
+            hintPill.heightAnchor.constraint(equalToConstant: 30),
+            hintPill.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+            hintPill.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
+
+            hintLabel.leadingAnchor.constraint(equalTo: hintPill.leadingAnchor, constant: 14),
+            hintLabel.trailingAnchor.constraint(equalTo: hintPill.trailingAnchor, constant: -14),
+            hintLabel.centerYAnchor.constraint(equalTo: hintPill.centerYAnchor)
         ])
 
         buildDeniedView()
@@ -486,13 +551,11 @@ final class NativeScannerViewController: UIViewController,
     private func showDenied() {
         deniedView.isHidden = false
         aimFrameView.isHidden = true
-        hintLabel.isHidden = true
+        hintPill.isHidden = true
+        trackingBox.isHidden = true
         torchButton.isHidden = true
         view.bringSubviewToFront(deniedView)
-        // Tombol tutup harus tetap bisa ditekan di atas tampilan penolakan.
-        for subview in view.subviews where subview is UIButton && subview != torchButton {
-            view.bringSubviewToFront(subview)
-        }
+        view.bringSubviewToFront(topBar)
     }
 
     private func configureAndStartSession() {
@@ -715,7 +778,19 @@ final class NativeScannerViewController: UIViewController,
             if continuousMode && continuousAbsentSince == nil {
                 continuousAbsentSince = Date()
             }
+            DispatchQueue.main.async { [weak self] in
+                self?.trackingBox.isHidden = true
+            }
             return
+        }
+        if let preview = previewLayer,
+           let transformed = preview.transformedMetadataObject(for: object) {
+            let boxFrame = transformed.bounds.insetBy(dx: -4, dy: -4)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, !self.finished else { return }
+                self.trackingBox.frame = boxFrame
+                self.trackingBox.isHidden = false
+            }
         }
         if continuousMode {
             let now = Date()

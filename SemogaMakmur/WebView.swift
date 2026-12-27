@@ -8688,8 +8688,8 @@ struct WebView: UIViewRepresentable {
                     let vc = NativeVideoPackingViewController()
                     vc.config = NativeVideoPackingViewController.Config(
                         packerName: packerName,
-                        lookupURL: lookupURL,
-                        uploadURL: uploadURL,
+                        lookupURL: Self.resolveAbsoluteURL(lookupURL, base: webView.url),
+                        uploadURL: Self.resolveAbsoluteURL(uploadURL, base: webView.url),
                         csrfName: csrfName,
                         csrfHash: csrfHash,
                         cookies: cookies
@@ -8728,6 +8728,21 @@ struct WebView: UIViewRepresentable {
                     presenter.present(vc, animated: true)
                 }
             }
+        }
+
+        private static func resolveAbsoluteURL(_ raw: String, base: URL?) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+                return trimmed
+            }
+            if trimmed.hasPrefix("//") {
+                let scheme = base?.scheme ?? "https"
+                return "\(scheme):\(trimmed)"
+            }
+            if let base = base, let resolved = URL(string: trimmed, relativeTo: base)?.absoluteURL {
+                return resolved.absoluteString
+            }
+            return trimmed
         }
 
         private func evaluateScannerJS(_ script: String) {
