@@ -7803,6 +7803,7 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Scanner native
         private var scannerPresented = false
+        private var lastNativeMediaDismissAt: TimeInterval = 0
         /// Generator denyutan ketukan tombol scan. Ditahan sebagai
         /// properti dan disiapkan (prepare) supaya denyutannya
         /// benar-benar terasa; generator sesaat yang langsung
@@ -8469,6 +8470,7 @@ struct WebView: UIViewRepresentable {
                 guard let self = self else { return }
                 self.scannerPresented = false
                 self.presentedScanner = nil
+                self.lastNativeMediaDismissAt = Date().timeIntervalSince1970
                 // Kembalikan navbar seketika bersamaan dengan hasil scan (v1.1.101).
                 self.lastBottomBarState.scannerOpen = false
                 self.lastBottomBarState.keyboardOpen = false
@@ -8487,6 +8489,7 @@ struct WebView: UIViewRepresentable {
                 guard let self = self else { return }
                 self.scannerPresented = false
                 self.presentedScanner = nil
+                self.lastNativeMediaDismissAt = Date().timeIntervalSince1970
                 self.lastBottomBarState.scannerOpen = false
                 self.lastBottomBarState.keyboardOpen = false
                 DispatchQueue.main.async { [weak self] in
@@ -8626,19 +8629,33 @@ struct WebView: UIViewRepresentable {
             camera.onPhoto = { [weak self] dataURL in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
+                self.lastNativeMediaDismissAt = Date().timeIntervalSince1970
+                self.lastBottomBarState.scannerOpen = false
+                self.lastBottomBarState.keyboardOpen = false
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.onBottomBarState(self.lastBottomBarState)
+                }
                 // Data URL base64 aman sebagai literal JS;
                 // JSONSerialization menyalin multi-MB (v1.1.71).
                 let literal = "\"" + dataURL + "\""
                 if isDropship {
-                    self.evaluateScannerJS("window.__semogaDropshipPhotoResult && window.__semogaDropshipPhotoResult(\(literal));")
+                    self.evaluateScannerJS("window.__semogaDropshipPhotoResult && window.__semogaDropshipPhotoResult(\(literal)); window.__semogaForceBottomBarDetect && window.__semogaForceBottomBarDetect();")
                 } else {
-                    self.evaluateScannerJS("window.__semogaPhotoResult && window.__semogaPhotoResult(\(literal));")
+                    self.evaluateScannerJS("window.__semogaPhotoResult && window.__semogaPhotoResult(\(literal)); window.__semogaForceBottomBarDetect && window.__semogaForceBottomBarDetect();")
                 }
             }
             camera.onCancel = { [weak self] in
                 guard let self = self else { return }
                 self.photoCameraPresented = false
-                self.evaluateScannerJS(cancelJS)
+                self.lastNativeMediaDismissAt = Date().timeIntervalSince1970
+                self.lastBottomBarState.scannerOpen = false
+                self.lastBottomBarState.keyboardOpen = false
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.onBottomBarState(self.lastBottomBarState)
+                }
+                self.evaluateScannerJS(cancelJS + " window.__semogaForceBottomBarDetect && window.__semogaForceBottomBarDetect();")
             }
             // Tanpa animasi, sama seperti scanner (v1.1.3).
             top.present(camera, animated: false)
@@ -8818,8 +8835,18 @@ struct WebView: UIViewRepresentable {
             }
             state.keyboardOpen =
                 (body["keyboardOpen"] as? NSNumber)?.boolValue ?? false
-            state.scannerOpen =
+            let reportedScannerOpen =
                 (body["scannerOpen"] as? NSNumber)?.boolValue ?? false
+            // v1.1.109: scanner/kamera native sudah full-screen (.fullScreen),
+            // jadi navbar bawah tidak perlu disembunyikan/kedip saat kamera
+            // dibuka maupun selama masa cleanup singkat sesudah ditutup.
+            let recentlyDismissedNativeMedia =
+                (Date().timeIntervalSince1970 - lastNativeMediaDismissAt) < 0.8
+            if scannerPresented || photoCameraPresented || recentlyDismissedNativeMedia {
+                state.scannerOpen = false
+            } else {
+                state.scannerOpen = reportedScannerOpen
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.lastBottomBarState = state
