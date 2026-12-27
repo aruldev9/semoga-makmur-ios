@@ -146,6 +146,7 @@ struct WebView: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "scanner")
         userContentController.add(context.coordinator, name: "photoCamera")
         userContentController.add(context.coordinator, name: "videoPacking")
+        userContentController.add(context.coordinator, name: "sound")
         userContentController.add(context.coordinator, name: "theme")
         userContentController.add(context.coordinator, name: "header")
         userContentController.add(context.coordinator, name: "bottomBar")
@@ -8730,6 +8731,36 @@ struct WebView: UIViewRepresentable {
             }
         }
 
+        // MARK: - Suara Notifikasi Native (v1.1.113)
+
+        private func handleSoundMessage(_ body: [String: Any]) {
+            let action = (body["action"] as? String) ?? ""
+            switch action {
+            case "getSettings":
+                let settings = NativeSoundManager.shared.currentSettings()
+                if let data = try? JSONSerialization.data(withJSONObject: settings),
+                   let json = String(data: data, encoding: .utf8) {
+                    evaluateScannerJS("window.__semogaSoundSettings && window.__semogaSoundSettings(\(json));")
+                }
+            case "setSettings":
+                let enabled = body["enabled"] as? Bool
+                let tone = body["tone"] as? String
+                NativeSoundManager.shared.updateSettings(enabled: enabled, tone: tone)
+                let settings = NativeSoundManager.shared.currentSettings()
+                if let data = try? JSONSerialization.data(withJSONObject: settings),
+                   let json = String(data: data, encoding: .utf8) {
+                    evaluateScannerJS("window.__semogaSoundSettings && window.__semogaSoundSettings(\(json));")
+                }
+            case "preview":
+                let tone = (body["tone"] as? String) ?? NativeSoundManager.shared.selectedTone
+                NativeSoundManager.shared.play(tone: tone)
+            case "play":
+                NativeSoundManager.shared.playActive()
+            default:
+                break
+            }
+        }
+
         private static func resolveAbsoluteURL(_ raw: String, base: URL?) -> String {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
@@ -9070,6 +9101,10 @@ struct WebView: UIViewRepresentable {
             }
             if message.name == "videoPacking" {
                 handleVideoPackingMessage(message.body as? [String: Any] ?? [:])
+                return
+            }
+            if message.name == "sound" {
+                handleSoundMessage(message.body as? [String: Any] ?? [:])
                 return
             }
             if message.name == "header" {
