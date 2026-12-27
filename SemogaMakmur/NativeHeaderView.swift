@@ -104,16 +104,44 @@ struct NativeHeaderView: View {
         .frame(height: 58)
         .frame(maxWidth: .infinity)
         .background(Color(backgroundColor))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(isDarkBackground ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
-                .frame(height: 0.5)
-        }
+        // Tanpa garis bawah agar header menyatu (seamless blend)
+        // dengan latar belakang halaman (v1.1.110).
         // Transisi antar halaman mulus (v1.1.50): judul/aksi
         // berganti dengan fade singkat, warna latar mengikuti
         // animasi strip di ContentView, tidak kedip/patah.
         .animation(.easeInOut(duration: 0.25), value: state)
         .animation(.easeInOut(duration: 0.28), value: backgroundColor)
+    }
+
+    private var circleButtonFill: Color {
+        isDarkBackground
+            ? Color.white.opacity(0.08)
+            : Color.white
+    }
+
+    private var circleButtonStroke: Color {
+        isDarkBackground
+            ? Color.white.opacity(0.10)
+            : Color.black.opacity(0.06)
+    }
+
+    private var circleButtonShadow: Color {
+        isDarkBackground
+            ? Color.black.opacity(0.28)
+            : Color.black.opacity(0.06)
+    }
+
+    @ViewBuilder
+    private func headerCircleButton<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(width: 38, height: 38)
+            .background(
+                Circle()
+                    .fill(circleButtonFill)
+                    .overlay(Circle().stroke(circleButtonStroke, lineWidth: 0.75))
+                    .shadow(color: circleButtonShadow, radius: 6, x: 0, y: 2)
+            )
+            .contentShape(Circle())
     }
 
     /// Header mobile native: kembali/menu kiri, judul +
@@ -134,12 +162,12 @@ struct NativeHeaderView: View {
                     triggerTapHaptic()
                     onTapAction(state.leadingActionId)
                 } label: {
-                    Image(systemName: state.leadingAction == "back"
-                          ? "chevron.left" : "line.3.horizontal")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(primaryTextColor)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
+                    headerCircleButton {
+                        Image(systemName: state.leadingAction == "back"
+                              ? "chevron.left" : "line.3.horizontal")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(primaryTextColor)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(state.leadingAction == "back"
@@ -169,23 +197,23 @@ struct NativeHeaderView: View {
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         if action.icon == "avatar" {
-                            avatarView.frame(width: 36, height: 36)
+                            avatarView.frame(width: 38, height: 38)
                         } else {
-                            Image(systemName: action.icon)
-                                .font(.system(size: 20, weight: .regular))
-                                .foregroundColor(primaryTextColor)
-                                .frame(width: 40, height: 40)
+                            headerCircleButton {
+                                Image(systemName: action.icon)
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundColor(primaryTextColor)
+                            }
                         }
                         if action.badge {
                             Circle()
-                                .fill(Color.red)
+                                .fill(Color(red: 25 / 255, green: 119 / 255, blue: 242 / 255))
                                 .frame(width: 9, height: 9)
-                                .overlay(Circle().stroke(
-                                    Color(backgroundColor), lineWidth: 1.5))
-                                .offset(x: -6, y: 6)
+                                .overlay(Circle().stroke(circleButtonFill, lineWidth: 1.5))
+                                .offset(x: -1, y: 1)
                         }
                     }
-                    .contentShape(Rectangle())
+                    .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(action.label)
@@ -232,21 +260,22 @@ struct NativeHeaderView: View {
                 onTapBell()
             } label: {
                 ZStack(alignment: .topTrailing) {
-                    Image(systemName: "bell")
-                        .font(.system(size: 20, weight: .regular))
-                        .foregroundColor(primaryTextColor)
-                        .frame(width: 40, height: 40)
+                    headerCircleButton {
+                        Image(systemName: "bell")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundColor(primaryTextColor)
+                    }
                     if state.bellHasIndicator {
                         Circle()
-                            .fill(Color.red)
+                            .fill(Color(red: 25 / 255, green: 119 / 255, blue: 242 / 255))
                             .frame(width: 9, height: 9)
                             .overlay(
-                                Circle().stroke(Color(backgroundColor), lineWidth: 1.5)
+                                Circle().stroke(circleButtonFill, lineWidth: 1.5)
                             )
-                            .offset(x: -6, y: 6)
+                            .offset(x: -1, y: 1)
                     }
                 }
-                .contentShape(Rectangle())
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Notifikasi")
