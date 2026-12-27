@@ -145,6 +145,7 @@ struct WebView: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "geolocation")
         userContentController.add(context.coordinator, name: "scanner")
         userContentController.add(context.coordinator, name: "photoCamera")
+        userContentController.add(context.coordinator, name: "videoPacking")
         userContentController.add(context.coordinator, name: "theme")
         userContentController.add(context.coordinator, name: "header")
         userContentController.add(context.coordinator, name: "bottomBar")
@@ -7816,6 +7817,7 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Kamera foto native
         private var photoCameraPresented = false
+        private var videoPackingPresented = false
         private var didWarmCameraDaemon = false
         private var pendingLoginTransition = false
         private var lastBottomBarState = NativeBottomBarState()
@@ -8661,6 +8663,73 @@ struct WebView: UIViewRepresentable {
             top.present(camera, animated: false)
         }
 
+        // MARK: - Kamera CCTV Video Packing Native (v1.1.111)
+
+        private func handleVideoPackingMessage(_ body: [String: Any]) {
+            guard !videoPackingPresented, !photoCameraPresented, !scannerPresented else { return }
+            guard let webView = webView,
+                  let presenter = topViewController() else { return }
+            guard let lookupURL = body["lookupURL"] as? String,
+                  let uploadURL = body["uploadURL"] as? String else { return }
+            let packerName = (body["packerName"] as? String) ?? "Admin"
+            let csrfName = (body["csrfName"] as? String) ?? ""
+            let csrfHash = (body["csrfHash"] as? String) ?? ""
+
+            videoPackingPresented = true
+            lastBottomBarState.scannerOpen = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.onBottomBarState(self.lastBottomBarState)
+            }
+
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self = self else { return }
+                DispatchQueue.main.async {
+                    let vc = NativeVideoPackingViewController()
+                    vc.config = NativeVideoPackingViewController.Config(
+                        packerName: packerName,
+                        lookupURL: lookupURL,
+                        uploadURL: uploadURL,
+                        csrfName: csrfName,
+                        csrfHash: csrfHash,
+                        cookies: cookies
+                    )
+                    vc.modalPresentationStyle = .fullScreen
+                    vc.onClose = { [weak self] in
+                        guard let self = self else { return }
+                        self.videoPackingPresented = false
+                        self.lastNativeMediaDismissAt = Date().timeIntervalSince1970
+                        self.lastBottomBarState.scannerOpen = false
+                        self.lastBottomBarState.keyboardOpen = false
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self else { return }
+                            self.onBottomBarState(self.lastBottomBarState)
+                        }
+                        self.evaluateScannerJS("window.__semogaForceBottomBarDetect && window.__semogaForceBottomBarDetect();")
+                    }
+                    vc.onOpenHistory = { [weak self] in
+                        guard let self = self else { return }
+                        self.videoPackingPresented = false
+                        self.lastNativeMediaDismissAt = Date().timeIntervalSince1970
+                        self.lastBottomBarState.scannerOpen = false
+                        self.lastBottomBarState.keyboardOpen = false
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self else { return }
+                            self.onBottomBarState(self.lastBottomBarState)
+                        }
+                        self.evaluateScannerJS("if (typeof openVpHistory === 'function') openVpHistory(); window.__semogaForceBottomBarDetect && window.__semogaForceBottomBarDetect();")
+                    }
+                    vc.onUploadEvent = { [weak self] event in
+                        guard let self = self,
+                              let data = try? JSONSerialization.data(withJSONObject: event),
+                              let json = String(data: data, encoding: .utf8) else { return }
+                        self.evaluateScannerJS("window.__semogaVideoPackingEvent && window.__semogaVideoPackingEvent(\(json));")
+                    }
+                    presenter.present(vc, animated: true)
+                }
+            }
+        }
+
         private func evaluateScannerJS(_ script: String) {
             // Sudah di main: evaluasi SEKETIKA (v1.1.71), jangan
             // antre satu putaran runloop lagi.
@@ -8842,7 +8911,7 @@ struct WebView: UIViewRepresentable {
             // dibuka maupun selama masa cleanup singkat sesudah ditutup.
             let recentlyDismissedNativeMedia =
                 (Date().timeIntervalSince1970 - lastNativeMediaDismissAt) < 0.8
-            if scannerPresented || photoCameraPresented || recentlyDismissedNativeMedia {
+            if scannerPresented || photoCameraPresented || videoPackingPresented || recentlyDismissedNativeMedia {
                 state.scannerOpen = false
             } else {
                 state.scannerOpen = reportedScannerOpen
@@ -8982,6 +9051,10 @@ struct WebView: UIViewRepresentable {
             }
             if message.name == "photoCamera" {
                 handlePhotoCameraMessage(message.body as? [String: Any] ?? [:])
+                return
+            }
+            if message.name == "videoPacking" {
+                handleVideoPackingMessage(message.body as? [String: Any] ?? [:])
                 return
             }
             if message.name == "header" {
