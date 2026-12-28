@@ -7983,7 +7983,7 @@ struct WebView: UIViewRepresentable {
                     shouldSnapshotNextNavigation = false
                     // Sembunyikan header & bottom bar native seketika saat menuju login/auth
                     // agar tidak pernah tertinggal menggantung di atas layar putih saat sesi habis.
-                    lastBottomBarState.visible = false
+                    lastBottomBarState.hasNav = false
                     lastBottomBarState.scannerOpen = false
                     DispatchQueue.main.async { [weak self] in
                         guard let self = self else { return }
@@ -8068,7 +8068,7 @@ struct WebView: UIViewRepresentable {
                 if isAuthRoute {
                     // Pastikan navbar native tertutup & lepas snapshot cepat (0.35s fallback)
                     // agar transisi sesi habis -> login tidak pernah stuck blank putih.
-                    lastBottomBarState.visible = false
+                    lastBottomBarState.hasNav = false
                     lastBottomBarState.scannerOpen = false
                     DispatchQueue.main.async { [weak self] in
                         guard let self = self else { return }
