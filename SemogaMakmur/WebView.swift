@@ -6465,7 +6465,7 @@ struct WebView: UIViewRepresentable {
           'square.grid.2x2', 'square.grid.2x2.fill'],
         [['heart', 'favorit'], 'heart', 'heart.fill'],
         [['star', 'bintang'], 'star', 'star.fill'],
-        [['quotation', 'purchase-order', 'po'], 'doc.text',
+        [['quotation', 'purchase-order', 'po', 'penawaran'], 'doc.text',
           'doc.text.fill'],
         [['file', 'dokumen', 'document', 'doc'], 'doc.text',
           'doc.text.fill'],
