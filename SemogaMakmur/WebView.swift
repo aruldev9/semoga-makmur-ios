@@ -7981,6 +7981,14 @@ struct WebView: UIViewRepresentable {
                     || path.contains("lockscreen") {
                     pendingLoginTransition = true
                     shouldSnapshotNextNavigation = false
+                    // Sembunyikan header & bottom bar native seketika saat menuju login/auth
+                    // agar tidak pernah tertinggal menggantung di atas layar putih saat sesi habis.
+                    lastBottomBarState.visible = false
+                    lastBottomBarState.scannerOpen = false
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self else { return }
+                        self.onBottomBarState(self.lastBottomBarState)
+                    }
                     showSnapshotOverlay(of: webView, isReload: false)
                 }
             }
@@ -8058,9 +8066,15 @@ struct WebView: UIViewRepresentable {
                     || path.contains("/pin") || path.contains("pin_lock")
                     || path.contains("lockscreen")
                 if isAuthRoute {
-                    // Tahan snapshot sampai handleHeaderMessage(.login) menutup header & navbar
-                    // dengan bersih (fallback 1,5 detik agar tidak pernah macet).
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    // Pastikan navbar native tertutup & lepas snapshot cepat (0.35s fallback)
+                    // agar transisi sesi habis -> login tidak pernah stuck blank putih.
+                    lastBottomBarState.visible = false
+                    lastBottomBarState.scannerOpen = false
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self else { return }
+                        self.onBottomBarState(self.lastBottomBarState)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                         guard let self = self, self.pendingLoginTransition else { return }
                         self.pendingLoginTransition = false
                         self.fadeOutSnapshotOverlay()
