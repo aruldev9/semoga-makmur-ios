@@ -6911,21 +6911,28 @@ struct WebView: UIViewRepresentable {
           'html.semoga-native-bottom-bar ' +
           '[data-semoga-native-empty-spacer] {' +
           'display:none !important;}' +
-          // Tinggi popup pas di antara header & navbar native (v1.1.73):
-          // .mob-popup-layer selalu diberi padding-bottom 92px saat navbar
-          // native tampil, dan kartu di dalamnya memakai height/max-height 100%
-          // terhadap kotak isi .mob-popup-layer sehingga mustahil menabrak
-          // navbar (apa pun tinggi header atasnya).
-          'html.semoga-native-bottom-bar body .mob-popup-layer {' +
+          // Tinggi popup pas di antara header & navbar native (v1.1.73+):
+          // Variabel --mob-popup-top / --mob-popup-bottom ikut disetel agar
+          // semua popup termasuk #imageViewer, #trip_proof_lightbox, dan
+          // .photo-lightbox tidak terpotong navbar kapsul (84pt + 8pt gap = 92px).
+          'html.semoga-native-header {--mob-popup-top:0px;}' +
+          'html.semoga-native-bottom-bar:not(.semoga-keyboard-open) {--mob-popup-bottom:86px;}' +
+          'html.semoga-native-bottom-bar body .mob-popup-layer,' +
+          'html.semoga-native-bottom-bar body #imageViewer,' +
+          'html.semoga-native-bottom-bar body #trip_proof_lightbox,' +
+          'html.semoga-native-bottom-bar body .photo-lightbox {' +
           'padding-bottom:92px !important;}' +
-          'html.semoga-native-bottom-bar.semoga-native-header body .mob-popup-layer {' +
-          'padding-top:10px !important;padding-bottom:92px !important;}' +
+          'html.semoga-native-bottom-bar.semoga-native-header body .mob-popup-layer,' +
+          'html.semoga-native-bottom-bar.semoga-native-header body #imageViewer,' +
+          'html.semoga-native-bottom-bar.semoga-native-header body #trip_proof_lightbox,' +
+          'html.semoga-native-bottom-bar.semoga-native-header body .photo-lightbox {' +
+          'padding-top:6px !important;padding-bottom:92px !important;}' +
           'html.semoga-native-bottom-bar body .mob-popup-card {' +
           'max-height:100% !important;}' +
           'html.semoga-native-bottom-bar body .gd-preview-card {' +
           'height:100% !important;max-height:100% !important;}' +
           'html.semoga-native-bottom-bar body #gd_step_preview:not(.mob-popup-layer) {' +
-          'padding:10px 10px 92px 10px !important;box-sizing:border-box !important;}' +
+          'padding:6px 10px 92px 10px !important;box-sizing:border-box !important;}' +
           'html.semoga-native-bottom-bar body .modal.show,' +
           'html.semoga-native-bottom-bar body .modal.in {' +
           'padding-bottom:92px !important;}' +
