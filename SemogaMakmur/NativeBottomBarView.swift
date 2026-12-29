@@ -331,6 +331,9 @@ private struct WebMatchedNavIcon: View {
         if label.contains("profil") || label.contains("profile") || label.contains("akun") || href.contains("users/profile") {
             return "profile"
         }
+        if label.contains("penawaran") || href.contains("quotation") {
+            return "quotation"
+        }
         if label.contains("kunjungan") || label.contains("visit") || href.contains("sales_visits") {
             return "visits"
         }
@@ -570,6 +573,19 @@ private struct WebMatchedNavIcon: View {
                 let l2 = Path(roundedRect: CGRect(x: 8 * s, y: 11.5 * s, width: 5.5 * s, height: 2 * s), cornerRadius: 1 * s)
                 let l3 = Path(roundedRect: CGRect(x: 8 * s, y: 15 * s, width: 3.5 * s, height: 1.8 * s), cornerRadius: 0.9 * s)
                 ctx.fill(receipt, with: .color(primary))
+                ctx.fill(l1, with: .color(accent))
+                ctx.fill(l2, with: .color(cut))
+                ctx.fill(l3, with: .color(accent))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "quotation":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let doc = Path(roundedRect: CGRect(x: 5 * s, y: 3.5 * s, width: 14 * s, height: 17 * s), cornerRadius: 2.5 * s)
+                let l1 = Path(roundedRect: CGRect(x: 8.5 * s, y: 7.5 * s, width: 7 * s, height: 2 * s), cornerRadius: 1 * s)
+                let l2 = Path(roundedRect: CGRect(x: 8.5 * s, y: 11.5 * s, width: 7 * s, height: 2 * s), cornerRadius: 1 * s)
+                let l3 = Path(roundedRect: CGRect(x: 8.5 * s, y: 15.5 * s, width: 4.5 * s, height: 2 * s), cornerRadius: 1 * s)
+                ctx.fill(doc, with: .color(primary))
                 ctx.fill(l1, with: .color(accent))
                 ctx.fill(l2, with: .color(cut))
                 ctx.fill(l3, with: .color(accent))
