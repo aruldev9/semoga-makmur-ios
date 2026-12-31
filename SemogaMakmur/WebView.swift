@@ -8926,6 +8926,12 @@ struct WebView: UIViewRepresentable {
                 if let wv = self.webView {
                     wv.scrollView.isScrollEnabled = !isLogin
                     wv.scrollView.bounces = !isLogin
+                    wv.isOpaque = !isLogin
+                    if isLogin {
+                        wv.backgroundColor = .clear
+                        wv.underPageBackgroundColor = .clear
+                        wv.scrollView.backgroundColor = .clear
+                    }
                     if isLogin && wv.scrollView.contentOffset != .zero {
                         wv.scrollView.setContentOffset(.zero, animated: false)
                     }

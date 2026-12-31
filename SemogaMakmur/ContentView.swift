@@ -149,8 +149,18 @@ struct ContentView: View {
             // Latar netral full-screen, termasuk area status bar/notch di atas
             // webview, supaya tidak ada garis/kontras aneh dan ikon status bar
             // tetap terbaca di mode terang maupun gelap.
-            Color(stripColor)
+            if headerState.layout == .login {
+                VStack(spacing: 0) {
+                    Color(red: 0x01 / 255, green: 0x68 / 255, blue: 0xCF / 255)
+                    (isDark
+                        ? Color(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255)
+                        : Color.white)
+                }
                 .ignoresSafeArea()
+            } else {
+                Color(stripColor)
+                    .ignoresSafeArea()
+            }
 
             if settings.hasConfiguredServer, let url = settings.serverURL {
                 VStack(spacing: 0) {
