@@ -188,7 +188,7 @@ struct ContentView: View {
                             onLoadSuccess: {
                                 loadError = nil
                             },
-                            themeColor: stripColor,
+                            themeColor: headerState.layout == .login ? .clear : stripColor,
                             interfaceIsDark: webInterfaceIsDark,
                             onThemeColor: { dark, backdrop, header,
                                             preference in

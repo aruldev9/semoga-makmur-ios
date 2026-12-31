@@ -282,12 +282,14 @@ struct WebView: UIViewRepresentable {
         // updateUIView terpanggil tiap alpha backdrop berubah
         // selama fade sheet; jangan sentuh layer webview bila
         // warnanya sama (v1.1.53).
-        if webView.backgroundColor == color &&
+        let wantOpaque = (color != .clear)
+        if webView.isOpaque == wantOpaque &&
+            webView.backgroundColor == color &&
             webView.underPageBackgroundColor == color &&
             webView.scrollView.backgroundColor == color {
             return
         }
-        webView.isOpaque = true
+        webView.isOpaque = wantOpaque
         webView.backgroundColor = color
         webView.underPageBackgroundColor = color
         webView.scrollView.backgroundColor = color
