@@ -145,9 +145,9 @@ struct NativeBottomBarView: View {
 
     private var labelSize: CGFloat {
         let longest = state.items.map { $0.label.count }.max() ?? 0
-        if state.items.count >= 7 || longest > 12 { return 12 }
-        if state.items.count >= 6 || longest > 9 { return 13 }
-        return 14
+        if state.items.count >= 7 || longest > 12 { return 11.5 }
+        if state.items.count >= 6 || longest > 9 { return 12 }
+        return 12.5
     }
 
     var body: some View {
@@ -227,13 +227,13 @@ struct NativeBottomBarView: View {
         } label: {
             // Ikon (24) + jarak 2 + label (13) = 39, tepat di
             // tengah pill 50 dengan ruang sama atas dan bawah.
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 WebMatchedNavIcon(
                     item: item,
                     isActive: isActive(item),
                     isDark: isDark,
                     size: iconSize)
-                    .frame(width: 58, height: 34)
+                    .frame(width: 56, height: 32)
                     .background {
                         if isActive(item) {
                             Capsule(style: .continuous)
@@ -259,7 +259,7 @@ struct NativeBottomBarView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                     .allowsTightening(true)
-                    .frame(height: 17)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundColor(isActive(item) ? activeColor : inactiveColor)
             .frame(maxWidth: .infinity)
@@ -345,6 +345,9 @@ private struct WebMatchedNavIcon: View {
         }
         if label.contains("penjualan") || label.contains("jual") || href.hasSuffix("/sales") || href.contains("/sales?") {
             return "sales"
+        }
+        if label.contains("tagihan") || label.contains("piutang") || href.contains("customer_due") {
+            return "tagihan"
         }
         if label.contains("rekap") || href.contains("shopee_rekap") {
             return "rekap"
@@ -589,6 +592,27 @@ private struct WebMatchedNavIcon: View {
                 ctx.fill(l1, with: .color(accent))
                 ctx.fill(l2, with: .color(cut))
                 ctx.fill(l3, with: .color(accent))
+            }
+            .frame(width: size + 2, height: size + 2)
+        case "tagihan":
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height) / 24.0
+                let doc = Path(roundedRect: CGRect(x: 4.5 * s, y: 3 * s, width: 13.5 * s, height: 17.5 * s), cornerRadius: 2.6 * s)
+                let header = Path(roundedRect: CGRect(x: 7.2 * s, y: 6.2 * s, width: 8 * s, height: 2.2 * s), cornerRadius: 1 * s)
+                let line1 = Path(roundedRect: CGRect(x: 7.2 * s, y: 10.6 * s, width: 6.2 * s, height: 1.9 * s), cornerRadius: 0.9 * s)
+                let line2 = Path(roundedRect: CGRect(x: 7.2 * s, y: 14.4 * s, width: 4.4 * s, height: 1.9 * s), cornerRadius: 0.9 * s)
+                let badgeBg = Path(ellipseIn: CGRect(x: 13.2 * s, y: 13.2 * s, width: 7.8 * s, height: 7.8 * s))
+                let badgeCheck = Path { p in
+                    p.move(to: CGPoint(x: 15.4 * s, y: 17.1 * s))
+                    p.addLine(to: CGPoint(x: 16.7 * s, y: 18.4 * s))
+                    p.addLine(to: CGPoint(x: 19.0 * s, y: 15.8 * s))
+                }
+                ctx.fill(doc, with: .color(primary))
+                ctx.fill(header, with: .color(accent))
+                ctx.fill(line1, with: .color(cut))
+                ctx.fill(line2, with: .color(cut))
+                ctx.fill(badgeBg, with: .color(accent))
+                ctx.stroke(badgeCheck, with: .color(primary), style: StrokeStyle(lineWidth: 1.8 * s, lineCap: .round, lineJoin: .round))
             }
             .frame(width: size + 2, height: size + 2)
         case "rekap":

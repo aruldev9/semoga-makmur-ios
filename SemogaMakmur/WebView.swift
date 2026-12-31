@@ -6450,7 +6450,7 @@ struct WebView: UIViewRepresentable {
         [['chart', 'laporan', 'report', 'statistik'], 'chart.bar',
           'chart.bar.fill'],
         [['wallet', 'dompet', 'keuangan', 'finance', 'piutang',
-          'hutang', 'uang'], 'wallet.pass', 'wallet.pass.fill'],
+          'tagihan', 'customer_due', 'hutang', 'uang'], 'wallet.pass', 'wallet.pass.fill'],
         [['credit-card', 'creditcard', 'bayar', 'payment'],
           'creditcard', 'creditcard.fill'],
         [['clipboard-check', 'checklist', 'tugas', 'task'],
