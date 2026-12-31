@@ -152,6 +152,22 @@ struct WebView: UIViewRepresentable {
         userContentController.add(context.coordinator, name: "bottomBar")
         userContentController.add(context.coordinator, name: "bluetooth")
         userContentController.add(context.coordinator, name: "passkey")
+        let appBuild = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1"
+        let escapedAppVer = appVersion.replacingOccurrences(of: "\"", with: "\\\"")
+        let escapedAppBuild = appBuild.replacingOccurrences(of: "\"", with: "\\\"")
+        let appInfoScript = """
+        window.__NATIVE_APP_INFO = {
+            platform: "ios",
+            label: "Aplikasi iOS",
+            version: "\(escapedAppVer)",
+            build: "\(escapedAppBuild)"
+        };
+        try { window.dispatchEvent(new Event("nativeAppInfoReady")); } catch (e) {}
+        """
+        userContentController.addUserScript(WKUserScript(
+            source: appInfoScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
         userContentController.addUserScript(WKUserScript(
             source: Self.geolocationBridgeScript,
             injectionTime: .atDocumentStart,

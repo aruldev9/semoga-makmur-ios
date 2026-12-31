@@ -393,6 +393,17 @@ struct SettingsView: View {
                     }
                 }
 
+                Section(header: Text("Tentang Aplikasi")) {
+                    HStack {
+                        Text("Versi Aplikasi iOS")
+                        Spacer()
+                        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "-"
+                        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1"
+                        Text("v\(ver) (Build \(build))")
+                            .foregroundColor(.secondary)
+                    }
+                }
+
                 if !isFirstRun {
                     Section(footer: Text("Layar ini tersembunyi. Untuk membukanya lagi, tekan lama 3 detik di pojok kanan bawah layar, di atas menu bawah.")) {
                         EmptyView()
