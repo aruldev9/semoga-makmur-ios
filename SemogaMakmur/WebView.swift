@@ -7828,7 +7828,7 @@ struct WebView: UIViewRepresentable {
         private var videoPackingPresented = false
         private var didWarmCameraDaemon = false
         private var pendingLoginTransition = false
-        private var pendingLoginHeaderState: HeaderState?
+        private var pendingLoginHeaderState: NativeHeaderState?
         private var lastBottomBarState = NativeBottomBarState()
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
