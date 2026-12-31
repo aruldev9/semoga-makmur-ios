@@ -91,7 +91,9 @@ struct ContentView: View {
 
     private var stripColor: UIColor {
         let base: UIColor
-        if pageThemePreference == "light" {
+        if headerState.layout == .login {
+            base = UIColor(red: 0x01 / 255, green: 0x68 / 255, blue: 0xCF / 255, alpha: 1)
+        } else if pageThemePreference == "light" {
             // Mode light manual: strip tidak ikut gelap walau
             // header terukur sempat gelap dari halaman lama.
             if let pageHeaderColor = pageHeaderColor {
