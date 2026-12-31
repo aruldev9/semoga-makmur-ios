@@ -8922,7 +8922,15 @@ struct WebView: UIViewRepresentable {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                if state.layout == .login {
+                let isLogin = (state.layout == .login)
+                if let wv = self.webView {
+                    wv.scrollView.isScrollEnabled = !isLogin
+                    wv.scrollView.bounces = !isLogin
+                    if isLogin && wv.scrollView.contentOffset != .zero {
+                        wv.scrollView.setContentOffset(.zero, animated: false)
+                    }
+                }
+                if isLogin {
                     self.onBottomBarState(NativeBottomBarState())
                 }
                 if state.layout == .login && self.pendingLoginTransition {
