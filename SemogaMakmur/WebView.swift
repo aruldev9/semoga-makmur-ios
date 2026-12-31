@@ -7828,6 +7828,7 @@ struct WebView: UIViewRepresentable {
         private var videoPackingPresented = false
         private var didWarmCameraDaemon = false
         private var pendingLoginTransition = false
+        private var pendingLoginHeaderState: HeaderState?
         private var lastBottomBarState = NativeBottomBarState()
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
@@ -8085,6 +8086,12 @@ struct WebView: UIViewRepresentable {
                         guard let self = self, self.pendingLoginTransition else { return }
                         self.pendingLoginTransition = false
                         self.fadeOutSnapshotOverlay()
+                        if let st = self.pendingLoginHeaderState {
+                            self.pendingLoginHeaderState = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
+                                self?.onHeaderState(st)
+                            }
+                        }
                     }
                     return
                 }
@@ -8918,12 +8925,18 @@ struct WebView: UIViewRepresentable {
                 if state.layout == .login {
                     self.onBottomBarState(NativeBottomBarState())
                 }
-                self.onHeaderState(state)
                 if state.layout == .login && self.pendingLoginTransition {
                     self.pendingLoginTransition = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                        self?.fadeOutSnapshotOverlay()
+                    self.pendingLoginHeaderState = state
+                    self.fadeOutSnapshotOverlay()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
+                        guard let self = self, let st = self.pendingLoginHeaderState else { return }
+                        self.pendingLoginHeaderState = nil
+                        self.onHeaderState(st)
                     }
+                } else {
+                    self.pendingLoginHeaderState = nil
+                    self.onHeaderState(state)
                 }
             }
         }
