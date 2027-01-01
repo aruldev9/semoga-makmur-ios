@@ -248,8 +248,15 @@ struct WebView: UIViewRepresentable {
         webView.pageZoom = 1.0
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        // Geser dari tepi kiri untuk kembali, seperti Safari.
-        webView.allowsBackForwardNavigationGestures = true
+        // Gestur swipe-back native kustom dengan sudut melengkung (continuous squircle)
+        // menggantikan allowsBackForwardNavigationGestures bawaan WebKit yang siku.
+        webView.allowsBackForwardNavigationGestures = false
+        let edgePan = UIScreenEdgePanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleEdgeSwipeBack(_:)))
+        edgePan.edges = .left
+        edgePan.delegate = context.coordinator
+        webView.addGestureRecognizer(edgePan)
         // Matikan preview link tekan-lama Safari (v1.1.82) agar menekan lama
         // ikon atau menu tidak pernah memunculkan URL sumber aplikasi.
         webView.allowsLinkPreview = false
@@ -7792,7 +7799,7 @@ struct WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
                              WKDownloadDelegate, WKScriptMessageHandler,
-                             CLLocationManagerDelegate {
+                             CLLocationManagerDelegate, UIGestureRecognizerDelegate {
         weak var webView: WKWebView?
         var loadedURL: URL?
         private let onLoadFailure: (Error) -> Void
@@ -7847,6 +7854,14 @@ struct WebView: UIViewRepresentable {
         private var didWarmCameraDaemon = false
         private var pendingLoginTransition = false
         private var pendingLoginHeaderState: NativeHeaderState?
+        // Stack snapshot halaman sebelumnya untuk transisi swipe-back sudut melengkung
+        private var backSnapshots: [(url: String, image: UIImage)] = []
+        private var isSwipeBackTransitioning = false
+        private var swipeContainer: UIView?
+        private var swipePrevView: UIImageView?
+        private var swipeDimView: UIView?
+        private var swipeShadowWrap: UIView?
+        private var swipeCleanupWork: DispatchWorkItem?
         private var lastBottomBarState = NativeBottomBarState()
         /// Kamera foto yang dipanaskan saat form Data Dropship
         /// tampil (v1.1.51), siap ditampilkan seketika.
@@ -7958,6 +7973,9 @@ struct WebView: UIViewRepresentable {
                scheme == "http" || scheme == "https" {
                 switch navigationAction.navigationType {
                 case .linkActivated, .formSubmitted, .formResubmitted:
+                    if !isSwipeBackTransitioning {
+                        captureBackSnapshot(of: webView)
+                    }
                     shouldSnapshotNextNavigation = true
                     snapshotIsReload = false
                     // Navigasi biasa mengambil alih overlay reload
@@ -7965,6 +7983,12 @@ struct WebView: UIViewRepresentable {
                     // tidak boleh tertinggal di transisi menu.
                     snapshotSpinner?.removeFromSuperview()
                     snapshotSpinner = nil
+                case .other:
+                    if !isSwipeBackTransitioning,
+                       let cur = webView.url?.absoluteString,
+                       cur != url.absoluteString {
+                        captureBackSnapshot(of: webView)
+                    }
                 case .reload:
                     // Reload/tarik refresh (v1.1.49): snapshot
                     // diambil SEKARANG, sebelum navigasi dimulai,
@@ -8085,6 +8109,9 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             hasLoadedPage = true
+            if isSwipeBackTransitioning {
+                finishSwipeBackOverlay()
+            }
             if pendingLoginTransition {
                 let path = (webView.url?.path ?? "").lowercased()
                 let isAuthRoute = path.contains("login") || path.contains("/auth")
@@ -8212,6 +8239,174 @@ struct WebView: UIViewRepresentable {
         }
 
         // MARK: Snapshot crossfade antar halaman
+
+        // MARK: - Rounded-Corner Native Edge-Swipe Back (v1.1.116)
+
+        private func captureBackSnapshot(of webView: WKWebView) {
+            let bounds = webView.bounds
+            guard bounds.width > 0, bounds.height > 0,
+                  let curUrl = webView.url?.absoluteString else { return }
+            let lower = curUrl.lowercased()
+            if lower.contains("login") || lower.contains("logout") { return }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = min(UIScreen.main.scale, 2.0)
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+            let img = renderer.image { _ in
+                webView.drawHierarchy(in: bounds, afterScreenUpdates: false)
+            }
+            if let last = backSnapshots.last, last.url == curUrl {
+                backSnapshots[backSnapshots.count - 1] = (url: curUrl, image: img)
+            } else {
+                backSnapshots.append((url: curUrl, image: img))
+                if backSnapshots.count > 6 {
+                    backSnapshots.removeFirst(backSnapshots.count - 6)
+                }
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer is UIScreenEdgePanGestureRecognizer,
+                  let wv = webView,
+                  wv.canGoBack,
+                  !isSwipeBackTransitioning else { return false }
+            let path = (wv.url?.path ?? "").lowercased()
+            if path.contains("login") || path.contains("/pin") { return false }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            return false
+        }
+
+        private func finishSwipeBackOverlay() {
+            swipeCleanupWork?.cancel()
+            swipeCleanupWork = nil
+            isSwipeBackTransitioning = false
+            guard let container = swipeContainer else { return }
+            swipeContainer = nil
+            swipePrevView = nil
+            swipeDimView = nil
+            swipeShadowWrap = nil
+            UIView.animate(withDuration: 0.10, delay: 0, options: [.curveEaseOut], animations: {
+                container.alpha = 0
+            }, completion: { _ in
+                container.removeFromSuperview()
+            })
+        }
+
+        @objc func handleEdgeSwipeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
+            guard let wv = webView, let superview = wv.superview else { return }
+            let width = max(wv.bounds.width, 1)
+            let tx = max(0, gesture.translation(in: superview).x)
+            let progress = min(max(tx / width, 0), 1)
+
+            switch gesture.state {
+            case .began:
+                swipeCleanupWork?.cancel()
+                swipeCleanupWork = nil
+                swipeContainer?.removeFromSuperview()
+
+                guard let currentSnap = wv.snapshotView(afterScreenUpdates: false) else { return }
+                let container = UIView(frame: wv.frame)
+                container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                container.clipsToBounds = true
+                container.backgroundColor = lastThemeDark
+                    ? UIColor(red: 0x08 / 255, green: 0x15 / 255, blue: 0x2F / 255, alpha: 1)
+                    : .white
+
+                // Halaman sebelumnya (dengan parallax)
+                let prevImgView = UIImageView(frame: container.bounds)
+                prevImgView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                prevImgView.contentMode = .scaleAspectFill
+                if let backItem = wv.backForwardList.backItem,
+                   let matched = backSnapshots.last(where: { $0.url == backItem.url.absoluteString }) {
+                    prevImgView.image = matched.image
+                } else if let lastSnap = backSnapshots.last {
+                    prevImgView.image = lastSnap.image
+                }
+                prevImgView.transform = CGAffineTransform(translationX: -width * 0.28, y: 0)
+                container.addSubview(prevImgView)
+
+                // Lapisan dim halus di atas halaman sebelumnya
+                let dimView = UIView(frame: container.bounds)
+                dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                dimView.backgroundColor = UIColor.black.withAlphaComponent(0.18)
+                container.addSubview(dimView)
+
+                // Pembungkus bayangan + sudut melengkung continuous ala layar iPhone
+                let shadowWrap = UIView(frame: container.bounds)
+                shadowWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                shadowWrap.backgroundColor = .clear
+                shadowWrap.layer.shadowColor = UIColor.black.cgColor
+                shadowWrap.layer.shadowOpacity = 0.20
+                shadowWrap.layer.shadowRadius = 18
+                shadowWrap.layer.shadowOffset = CGSize(width: -4, height: 0)
+                shadowWrap.layer.shadowPath = UIBezierPath(roundedRect: container.bounds, cornerRadius: 46).cgPath
+
+                let clipWrap = UIView(frame: shadowWrap.bounds)
+                clipWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                clipWrap.layer.cornerRadius = 46
+                clipWrap.layer.cornerCurve = .continuous
+                clipWrap.layer.masksToBounds = true
+                currentSnap.frame = clipWrap.bounds
+                currentSnap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                clipWrap.addSubview(currentSnap)
+                shadowWrap.addSubview(clipWrap)
+                container.addSubview(shadowWrap)
+
+                superview.addSubview(container)
+                swipeContainer = container
+                swipePrevView = prevImgView
+                swipeDimView = dimView
+                swipeShadowWrap = shadowWrap
+
+            case .changed:
+                swipeShadowWrap?.transform = CGAffineTransform(translationX: tx, y: 0)
+                swipePrevView?.transform = CGAffineTransform(translationX: -width * 0.28 * (1 - progress), y: 0)
+                swipeDimView?.alpha = 0.18 * (1 - progress)
+
+            case .ended, .cancelled, .failed:
+                let vx = gesture.velocity(in: superview).x
+                let shouldPop = (gesture.state == .ended) && (progress > 0.30 || vx > 650)
+                if shouldPop {
+                    isSwipeBackTransitioning = true
+                    if !backSnapshots.isEmpty { backSnapshots.removeLast() }
+                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: {
+                        self.swipeShadowWrap?.transform = CGAffineTransform(translationX: width + 24, y: 0)
+                        self.swipePrevView?.transform = .identity
+                        self.swipeDimView?.alpha = 0
+                    }, completion: { _ in
+                        self.swipeShadowWrap?.removeFromSuperview()
+                        self.swipeShadowWrap = nil
+                        self.swipeDimView?.removeFromSuperview()
+                        self.swipeDimView = nil
+                    })
+                    wv.goBack()
+                    // Pengaman: lepas overlay maksimal 0.45 detik jika halaman dari bfcache tidak memicu didFinish
+                    let fallback = DispatchWorkItem { [weak self] in
+                        self?.finishSwipeBackOverlay()
+                    }
+                    swipeCleanupWork = fallback
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: fallback)
+                } else {
+                    UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.90, initialSpringVelocity: 0.4, options: [.curveEaseOut], animations: {
+                        self.swipeShadowWrap?.transform = .identity
+                        self.swipePrevView?.transform = CGAffineTransform(translationX: -width * 0.28, y: 0)
+                        self.swipeDimView?.alpha = 0.18
+                    }, completion: { _ in
+                        self.swipeContainer?.removeFromSuperview()
+                        self.swipeContainer = nil
+                        self.swipePrevView = nil
+                        self.swipeDimView = nil
+                        self.swipeShadowWrap = nil
+                    })
+                }
+            default:
+                break
+            }
+        }
 
         private func showSnapshotOverlay(of webView: WKWebView,
                                          isReload: Bool) {
