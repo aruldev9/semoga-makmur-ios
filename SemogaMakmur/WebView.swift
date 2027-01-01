@@ -7858,7 +7858,7 @@ struct WebView: UIViewRepresentable {
         private var backSnapshots: [(url: String, image: UIImage)] = []
         private var isSwipeBackTransitioning = false
         private var swipeContainer: UIView?
-        private var swipePrevView: UIImageView?
+        private var swipePrevView: UIView?
         private var swipeDimView: UIView?
         private var swipeShadowWrap: UIView?
         private var swipeCleanupWork: DispatchWorkItem?
@@ -8297,9 +8297,9 @@ struct WebView: UIViewRepresentable {
         }
 
         @objc func handleEdgeSwipeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
-            guard let wv = webView, let superview = wv.superview else { return }
-            let width = max(wv.bounds.width, 1)
-            let tx = max(0, gesture.translation(in: superview).x)
+            guard let wv = webView, let win = wv.window else { return }
+            let width = max(win.bounds.width, 1)
+            let tx = max(0, gesture.translation(in: win).x)
             let progress = min(max(tx / width, 0), 1)
 
             switch gesture.state {
@@ -8309,56 +8309,75 @@ struct WebView: UIViewRepresentable {
                 swipeContainer?.removeFromSuperview()
 
                 guard let currentSnap = wv.snapshotView(afterScreenUpdates: false) else { return }
-                let container = UIView(frame: wv.frame)
-                container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                container.clipsToBounds = true
-                container.backgroundColor = lastThemeDark
-                    ? UIColor(red: 0x08 / 255, green: 0x15 / 255, blue: 0x2F / 255, alpha: 1)
+                let fullBounds = win.bounds
+                let wvOriginInWin = wv.convert(CGPoint.zero, to: win)
+                let topInset = max(0, wvOriginInWin.y)
+                let pageBg: UIColor = lastThemeDark
+                    ? UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
                     : .white
 
-                // Halaman sebelumnya (dengan parallax)
-                let prevImgView = UIImageView(frame: container.bounds)
+                // Wadah penuh dari y=0 (termasuk area status bar) sampai bawah layar
+                let container = UIView(frame: fullBounds)
+                container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                container.clipsToBounds = true
+                container.backgroundColor = pageBg
+
+                // Halaman sebelumnya full-height dari y=0 (dengan parallax)
+                let prevWrap = UIView(frame: fullBounds)
+                prevWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                prevWrap.backgroundColor = pageBg
+                let prevImgView = UIImageView(frame: CGRect(
+                    x: 0, y: topInset,
+                    width: fullBounds.width,
+                    height: max(0, fullBounds.height - topInset)))
                 prevImgView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 prevImgView.contentMode = .scaleAspectFill
+                prevImgView.clipsToBounds = true
                 if let backItem = wv.backForwardList.backItem,
                    let matched = backSnapshots.last(where: { $0.url == backItem.url.absoluteString }) {
                     prevImgView.image = matched.image
                 } else if let lastSnap = backSnapshots.last {
                     prevImgView.image = lastSnap.image
                 }
-                prevImgView.transform = CGAffineTransform(translationX: -width * 0.28, y: 0)
-                container.addSubview(prevImgView)
+                prevWrap.addSubview(prevImgView)
+                prevWrap.transform = CGAffineTransform(translationX: -width * 0.28, y: 0)
+                container.addSubview(prevWrap)
 
-                // Lapisan dim halus di atas halaman sebelumnya
-                let dimView = UIView(frame: container.bounds)
+                // Lapisan dim penuh dari y=0 di atas halaman sebelumnya
+                let dimView = UIView(frame: fullBounds)
                 dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 dimView.backgroundColor = UIColor.black.withAlphaComponent(0.18)
                 container.addSubview(dimView)
 
-                // Pembungkus bayangan + sudut melengkung continuous ala layar iPhone
-                let shadowWrap = UIView(frame: container.bounds)
+                // Pembungkus bayangan + sudut melengkung penuh dari y=0 mengikuti sudut fisik iPhone
+                let cornerR: CGFloat = 52
+                let shadowWrap = UIView(frame: fullBounds)
                 shadowWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 shadowWrap.backgroundColor = .clear
                 shadowWrap.layer.shadowColor = UIColor.black.cgColor
                 shadowWrap.layer.shadowOpacity = 0.20
-                shadowWrap.layer.shadowRadius = 18
+                shadowWrap.layer.shadowRadius = 20
                 shadowWrap.layer.shadowOffset = CGSize(width: -4, height: 0)
-                shadowWrap.layer.shadowPath = UIBezierPath(roundedRect: container.bounds, cornerRadius: 46).cgPath
+                shadowWrap.layer.shadowPath = UIBezierPath(roundedRect: fullBounds, cornerRadius: cornerR).cgPath
 
-                let clipWrap = UIView(frame: shadowWrap.bounds)
+                let clipWrap = UIView(frame: fullBounds)
                 clipWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                clipWrap.layer.cornerRadius = 46
+                clipWrap.backgroundColor = pageBg
+                clipWrap.layer.cornerRadius = cornerR
                 clipWrap.layer.cornerCurve = .continuous
                 clipWrap.layer.masksToBounds = true
-                currentSnap.frame = clipWrap.bounds
+                currentSnap.frame = CGRect(
+                    x: 0, y: topInset,
+                    width: wv.bounds.width,
+                    height: wv.bounds.height)
                 currentSnap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 clipWrap.addSubview(currentSnap)
                 shadowWrap.addSubview(clipWrap)
                 container.addSubview(shadowWrap)
 
-                superview.addSubview(container)
+                win.addSubview(container)
                 swipeContainer = container
-                swipePrevView = prevImgView
+                swipePrevView = prevWrap
                 swipeDimView = dimView
                 swipeShadowWrap = shadowWrap
 
@@ -8368,7 +8387,7 @@ struct WebView: UIViewRepresentable {
                 swipeDimView?.alpha = 0.18 * (1 - progress)
 
             case .ended, .cancelled, .failed:
-                let vx = gesture.velocity(in: superview).x
+                let vx = gesture.velocity(in: win).x
                 let shouldPop = (gesture.state == .ended) && (progress > 0.30 || vx > 650)
                 if shouldPop {
                     isSwipeBackTransitioning = true
