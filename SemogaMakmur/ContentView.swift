@@ -398,8 +398,7 @@ struct SettingsView: View {
                         Text("Versi Aplikasi iOS")
                         Spacer()
                         let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "-"
-                        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1"
-                        Text("v\(ver) (Build \(build))")
+                        Text("v\(ver)")
                             .foregroundColor(.secondary)
                     }
                 }

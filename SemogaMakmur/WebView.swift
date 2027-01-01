@@ -8310,7 +8310,7 @@ struct WebView: UIViewRepresentable {
         }
 
         @objc func handleEdgeSwipeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
-            guard let wv = webView, let win = wv.window else { return }
+            guard let wv = webView, let superview = wv.superview, let win = wv.window else { return }
             let width = max(win.bounds.width, 1)
             let tx = max(0, gesture.translation(in: win).x)
             let progress = min(max(tx / width, 0), 1)
@@ -8329,20 +8329,29 @@ struct WebView: UIViewRepresentable {
                     ? UIColor(red: 0x0F / 255, green: 0x1D / 255, blue: 0x3A / 255, alpha: 1)
                     : .white
 
-                // Wadah penuh dari y=0 (termasuk area status bar) sampai bawah layar
-                let container = UIView(frame: fullBounds)
+                // Pasang di superview dengan y = -topInset dan clipsToBounds = false
+                // agar menutup penuh dari y = 0 (termasuk status bar) NAMUN tetap
+                // berada di bawah NativeBottomBarView sehingga navbar tetap tampil rapi.
+                superview.clipsToBounds = false
+                let containerFrame = CGRect(
+                    x: 0, y: -topInset,
+                    width: fullBounds.width,
+                    height: fullBounds.height)
+                let container = UIView(frame: containerFrame)
                 container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 container.clipsToBounds = true
                 container.backgroundColor = pageBg
 
+                let localFull = container.bounds
+
                 // Halaman sebelumnya full-height dari y=0 (dengan parallax)
-                let prevWrap = UIView(frame: fullBounds)
+                let prevWrap = UIView(frame: localFull)
                 prevWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 prevWrap.backgroundColor = pageBg
                 let prevImgView = UIImageView(frame: CGRect(
                     x: 0, y: topInset,
-                    width: fullBounds.width,
-                    height: max(0, fullBounds.height - topInset)))
+                    width: localFull.width,
+                    height: max(0, localFull.height - topInset)))
                 prevImgView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 prevImgView.contentMode = .scaleAspectFill
                 prevImgView.clipsToBounds = true
@@ -8359,23 +8368,23 @@ struct WebView: UIViewRepresentable {
                 container.addSubview(prevWrap)
 
                 // Lapisan dim penuh dari y=0 di atas halaman sebelumnya
-                let dimView = UIView(frame: fullBounds)
+                let dimView = UIView(frame: localFull)
                 dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 dimView.backgroundColor = UIColor.black.withAlphaComponent(0.18)
                 container.addSubview(dimView)
 
                 // Pembungkus bayangan + sudut melengkung penuh dari y=0 mengikuti sudut fisik iPhone
                 let cornerR: CGFloat = 52
-                let shadowWrap = UIView(frame: fullBounds)
+                let shadowWrap = UIView(frame: localFull)
                 shadowWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 shadowWrap.backgroundColor = .clear
                 shadowWrap.layer.shadowColor = UIColor.black.cgColor
                 shadowWrap.layer.shadowOpacity = 0.20
                 shadowWrap.layer.shadowRadius = 20
                 shadowWrap.layer.shadowOffset = CGSize(width: -4, height: 0)
-                shadowWrap.layer.shadowPath = UIBezierPath(roundedRect: fullBounds, cornerRadius: cornerR).cgPath
+                shadowWrap.layer.shadowPath = UIBezierPath(roundedRect: localFull, cornerRadius: cornerR).cgPath
 
-                let clipWrap = UIView(frame: fullBounds)
+                let clipWrap = UIView(frame: localFull)
                 clipWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 clipWrap.backgroundColor = pageBg
                 clipWrap.layer.cornerRadius = cornerR
@@ -8390,7 +8399,7 @@ struct WebView: UIViewRepresentable {
                 shadowWrap.addSubview(clipWrap)
                 container.addSubview(shadowWrap)
 
-                win.addSubview(container)
+                superview.addSubview(container)
                 swipeContainer = container
                 swipePrevView = prevWrap
                 swipeDimView = dimView
