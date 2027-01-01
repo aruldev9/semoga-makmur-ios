@@ -7854,8 +7854,12 @@ struct WebView: UIViewRepresentable {
         private var didWarmCameraDaemon = false
         private var pendingLoginTransition = false
         private var pendingLoginHeaderState: NativeHeaderState?
-        // Stack snapshot halaman sebelumnya untuk transisi swipe-back sudut melengkung
-        private var backSnapshots: [(url: String, image: UIImage)] = []
+        // Cache snapshot halaman (key = URL) memakai WKWebView.takeSnapshot resmi iOS
+        // agar halaman sebelumnya selalu tampil utuh (tidak putih kosong) saat swipe-back.
+        private var backSnapshots: [String: UIImage] = [:]
+        private var backSnapshotOrder: [String] = []
+        private var lastSnapshotUrl: String = ""
+        private var snapshotCaptureWork: DispatchWorkItem?
         private var isSwipeBackTransitioning = false
         private var swipeContainer: UIView?
         private var swipePrevView: UIView?
@@ -8112,6 +8116,7 @@ struct WebView: UIViewRepresentable {
             if isSwipeBackTransitioning {
                 finishSwipeBackOverlay()
             }
+            scheduleBackSnapshot(of: webView, delay: 0.35)
             if pendingLoginTransition {
                 let path = (webView.url?.path ?? "").lowercased()
                 let isAuthRoute = path.contains("login") || path.contains("/auth")
@@ -8240,7 +8245,17 @@ struct WebView: UIViewRepresentable {
 
         // MARK: Snapshot crossfade antar halaman
 
-        // MARK: - Rounded-Corner Native Edge-Swipe Back (v1.1.116)
+        // MARK: - Rounded-Corner Native Edge-Swipe Back (v1.1.118)
+
+        private func scheduleBackSnapshot(of webView: WKWebView, delay: TimeInterval = 0.25) {
+            snapshotCaptureWork?.cancel()
+            let work = DispatchWorkItem { [weak self, weak webView] in
+                guard let self = self, let wv = webView else { return }
+                self.captureBackSnapshot(of: wv)
+            }
+            snapshotCaptureWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
 
         private func captureBackSnapshot(of webView: WKWebView) {
             let bounds = webView.bounds
@@ -8248,19 +8263,17 @@ struct WebView: UIViewRepresentable {
                   let curUrl = webView.url?.absoluteString else { return }
             let lower = curUrl.lowercased()
             if lower.contains("login") || lower.contains("logout") { return }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(UIScreen.main.scale, 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
-            let img = renderer.image { _ in
-                webView.drawHierarchy(in: bounds, afterScreenUpdates: false)
-            }
-            if let last = backSnapshots.last, last.url == curUrl {
-                backSnapshots[backSnapshots.count - 1] = (url: curUrl, image: img)
-            } else {
-                backSnapshots.append((url: curUrl, image: img))
-                if backSnapshots.count > 6 {
-                    backSnapshots.removeFirst(backSnapshots.count - 6)
+            let cfg = WKSnapshotConfiguration()
+            cfg.rect = bounds
+            cfg.snapshotWidth = NSNumber(value: Double(bounds.width))
+            webView.takeSnapshot(with: cfg) { [weak self] image, _ in
+                guard let self = self, let img = image else { return }
+                self.backSnapshots[curUrl] = img
+                self.backSnapshotOrder.removeAll { $0 == curUrl }
+                self.backSnapshotOrder.append(curUrl)
+                while self.backSnapshotOrder.count > 10 {
+                    let oldest = self.backSnapshotOrder.removeFirst()
+                    self.backSnapshots.removeValue(forKey: oldest)
                 }
             }
         }
@@ -8333,11 +8346,13 @@ struct WebView: UIViewRepresentable {
                 prevImgView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 prevImgView.contentMode = .scaleAspectFill
                 prevImgView.clipsToBounds = true
+                let curUrlStr = wv.url?.absoluteString ?? ""
                 if let backItem = wv.backForwardList.backItem,
-                   let matched = backSnapshots.last(where: { $0.url == backItem.url.absoluteString }) {
-                    prevImgView.image = matched.image
-                } else if let lastSnap = backSnapshots.last {
-                    prevImgView.image = lastSnap.image
+                   let matched = backSnapshots[backItem.url.absoluteString] {
+                    prevImgView.image = matched
+                } else if let prevKey = backSnapshotOrder.last(where: { $0 != curUrlStr }),
+                          let fallbackImg = backSnapshots[prevKey] {
+                    prevImgView.image = fallbackImg
                 }
                 prevWrap.addSubview(prevImgView)
                 prevWrap.transform = CGAffineTransform(translationX: -width * 0.28, y: 0)
@@ -8391,7 +8406,6 @@ struct WebView: UIViewRepresentable {
                 let shouldPop = (gesture.state == .ended) && (progress > 0.30 || vx > 650)
                 if shouldPop {
                     isSwipeBackTransitioning = true
-                    if !backSnapshots.isEmpty { backSnapshots.removeLast() }
                     UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: {
                         self.swipeShadowWrap?.transform = CGAffineTransform(translationX: width + 24, y: 0)
                         self.swipePrevView?.transform = .identity
@@ -9164,6 +9178,9 @@ struct WebView: UIViewRepresentable {
                         wv.backgroundColor = .clear
                         wv.underPageBackgroundColor = .clear
                         wv.scrollView.backgroundColor = .clear
+                    } else if let cur = wv.url?.absoluteString, cur != self.lastSnapshotUrl {
+                        self.lastSnapshotUrl = cur
+                        self.scheduleBackSnapshot(of: wv, delay: 0.35)
                     }
                     if isLogin && wv.scrollView.contentOffset != .zero {
                         wv.scrollView.setContentOffset(.zero, animated: false)
