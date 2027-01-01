@@ -26,6 +26,8 @@ targets:
       path: SemogaMakmur/Info.plist
       properties:
         CFBundleDisplayName: WMS
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Nama ikon eksplisit; tanpa ini ikon bisa tidak tampil di home screen
         # walau asset catalog sudah benar.
         CFBundleIconName: AppIcon
