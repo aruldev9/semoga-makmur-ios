@@ -8278,21 +8278,34 @@ struct WebView: UIViewRepresentable {
                 snapshotSpinner = nil
                 return
             }
-            // Reload dilepas lebih halus (0,28 detik) daripada
-            // pindah menu (0,12 detik): halaman yang sama muncul
-            // kembali, bukan halaman lain yang menggantikan.
-            let duration = snapshotIsReload ? 0.28 : 0.12
+            // Transisi native halus ala iOS: halaman lama memudar + menyusut tipis
+            // sementara halaman baru masuk mulus tanpa jeda kasar.
+            let duration = snapshotIsReload ? 0.28 : 0.22
+            let wasReload = snapshotIsReload
             snapshotOverlay = nil
             snapshotIsReload = false
             snapshotShownAt = nil
             snapshotSpinner = nil
+            if !wasReload, let wv = webView {
+                wv.alpha = 0.88
+                wv.transform = CGAffineTransform(translationX: 10, y: 0)
+            }
             UIView.animate(withDuration: duration,
                            delay: 0,
-                           options: [.curveEaseOut],
+                           usingSpringWithDamping: 0.92,
+                           initialSpringVelocity: 0.4,
+                           options: [.curveEaseOut, .allowUserInteraction],
                            animations: {
                 overlay.alpha = 0
+                if !wasReload {
+                    overlay.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
+                    self.webView?.alpha = 1
+                    self.webView?.transform = .identity
+                }
             }, completion: { _ in
                 overlay.removeFromSuperview()
+                self.webView?.alpha = 1
+                self.webView?.transform = .identity
             })
         }
 

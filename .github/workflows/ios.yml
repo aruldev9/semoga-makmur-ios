@@ -19,6 +19,18 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Resolve version & build number
+        id: ver
+        run: |
+          set -euo pipefail
+          APP_VER=$(grep -E 'MARKETING_VERSION:' project.yml | head -n 1 | sed -E 's/.*MARKETING_VERSION:[[:space:]]*"?([^"]+)"?.*/\1/')
+          BUILD_NUM="${GITHUB_RUN_NUMBER}"
+          IPA_NAME="SemogaMakmur-iOS-v${APP_VER}-b${BUILD_NUM}.ipa"
+          echo "app_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Resolved iOS release: v${APP_VER} (Build ${BUILD_NUM}) -> ${IPA_NAME}"
+
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -32,6 +44,8 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="${{ steps.ver.outputs.app_ver }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.ver.outputs.build_num }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -43,28 +57,30 @@ jobs:
           APP_PATH=$(find build/Build/Products -maxdepth 2 -name "SemogaMakmur.app" -type d | head -n 1)
           echo "App: $APP_PATH"
           test -n "$APP_PATH"
-          rm -rf Payload SemogaMakmur-unsigned.ipa
+          IPA_NAME="${{ steps.ver.outputs.ipa_name }}"
+          rm -rf Payload "${IPA_NAME}"
           mkdir Payload
           cp -R "$APP_PATH" Payload/
-          zip -r SemogaMakmur-unsigned.ipa Payload > /dev/null
-          ls -lh SemogaMakmur-unsigned.ipa
+          zip -r "${IPA_NAME}" Payload > /dev/null
+          ls -lh "${IPA_NAME}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SemogaMakmur-unsigned-ipa
-          path: SemogaMakmur-unsigned.ipa
+          name: SemogaMakmur-iOS-v${{ steps.ver.outputs.app_ver }}-b${{ steps.ver.outputs.build_num }}
+          path: ${{ steps.ver.outputs.ipa_name }}
 
       - name: Publish prerelease (push ke main)
         if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.103-build.${{ github.run_number }}
-          name: WMS iOS v1.1.103 build ${{ github.run_number }}
+          tag_name: v${{ steps.ver.outputs.app_ver }}-b${{ steps.ver.outputs.build_num }}
+          name: WMS iOS v${{ steps.ver.outputs.app_ver }} (Build ${{ steps.ver.outputs.build_num }})
           prerelease: true
-          files: SemogaMakmur-unsigned.ipa
+          files: ${{ steps.ver.outputs.ipa_name }}
           body: |
             Build otomatis dari push ke main.
+            Versi: v${{ steps.ver.outputs.app_ver }} (Build ${{ steps.ver.outputs.build_num }})
             Pasang .ipa ini lewat Sideloadly (Apple ID gratis: refresh tiap 7 hari).
             Alamat server diatur saat pertama kali aplikasi dibuka (default https://app.infiapp.my.id). Untuk ganti server: tekan lama 3 detik di pojok kanan bawah layar, di atas menu bawah.
 
@@ -72,7 +88,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: SemogaMakmur-unsigned.ipa
+          files: ${{ steps.ver.outputs.ipa_name }}
           body: |
+            Versi: v${{ steps.ver.outputs.app_ver }} (Build ${{ steps.ver.outputs.build_num }})
             Pasang .ipa ini lewat Sideloadly (Apple ID gratis: refresh tiap 7 hari).
             Alamat server diatur saat pertama kali aplikasi dibuka (default https://app.infiapp.my.id). Untuk ganti server: tekan lama 3 detik di pojok kanan bawah layar, di atas menu bawah.
